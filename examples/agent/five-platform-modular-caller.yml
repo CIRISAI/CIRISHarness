@@ -56,7 +56,7 @@ on:
       server_preview_tag: {type: string,  default: "", description: "a CIRISServer prerelease (test-X.Y.Z-<8 hex>); empty = the pin"}
 jobs:
   modular:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v1
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.1.0
     permissions: {contents: read}
     with:
       spec: five_platform_modular
