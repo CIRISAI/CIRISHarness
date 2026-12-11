@@ -167,7 +167,7 @@ def test_each_caller_uses_the_workflow_with_known_inputs_and_named_secrets(wf, p
     assert problems({"on": {}, "jobs": {}, "concurrency": {"group": "github.repository", "cancel-in-progress": False}},
                     text) == []
     (job,) = doc["jobs"].values()
-    assert job["uses"] == "CIRISAI/CIRISHarness/.github/workflows/harness.yml@v1"
+    assert job["uses"] == f"CIRISAI/CIRISHarness/.github/workflows/harness.yml@v{__import__('ciris_harness').__version__}"
     assert "permissions" in job and job["permissions"]["contents"] == "read"
     assert set(job["with"]) <= set(wf["on"]["workflow_call"]["inputs"]), set(job["with"])
     secrets = job.get("secrets")

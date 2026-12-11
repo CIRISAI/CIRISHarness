@@ -155,7 +155,7 @@ def test_the_agent_s_modular_caller_uses_the_platform_job_with_known_inputs(text
     wf = load(text)
     doc = load((AGENT / "five-platform-modular-caller.yml").read_text(encoding="utf-8"))
     (job,) = doc["jobs"].values()
-    assert job["uses"] == "CIRISAI/CIRISHarness/.github/workflows/harness.yml@v1"
+    assert job["uses"] == f"CIRISAI/CIRISHarness/.github/workflows/harness.yml@v{__import__('ciris_harness').__version__}"
     assert set(job["with"]) <= set(wf["on"]["workflow_call"]["inputs"])
     assert set(job["secrets"]) <= set(wf["on"]["workflow_call"]["secrets"]) and job["permissions"] == {"contents": "read"}
     assert (job["with"]["mode"], job["with"]["target"]) == ("suite", "${{ inputs.modules }}")
