@@ -1,7 +1,6 @@
 # CIRISClient: .github/workflows/five-platform-live-qa.yml, as a caller of the harness (the dogfood consumer).
 #
-# What CIRISClient's .github/workflows/harness-five-platform.yml becomes once CIRISHarness is public (until then it
-# uses a generated copy of the workflow, `./.github/workflows/harness.yml`). The platform job brings each leg up
+# This is CIRISClient's .github/workflows/harness-five-platform.yml. The platform job brings each leg up
 # through the client's PlatformHost (testing/gate/platform_host.py) and runs the first run by card, then the flows
 # (testing/gate/harness_runs/five_platform.yaml). `with_ai` asks for a model other than mock, and the card first
 # run of a with-AI leg is `unimplemented` (the `ai` job), never a pass it did not earn; see
