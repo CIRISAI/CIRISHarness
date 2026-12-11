@@ -30,7 +30,8 @@ def claim_slice():
     except ImportError:       # no flock (Windows): the whole range, as before
         return None, None
     LOCKS.mkdir(exist_ok=True)
-    for i in range(SLICES):
+    # From the top down: a process that does not take a slice (an older checkout, a real mesh) scans from 5100 up.
+    for i in reversed(range(SLICES)):
         fh = open(LOCKS / f"slice-{i}.lock", "w")  # noqa: SIM115  (held open, so locked, for the whole session)
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
