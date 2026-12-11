@@ -22,8 +22,8 @@ ruff check src tests           # the lint rules are in pyproject.toml
 
 CI runs both, on Python 3.10 and 3.13. Read the pytest summary line before you push.
 
-Some tests start small stub servers on local ports 5100 to 5299. If two copies of the suite run on one machine at
-the same time, they can collide ("Address already in use"). Run one at a time.
+Some tests start small stub servers on local ports 5100 to 5299. Each test session takes its own 50-port slice
+(`tests/conftest.py`), so up to four copies of the suite can run on one machine at once.
 
 ## Rules the code keeps
 

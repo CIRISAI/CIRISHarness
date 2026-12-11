@@ -11,6 +11,7 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 - Mesh: a provider that returns no verdict is `error`, not `pass`.
 - Redaction: `Authorization: <scheme> <credential>`, cookies, URL passwords, and environment secrets named
   `*_KEY`, `*_PASS`, `*_PAT` or `*_PASSPHRASE` are redacted.
+- Tests: each test session takes its own slice of the stub-node ports, so suites on one machine do not collide.
 - A ruff lint job; `py.typed`; classifiers and project URLs; dependabot for the pinned actions.
 - SECURITY.md, CONTRIBUTING.md and this file.
 
