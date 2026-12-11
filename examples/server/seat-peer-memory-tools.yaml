@@ -1,0 +1,40 @@
+# seat-peer-memory.yaml with the two optional steps (CIRISHarness#2): the seat tools and the holdings.
+#
+# SEAT TOOLS. `seat_tools` names a function in the consumer's checkout, `walk(pid: int, args: list[str]) -> dict`
+# (CIRISServer's heap walker: {pid, heaps, heaps_walked, main_chunks, inuse_mb, free_mb, arenas_inuse_mb, seconds,
+# by_size: [[size, count, mb, classes]]}). The mesh job imports it by name (the workflow puts the consumer's checkout
+# on PYTHONPATH) and calls it ONCE on the settled seat, with the seat's pid and `seat_tools_args`, bounded by
+# `seat_tools_timeout_s`. The dict lands in the record's `scenario.seat_tools.result`. It reads /proc/<pid>/maps
+# and mem, so it is Linux only: on macOS it raises and the record says so in `seat_tools.error`. That does not fail
+# the case unless `seat_tools_required: true`.
+#
+# HOLDINGS. `holdings` names a probe, `holdings(home: Path) -> dict[str, list[str]]` (family -> ids, read from the
+# peer's store file read-only). Each throwaway that arrived is polled on its home before it is SIGKILLed, until its
+# total count is unchanged for `holdings_quiet_s` (sampled every `holdings_every_s`), or `holdings_cap_s` passes.
+# Each peer's row keeps {families, count, quiet_after_s, capped, samples}.
+#
+# THE CAP. The estimate counts `holdings_cap_s` once per wave (6 waves of 8 here: 1080 s) and the seat tools' bound
+# once. These 48 peers need about 1518 s, so the mesh is held 30 minutes; in 20 minutes `resolve` refuses this spec
+# and says at most 32 peers fit.
+harness_run: 1
+run: seat_peer_memory_tools
+says: "the seat's heap does not grow with the number of peers that ever connected, walked once settled, with what each peer held"
+components: {server: pin, client: none, agent: none}
+duration_minutes: 30
+scenario:
+  name: seat_peer_memory
+  churn: 48
+  churn_wave: 8
+  settle: 120
+  sample_every: 16
+  returning: 3
+  seat_tools: harness.native.heap_walk:walk
+  seat_tools_args: ["--by-size", "20"]
+  seat_tools_timeout_s: 30
+  seat_tools_required: false
+  holdings: harness.native.store_holdings:holdings
+  holdings_quiet_s: 10
+  holdings_every_s: 2
+  holdings_cap_s: 180
+known_red:
+  - {case: seat_peer_memory, issue: "CIRISEdge#1117", versions: ["0.6.7"]}

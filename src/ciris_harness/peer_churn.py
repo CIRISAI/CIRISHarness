@@ -55,9 +55,27 @@ asks for, `after_seat_drop` (the RUNNING seat dropped a gone peer's state), is u
 forces the drop and no gauge says it happened. Asking for it (`return_after_drop: true`) makes the case
 `unimplemented`; it is listed in the record either way.
 
+THE SEAT TOOLS (optional). `seat_tools: "package.module:function"` names a consumer's function
+`walk(pid: int, args: list[str]) -> dict` (CIRISServer's heap walker reads /proc/<pid>/maps and mem, so Linux only).
+It is imported by name (the consumer's checkout on PYTHONPATH, as the adapters module is) and called ONCE, on the
+settled seat (after the settled reading, before the returning legs restart it), with the seat's pid and
+`seat_tools_args`, in a thread bounded by `seat_tools_timeout_s` (30). Its dict is the record's `seat_tools.result`.
+One that cannot be imported, raises, times out or returns a non-dict is recorded as `seat_tools.error` with a brief
+message; it changes the verdict (to `error`) only when `seat_tools_required` is true.
+
+THE HOLDINGS (optional). `holdings: "package.module:function"` names a consumer's probe
+`holdings(home: Path) -> dict[str, list[str]]` (family -> ids; it reads the peer's store read-only). Each throwaway
+that arrived is polled on its home BEFORE it is SIGKILLed: quiet is the total count unchanged for `holdings_quiet_s`
+(10), sampled every `holdings_every_s` (2), given up at `holdings_cap_s` (180). The peer's row keeps `holdings`:
+{families, count, quiet_after_s, capped, samples}, or the probe's error. The holdings are a record, not a verdict:
+a probe that raises or answers malformed on one peer is that peer's `holdings.error`; a probe that cannot be
+imported at all makes the case `error`, since the record the run asked for cannot exist.
+
 THE CAP. The case runs inside the mesh window. `estimate_s` is the seat's boot, `churn x per_peer_s`, the settle and
-the returning legs; `resolve` refuses an estimate past the cap, naming how many peers fit. At run time a wave is not
-started once the time left cannot hold the settle; the case is then `error`, naming where it stopped.
+the returning legs, plus the worst case of each optional step: `holdings_cap_s` per wave and `seat_tools_timeout_s`
+once. `resolve` refuses an estimate past the cap, naming how many peers fit. At run time a wave is not started once
+the time left cannot hold it (with its holdings cap), the settle and what follows; the case is then `error`, naming
+where it stopped.
 """
 
 from __future__ import annotations
@@ -75,6 +93,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Optional
 
+from ciris_harness import harness_config as hc
 from ciris_harness import native
 from ciris_harness import teardown as td
 
@@ -86,7 +105,14 @@ ROUTE_METRICS = "/v1/federation/metrics"
 #: The settings, their defaults, and their types (the server's option names where it has one).
 DEFAULTS = {"name": NAME, "churn": 200, "churn_wave": 8, "settle": 120, "peer_heap_kb": 64.0,
             "connected_heap_mb": 48.0, "sample_every": 100, "returning": 3, "per_peer_s": 1.0,
-            "arrive_timeout_s": 60.0, "quiet_s": 2.0, "return_after_drop": False}
+            "arrive_timeout_s": 60.0, "quiet_s": 2.0, "return_after_drop": False,
+            # the seat-tools hook, called once on the settled seat ("" = none)
+            "seat_tools": "", "seat_tools_args": [], "seat_tools_timeout_s": 30.0, "seat_tools_required": False,
+            # the holdings probe, polled on each throwaway before its teardown ("" = none)
+            "holdings": "", "holdings_quiet_s": 10.0, "holdings_every_s": 2.0, "holdings_cap_s": 180.0}
+#: The bounds of the optional steps' times (seconds): one call of the seat tools, and one peer's holdings wait.
+SEAT_TOOLS_MAX_S = 600.0
+HOLDINGS_CAP_MAX_S = 900.0
 #: Wall seconds per peer, wave 8, claim + announce + arrival + SIGKILL: 0.15 on an Apple-silicon desktop with
 #: ciris-server 0.6.7 (30 peers in 4.4 s, 2026-12-10), 0.335 on the server's Linux bench (200 in 67 s, next/0.6.8).
 #: The default `per_peer_s` (1.0) is three times the Linux figure: headroom for a shared runner. At the defaults a
@@ -149,7 +175,35 @@ def settings(doc) -> dict:
                          f"not {s['returning']}")
     if s["per_peer_s"] <= 0 or s["arrive_timeout_s"] <= 0:
         raise ChurnError("scenario.per_peer_s and scenario.arrive_timeout_s are more than 0")
+    _check_hooks(doc, s)
     return s
+
+
+def _check_hooks(doc: dict, s: dict) -> None:
+    """The optional steps' settings: a hook named `package.module:function` (or "" for none), its numbers bounded,
+    and none of a hook's settings given without the hook (a setting that would silently do nothing)."""
+    for hook in ("seat_tools", "holdings"):
+        v = s[hook]
+        if not isinstance(v, str) or (v and not hc.CALLABLE_RE.match(v)):
+            raise ChurnError(f"scenario.{hook} names a function as `package.module:function` (or \"\" for none), "
+                             f"not {v!r}")
+        orphans = sorted(k for k in doc if k.startswith(hook + "_"))
+        if orphans and not v:
+            raise ChurnError(f"scenario: {orphans} set without scenario.{hook}; name the {hook} function or drop them")
+    args = s["seat_tools_args"]
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        raise ChurnError(f"scenario.seat_tools_args is a list of strings, not {args!r}")
+    if not isinstance(s["seat_tools_required"], bool):
+        raise ChurnError(f"scenario.seat_tools_required is a boolean, not {s['seat_tools_required']!r}")
+    for k, hi in (("seat_tools_timeout_s", SEAT_TOOLS_MAX_S), ("holdings_quiet_s", HOLDINGS_CAP_MAX_S),
+                  ("holdings_every_s", HOLDINGS_CAP_MAX_S), ("holdings_cap_s", HOLDINGS_CAP_MAX_S)):
+        v = s[k]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 < v <= hi:
+            raise ChurnError(f"scenario.{k} is a number of seconds more than 0 and at most {hi:g}, not {v!r}")
+    if not s["holdings_every_s"] <= s["holdings_quiet_s"] <= s["holdings_cap_s"]:
+        raise ChurnError(f"scenario: holdings_every_s ({s['holdings_every_s']:g}) <= holdings_quiet_s "
+                         f"({s['holdings_quiet_s']:g}) <= holdings_cap_s ({s['holdings_cap_s']:g}): a quiet window "
+                         "needs at least two samples, and the cap must be able to hold it")
 
 
 def from_spec(spec: dict, target: str = "") -> Optional[dict]:
@@ -161,25 +215,49 @@ def from_spec(spec: dict, target: str = "") -> Optional[dict]:
     return None
 
 
+def holdings_wave_s(s: dict) -> float:
+    """The worst case one wave adds for the holdings: every peer of it polled to the cap (they poll in parallel)."""
+    return float(s["holdings_cap_s"]) if s.get("holdings") else 0.0
+
+
 def estimate_s(s: dict) -> float:
-    """Seconds of mesh time the case needs: the seat, the churn, the settle, the returning legs."""
+    """Seconds of mesh time the case needs: the seat, the churn (with each wave's worst holdings wait), the settle,
+    the seat tools' bound, the returning legs."""
     legs = 2 * s["returning"] * RETURN_S + (SEAT_BOOT_S if s["returning"] else 0)
-    return round(SEAT_BOOT_S + s["churn"] * s["per_peer_s"] + s["settle"] + legs, 1)
+    waves = math.ceil(s["churn"] / s["churn_wave"])
+    tools = float(s["seat_tools_timeout_s"]) if s.get("seat_tools") else 0.0
+    return round(SEAT_BOOT_S + s["churn"] * s["per_peer_s"] + waves * holdings_wave_s(s) + s["settle"] + tools
+                 + legs, 1)
 
 
 def max_churn(s: dict, minutes: int) -> int:
-    """The most peers that fit `minutes` of mesh time at the settings' per-peer time."""
-    room = minutes * 60 - (estimate_s({**s, "churn": 0}))
-    return max(0, int(room // s["per_peer_s"]))
+    """The most peers that fit `minutes` of mesh time at the settings' per-peer time (and holdings wait per wave)."""
+    cap = minutes * 60
+    if estimate_s({**s, "churn": 0}) > cap:
+        return 0
+    lo, hi = 0, int(cap // s["per_peer_s"]) + 1          # estimate_s grows with churn: the largest that fits
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if estimate_s({**s, "churn": mid}) <= cap:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
 
 
 def fit_problems(s: dict, minutes: int) -> list:
     est = estimate_s(s)
     if est <= minutes * 60:
         return []
+    extra = ""
+    if s.get("holdings"):
+        extra += (f", holdings up to {s['holdings_cap_s']:g} s per wave x {math.ceil(s['churn'] / s['churn_wave'])} "
+                  "waves")
+    if s.get("seat_tools"):
+        extra += f", seat tools up to {s['seat_tools_timeout_s']:g} s"
     return [f"{NAME}: churn {s['churn']} needs about {est:.0f} s of mesh time ({s['per_peer_s']:g} s per peer at "
-            f"wave {s['churn_wave']}, settle {s['settle']:g} s, {s['returning']} returning) but the mesh is held at "
-            f"most {minutes} min; at most {max_churn(s, minutes)} peers fit"]
+            f"wave {s['churn_wave']}, settle {s['settle']:g} s, {s['returning']} returning{extra}) but the mesh is "
+            f"held at most {minutes} min; at most {max_churn(s, minutes)} peers fit"]
 
 
 # ── known red ────────────────────────────────────────────────────────────────
@@ -352,14 +430,83 @@ def foreign_addresses(logs: list) -> list:
     return [{"address": a, "node": n} for a, n in sorted(seen.items())]
 
 
+# ── the optional steps: the seat tools, the holdings ─────────────────────────
+
+def _holdings_of(got) -> dict:
+    """A probe's answer checked: {family: [id, ...]}, else a ValueError saying what it was."""
+    if not isinstance(got, dict) or not all(isinstance(k, str) and isinstance(v, list)
+                                            and all(isinstance(i, str) for i in v) for k, v in got.items()):
+        raise ValueError(f"the probe returned {type(got).__name__} {str(got)[:120]}, not dict[str, list[str]]")
+    return {k: list(v) for k, v in sorted(got.items())}
+
+
+def poll_holdings(probe: Callable[[Path], dict], home: Path, quiet_s: float, every_s: float, cap_s: float,
+                  now: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> dict:
+    """The peer's holdings once they are quiet: the total count unchanged for `quiet_s`, sampled every `every_s`,
+    given up at `cap_s`. {families, count, quiet_after_s, capped, samples}; a probe that raises or answers malformed
+    ends the poll with `error` (and the last good answer, if any)."""
+    t0 = now()
+    last: Optional[dict] = None
+    since = t0
+    samples = 0
+    while True:
+        try:
+            got = _holdings_of(probe(home))
+        except Exception as e:  # noqa: BLE001 - the consumer's probe: whatever it raises is recorded, not raised
+            out = {"error": brief(e), "samples": samples, "after_s": round(now() - t0, 1)}
+            if last is not None:
+                out.update(families=last, count=sum(len(v) for v in last.values()))
+            return out
+        samples += 1
+        t = now()
+        count = sum(len(v) for v in got.values())
+        if last is None or count != sum(len(v) for v in last.values()):
+            since = t
+        last = got
+        quiet = t - since >= quiet_s
+        if quiet or t - t0 >= cap_s:
+            return {"families": got, "count": count, "quiet_after_s": round(t - t0, 1), "capped": not quiet,
+                    "samples": samples}
+        sleep(max(0.0, min(every_s, cap_s - (t - t0))))
+
+
+def call_seat_tools(fn: Callable, pid: int, args: list, timeout_s: float,
+                    now: Callable[[], float] = time.monotonic) -> dict:
+    """`fn(pid, args)` in a thread bounded by `timeout_s`: {ok, seconds, result} or {ok: False, error}. A call that
+    outlives its bound is left to finish on a daemon thread (Python cannot stop one) and recorded as timed out."""
+    box: dict = {}
+
+    def go() -> None:
+        try:
+            box["result"] = fn(pid, list(args))
+        except BaseException as e:  # noqa: BLE001 - the consumer's hook: whatever it raises is recorded
+            box["error"] = brief(e)
+    t0 = now()
+    th = threading.Thread(target=go, name="seat-tools", daemon=True)
+    th.start()
+    th.join(timeout_s)
+    secs = round(now() - t0, 2)
+    if th.is_alive():
+        return {"ok": False, "seconds": secs, "error": f"timed out after {timeout_s:g} s"}
+    if "error" in box:
+        return {"ok": False, "seconds": secs, "error": box["error"]}
+    if not isinstance(box.get("result"), dict):
+        r = box.get("result")
+        return {"ok": False, "seconds": secs, "error": f"returned {type(r).__name__} {str(r)[:120]}, not a dict"}
+    return {"ok": True, "seconds": secs, "result": box["result"]}
+
+
 # ── one throwaway peer ───────────────────────────────────────────────────────
 
 class Churn:
     """The case on one seat. `mesh` holds the seat; throwaways are built here, registered for teardown, and never
     put in `mesh.nodes` (so 200 of them do not crowd the mesh's state)."""
 
-    def __init__(self, mesh: native.NativeMesh, seat: native.NativeNode, s: dict, http: Callable = native.http):
+    def __init__(self, mesh: native.NativeMesh, seat: native.NativeNode, s: dict, http: Callable = native.http,
+                 holdings: Optional[Callable[[Path], dict]] = None, now: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep):
         self.mesh, self.seat, self.s, self.http = mesh, seat, s, http
+        self.holdings, self.now, self.sleep = holdings, now, sleep
         self.lock = threading.Lock()
         self.peers: list = []
         self.kept: dict = {}
@@ -409,6 +556,10 @@ class Churn:
                 self.logs.append(n.log_path)
             row = self.arrive(n, env)
             row["ok"] = True
+            if self.holdings is not None:                  # before the teardown: the peer is still up
+                row["holdings"] = poll_holdings(self.holdings, n.home, self.s["holdings_quiet_s"],
+                                                self.s["holdings_every_s"], self.s["holdings_cap_s"],
+                                                self.now, self.sleep)
         except (native.NativeError, OSError, subprocess.SubprocessError) as e:
             row = {"peer": name, "ok": False, "error": brief(e)}
         finally:
@@ -474,8 +625,10 @@ class Churn:
 
 def run(s: dict, mesh: native.NativeMesh, *, version: str = "", known_red: Optional[list] = None,
         include_known_red: bool = False, strictness: str = "strict", http: Callable = native.http,
-        os_name: str = "") -> dict:
-    """The case on `mesh` (empty: the seat is booted here). Returns the record's `scenario` member, with `verdict`."""
+        os_name: str = "", now: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep) -> dict:
+    """The case on `mesh` (empty: the seat is booted here). Returns the record's `scenario` member, with `verdict`.
+    `now` and `sleep` time the optional steps (the holdings poll, the seat tools' bound), so a test need not wait."""
     clock = mesh.clock
     t_start = time.monotonic()
     rec: dict = {"name": NAME, "settings": s, "version": version, "issue": ISSUE, "readings": [], "peers": [],
@@ -483,12 +636,27 @@ def run(s: dict, mesh: native.NativeMesh, *, version: str = "", known_red: Optio
                  "estimate_s": estimate_s(s), "max_churn_in_cap": max_churn(s, clock.cap.minutes)}
     if s["return_after_drop"]:
         rec["unimplemented"].append(f"return_after_drop: unimplemented ({NOT_COVERED['after_seat_drop']})")
+    # the optional steps' functions, imported before any node boots
+    probe = None
+    if s["holdings"]:
+        rec["holdings"] = {"probe": s["holdings"], "quiet_s": s["holdings_quiet_s"],
+                           "every_s": s["holdings_every_s"], "cap_s": s["holdings_cap_s"]}
+        try:
+            probe = hc.import_callable(s["holdings"], "holdings probe")
+        except hc.HarnessError as e:
+            rec["holdings"]["error"] = str(e)
+    walk, walk_error = None, None
+    if s["seat_tools"]:
+        try:
+            walk = hc.import_callable(s["seat_tools"], "seat-tools hook")
+        except hc.HarnessError as e:
+            walk_error = str(e)
     seat = mesh.add({"id": "seat", "canonical": True, "claim": True})
     if seat.dial:
         raise native.NativeError(f"seat: refused: the seat is a private root (--bootstrap none), not {seat.dial}")
     rec["seat"] = {"url": seat.url, "transport": seat.transport, "bootstrap": "none", "claimed": bool(seat.token)}
     rec["durations_s"]["seat_boot"] = round(time.monotonic() - t_start, 1)
-    ch = Churn(mesh, seat, s, http)
+    ch = Churn(mesh, seat, s, http, holdings=probe, now=now, sleep=sleep)
     rec["readings"].append(sample(seat, "baseline", 0, clock, http))
     total, wave = s["churn"], s["churn_wave"]
     done = 0
@@ -496,10 +664,11 @@ def run(s: dict, mesh: native.NativeMesh, *, version: str = "", known_red: Optio
     t0 = time.monotonic()
     next_sample = s["sample_every"]
     for start in range(0, total, wave):
-        need = s["settle"] + (2 * s["returning"] * RETURN_S) + wave * s["per_peer_s"]
+        need = (s["settle"] + (2 * s["returning"] * RETURN_S) + wave * s["per_peer_s"] + holdings_wave_s(s)
+                + (s["seat_tools_timeout_s"] if s["seat_tools"] else 0))
         if clock.remaining_s() < need:
-            stopped = (f"stopped before peer {start}: {clock.remaining_s():.0f} s of mesh time left, the next wave, "
-                       f"the settle and the returning legs need {need:.0f} s")
+            stopped = (f"stopped before peer {start}: {clock.remaining_s():.0f} s of mesh time left, the next wave "
+                       f"(with its holdings), the settle, the seat tools and the returning legs need {need:.0f} s")
             break
         env = mesh.node_env()
         with ThreadPoolExecutor(max_workers=wave) as pool:
@@ -519,6 +688,21 @@ def run(s: dict, mesh: native.NativeMesh, *, version: str = "", known_red: Optio
         time.sleep(min(1.0, s["settle"] - (time.monotonic() - t1)) if s["settle"] else 0)
     rec["durations_s"]["settle"] = round(time.monotonic() - t1, 1)
     rec["readings"].append(sample(seat, "settled", seen, clock, http))
+    if s["seat_tools"]:                       # once, on the settled seat, before the returning legs restart it
+        pid = seat.proc.pid if seat.proc is not None and seat.proc.poll() is None else None
+        tools: dict = {"hook": s["seat_tools"], "args": list(s["seat_tools_args"]), "pid": pid,
+                       "required": s["seat_tools_required"], "timeout_s": s["seat_tools_timeout_s"]}
+        if walk_error:
+            tools.update(ok=False, error=walk_error)
+        elif pid is None:
+            tools.update(ok=False, error="the seat has no running process to walk")
+        else:
+            tools.update(call_seat_tools(walk, pid, s["seat_tools_args"], s["seat_tools_timeout_s"], now))
+        rec["seat_tools"] = tools
+    if probe is not None:
+        polled = [r["holdings"] for r in ch.peers if "holdings" in r]
+        rec["holdings"].update(peers=len(polled), capped=sum(1 for h in polled if h.get("capped")),
+                               errors=sum(1 for h in polled if "error" in h))
     rec["arrived"], rec["failed"] = done, seen - done
     rec["peers"] = ch.peers
     rec["errors"] = [r["error"] for r in ch.peers if not r["ok"]][:10]
@@ -556,6 +740,16 @@ def run(s: dict, mesh: native.NativeMesh, *, version: str = "", known_red: Optio
     if rec["foreign_addresses"]:
         verdicts.append("error")
         whys.append(f"a node's log names a non-loopback address: {rec['foreign_addresses'][:5]}")
+    if "error" in rec.get("holdings", {}):
+        verdicts.append("error")
+        whys.append(f"the holdings the run asked for were not recorded: {rec['holdings']['error']}")
+    t = rec.get("seat_tools")
+    if t and not t["ok"]:
+        if t["required"]:
+            verdicts.append("error")
+            whys.append(f"seat tools (required) {t['hook']}: {t['error']}")
+        else:
+            whys.append(f"seat tools {t['hook']} (not required, not counted): {t['error']}")
     if rec["unimplemented"]:
         verdicts.append("unimplemented")
         whys += rec["unimplemented"]

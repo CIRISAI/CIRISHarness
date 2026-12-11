@@ -398,6 +398,31 @@ def use(cfg: HarnessConfig | None) -> HarnessConfig | None:
     return old
 
 
+#: A consumer's callable, named `package.module:function`.
+CALLABLE_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*$")
+
+
+def import_callable(name: str, what: str = "callable"):
+    """A consumer's function named `module:function`, imported as `import_adapters` imports the adapters module: by
+    name, with the consumer's root already importable (the engine never edits sys.path). A HarnessError naming it
+    when the name is malformed, the module cannot be imported, or it has no such callable."""
+    import importlib
+    if not isinstance(name, str) or not CALLABLE_RE.match(name):
+        raise HarnessError(f"the {what} is named `package.module:function`, not {name!r}")
+    mod_name, fn_name = name.split(":")
+    try:
+        mod = importlib.import_module(mod_name)
+    except ModuleNotFoundError as e:
+        raise HarnessError(f"the {what} {name} cannot be imported ({e}); run from the consumer's root with it on "
+                           f"PYTHONPATH (the reusable workflow sets PYTHONPATH to the consumer's checkout)") from None
+    except Exception as e:  # noqa: BLE001 - the consumer's module raised while importing: say what it raised
+        raise HarnessError(f"the {what} {name}: importing {mod_name} raised {type(e).__name__}: {e}") from None
+    fn = getattr(mod, fn_name, None)
+    if not callable(fn):
+        raise HarnessError(f"the {what} {name}: {mod_name} has no callable {fn_name!r}")
+    return fn
+
+
 def import_adapters(cfg: "HarnessConfig"):
     """The consumer's `adapters` module. The engine never edits sys.path (tests/test_layering.py); the consumer's
     root must already be importable: `python -m` from the root does that, and the reusable workflow sets
