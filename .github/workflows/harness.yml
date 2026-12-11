@@ -112,7 +112,7 @@ env:
   # call failed in resolve without this ("No module named 'testing'").
   PYTHONPATH: ${{ github.workspace }}
   # The engine this file runs. Held to ciris_harness.__version__ by a test; a release tags the two together.
-  HARNESS_VERSION: "0.1.3"
+  HARNESS_VERSION: "0.1.4"
   # The ONE install every job runs (`run: eval "$HARNESS_INSTALL"`), so the jobs cannot drift apart. The dogfood
   # consumer (CIRISClient) carries the engine it tests under harness/ and runs THAT one, so a run of the consumer's
   # commit tests the consumer's engine; every other consumer installs the released engine.
