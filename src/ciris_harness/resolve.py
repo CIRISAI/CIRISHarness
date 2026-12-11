@@ -332,8 +332,8 @@ def scene_checks(inputs: dict, spec: dict, legs: list, minutes: int, planner) ->
     later = []
     driven = sc.app_devices(spec)
     if not legs:
-        later.append(f"mode scene: unimplemented here (a scene drives apps, on platform legs; locally, "
-                     f"`ciris-harness scene run --devices`)")
+        later.append("mode scene: unimplemented here (a scene drives apps, on platform legs; locally, "
+                     "`ciris-harness scene run --devices`)")
     elif len(driven) > 1:
         later.append(f"mode scene: unimplemented on legs (its beats drive {driven}; a leg drives one app, and a "
                      "scene across runners needs the rendezvous in the workflow, lanes across runners, not built)")

@@ -13,9 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ciris_harness import capped
 from ciris_harness import capture as cap
-from ciris_harness import platform_leg as pl
 from ciris_harness import resolve as r
 
 from test_capture_stills import ShootingCommand, leg as stills_leg
