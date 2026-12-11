@@ -6,6 +6,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # a release is a week old before it is proposed: a hijacked tag is usually caught and pulled within days
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
