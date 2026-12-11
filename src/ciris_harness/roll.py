@@ -132,7 +132,12 @@ def from_spec_value(doc: dict, target: str = "") -> Optional[str]:
 # ── fixtures ─────────────────────────────────────────────────────────────────
 
 def _gh(*args: str, timeout: float = 600) -> subprocess.CompletedProcess:
-    return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
+    """`gh`, bounded. A call that runs past `timeout` comes back as exit 124 with a message, like any failed call, so
+    the listing retries it and a download names it, instead of a TimeoutExpired escaping the roll."""
+    try:
+        return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(["gh", *args], 124, "", f"gh {' '.join(args)} did not answer in {timeout:.0f} s")
 
 
 def list_artifacts(repo: str, gh: Callable = _gh, pages: int = 4) -> list:
