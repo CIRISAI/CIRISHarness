@@ -121,6 +121,10 @@ def teardown(work: Path, grace: float = GRACE_S, logout: Callable[[str, str], st
                 out["processes"].append({"pgid": p, "result": "SIGTERM"})
             except ProcessLookupError:
                 out["processes"].append({"pgid": p, "result": "already gone"})
+            except OSError as e:
+                # EPERM (macOS answers it for a group whose leader exited during boot): record it and go on, so
+                # one group that refuses a signal cannot leave every group after it running.
+                out["processes"].append({"pgid": p, "result": f"SIGTERM refused ({e})"})
         end = time.monotonic() + grace
         while any(_alive(x["pgid"]) for x in out["processes"]) and time.monotonic() < end:
             sleep(0.2)
