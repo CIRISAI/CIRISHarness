@@ -26,7 +26,10 @@ THE PLAN IS THE CARDS'. The devices are planned as a dial (card_dial.py: each de
 platform, a destination and `answers.visible`. Beats CUT that plan; they never reorder it. A beat is one of:
 
   through: <act>   the plan, up to and including the next step on the beat's device that acts on that instance
-  to: <dest>       the plan, up to and including the beat's device's last step (its destination must be <dest>)
+  to: <dest>       the plan, up to and including the beat's device's LAST step in the whole plan (its destination
+                   must be <dest>). In a dial that can be well past the destination: the device that adds another
+                   keeps going (on CIRISClient's cards a's new_id is step 27, its approval of b step 48). Use
+                   `through:` for an exact cut.
   wait: <s>        a pause, 0 < s <= WAIT_MAX_S
 
 Whatever the beats leave is the beat `end`. A beat the cards cannot give (an act that is not a step of the

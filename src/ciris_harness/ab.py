@@ -20,9 +20,10 @@ client, not the run's). When the arm's client is a commit (`sha:`), the job also
 `harness-arm-client/` and exports HARNESS_CLIENT_TREE, so a build line can point at it (`gradle -p
 ${HARNESS_CLIENT_TREE}/client`). A tag or preview is a release the host downloads.
 
-THE CLOCK IS NOT DOUBLED SILENTLY. Each arm holds its own mesh for `duration_minutes`. The two arms together are held
-to the cap (capped.CAP_MINUTES): `resolve` refuses a duration whose two arms do not fit and says how many minutes
-per arm do. The resolve record and summary state both arms' minutes.
+THE CAP IS PER MESH, AND THE COST IS SAID. The cap (capped.py) bounds how long ONE mesh is held, not a budget summed
+over meshes: five platform legs already hold their nodes side by side. An arm is more legs, each held to the same
+cap as any leg (`duration_minutes`, at most capped.CAP_MINUTES); nothing is halved. What doubles is the cost, and it
+is not silent: the plan's `mesh_minutes` (minutes x 2 arms x legs) is in the resolve record and its summary.
 
 THE COMPARISON (`ab compare`, run in the verdict job before the merge, so the verdict counts it). Per platform: each
 arm's verdict and why, its steps and seconds to the destination and whether it got there, and the difference between
@@ -66,6 +67,8 @@ VARIANT_MAX = 16
 AB_MODES = ("run", "scene")
 #: The most the page embeds; past it, stills are linked beside the page.
 EMBED_MAX_BYTES = 40 * 1024 * 1024
+#: The hash-pinned requirements file the verdict job installs Pillow from (`ab pillow-requirements` prints it).
+PILLOW_REQUIREMENTS = Path(__file__).with_name("pillow-requirements.txt")
 RECORD = "ab-comparison.json"
 PAGE = "index.html"
 WORST = ("error", "fail", "unimplemented", "pass")
@@ -125,14 +128,6 @@ def asked(inputs: dict, spec: dict) -> bool:
     return bool(inputs.get("ab") or inputs.get("ab_variant") or (spec or {}).get("ab"))
 
 
-def fit_problems(minutes: int) -> list[str]:
-    """Two arms each hold a mesh for `minutes`; together they are held to the cap."""
-    if 2 * minutes > capped.CAP_MINUTES:
-        return [f"ab: two arms of {minutes} min hold {2 * minutes} min of mesh, more than the {capped.CAP_MINUTES}-"
-                f"minute cap; at most {capped.CAP_MINUTES // 2} min per arm (duration_minutes) fit"]
-    return []
-
-
 def same_client(a: dict, b: dict) -> bool:
     return (a.get("form"), a.get("version"), a.get("commit")) == (b.get("form"), b.get("version"), b.get("commit"))
 
@@ -149,9 +144,8 @@ def arms(inputs: dict, spec: dict, legs: list, minutes: int, client_a: dict, res
         raise AbError("ab: the arms are clients, run on platform legs; this run has no `platforms`")
     if inputs["mode"] not in AB_MODES:
         raise AbError(f"ab compares card runs (modes {list(AB_MODES)}), not mode {inputs['mode']}")
-    bad = fit_problems(minutes)
-    if bad:
-        raise AbError("; ".join(bad))
+    if minutes > capped.CAP_MINUTES:           # resolve clamps first; this holds the plan to the per-mesh cap
+        raise AbError(f"ab: an arm holds its mesh {minutes} min, more than the {capped.CAP_MINUTES}-minute cap")
     client_b = resolve_b(client_spec) if client_spec else dict(client_a)
     if same_client(client_a, client_b) and not variant:
         raise AbError(f"ab: arm B is arm A (client {client_b.get('spec')!r} resolves to the same "
@@ -487,7 +481,11 @@ def main(argv: Optional[list] = None) -> int:
     c.add_argument("--into", help="also write the comparison record here, so the verdict merge counts it")
     c.add_argument("--no-stills", action="store_true", help="the run asked for no stills")
     c.add_argument("--summary", help="$GITHUB_STEP_SUMMARY")
+    sub.add_parser("pillow-requirements", help="the path of the hash-pinned Pillow requirements file")
     args = ap.parse_args(argv)
+    if args.cmd == "pillow-requirements":
+        print(PILLOW_REQUIREMENTS)
+        return 0 if PILLOW_REQUIREMENTS.is_file() else 1
     res = Path(args.resolve) if args.resolve else next(iter(sorted(Path(args.records).rglob("resolve.json"))), None)
     resolved = ((_load(res) or {}).get("resolved") or {}) if res else {}
     stills_wanted = not args.no_stills and "stills" in cap.parts(resolved.get("capture") or "none")

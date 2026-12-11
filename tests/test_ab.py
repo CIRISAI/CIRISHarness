@@ -132,9 +132,6 @@ def test_the_spec_may_name_arm_b(consumer):
 @pytest.mark.parametrize("inputs, want", [
     ({"ab": "v0.6.9", "platforms": "none"}, "this run has no `platforms`"),
     ({"ab": "v0.6.9", "mode": "suite"}, "ab compares card runs"),
-    ({"ab": "v0.6.9", "duration_minutes": 40}, "two arms of 40 min hold 80 min of mesh, more than the 60-minute cap; "
-                                                "at most 30 min per arm"),
-    ({"ab": "v0.6.9", "duration_minutes": 90}, "two arms of 60 min"),
     ({"ab": "pin"}, "arm B is arm A"),
     ({"ab": "nightly"}, "client 'nightly' is not a form client takes"),
 ])
@@ -143,9 +140,15 @@ def test_what_an_a_b_run_cannot_do_is_refused_by_name(consumer, inputs, want):
         go(consumer, **inputs)
 
 
-def test_thirty_minutes_per_arm_fits_the_cap(consumer):
-    assert go(consumer, ab="v0.6.9", duration_minutes=30)["ab"]["minutes_per_arm"] == 30
-    assert ab.fit_problems(30) == [] and ab.fit_problems(31)
+def test_each_arm_is_held_to_the_per_mesh_cap_like_any_leg_and_the_total_is_stated(consumer):
+    out = go(consumer, ab="v0.6.9", duration_minutes=50)
+    assert out["ab"]["minutes_per_arm"] == 50 and out["minutes"] == 50, "nothing is halved"
+    assert out["ab"]["mesh_minutes"] == 50 * 2 * 2
+    assert "200 mesh-minutes across both arms and every leg" in r.summary(out)
+    out = go(consumer, ab="v0.6.9", duration_minutes=90)
+    assert out["ab"]["minutes_per_arm"] == 60 and out["cap"]["clamped"], "above the cap is clamped, as for any leg"
+    with pytest.raises(ab.AbError, match="more than the 60-minute cap"):
+        ab.arms({"ab": "v0.6.9", "mode": "run"}, {}, ["linux"], 61, {"form": "pin"}, lambda s: {"form": "tag"}, "1")
 
 
 def test_the_resolve_output_names_the_plan_or_is_empty(consumer, tmp_path):
@@ -407,3 +410,16 @@ def test_the_client_s_ux_ab_example_caller_and_spec_resolve_together(tmp_path):
     assert [p["name"] for p in out["platform"]] == ["linux-a", "linux-b", "android-a", "android-b", "ios-a", "ios-b"]
     assert out["ab"]["minutes_per_arm"] == 25 and out["platform"][1]["variant"] == {
         "CIRIS_VARIANT_ONBOARDING": "refactor"} and not out["unimplemented"]
+
+
+def test_pillow_installs_only_from_hash_pinned_wheels_and_its_failure_is_tolerated():
+    lines = [x.strip().rstrip("\\").strip() for x in ab.PILLOW_REQUIREMENTS.read_text(encoding="utf-8").splitlines()
+             if x.strip() and not x.lstrip().startswith("#")]
+    assert re.fullmatch(r"pillow==\d+\.\d+\.\d+", lines[0])
+    assert lines[1:] and all(re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", x) for x in lines[1:])
+    assert "pillow-requirements.txt" in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert ab.main(["pillow-requirements"]) == 0
+    v = yaml.safe_load(WF.read_text(encoding="utf-8"))["jobs"]["verdict"]["steps"]
+    step = next(s for s in v if "pillow-requirements" in str(s.get("run")))
+    assert "--require-hashes" in step["run"] and "--only-binary :all:" in step["run"] and "|| echo" in step["run"]
+    assert "pillow==" not in step["run"], "the version and hashes live in the requirements file only"

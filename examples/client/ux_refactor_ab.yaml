@@ -3,7 +3,8 @@
 # spec's `ab.client`), against the same server and seed. Stills at the same moments in both arms; the verdict job
 # writes ab-comparison.json and a page with the arms side by side (artifact `harness-ab`).
 #
-# Two arms of 25 minutes hold 50 minutes of mesh: within the 60-minute cap. 31 minutes per arm would be refused.
+# Each arm's legs hold their mesh for 25 minutes, under the per-mesh cap of 60 like any leg. On three platforms that is
+# 25 x 2 arms x 3 legs = 150 mesh-minutes, which the resolve summary states.
 harness_run: 1
 run: ux_refactor_ab
 says: "the first run to a new ID, before and after the UX refactor, side by side"

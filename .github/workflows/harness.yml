@@ -462,7 +462,9 @@ jobs:
       - name: Pillow, for the pixel figures (optional)
         if: needs.resolve.outputs.ab != ''
         timeout-minutes: 5
-        run: python3 -m pip install --quiet "pillow==11.0.0" || echo "Pillow did not install; pixel figures will be null"
+        run: |
+          REQ="$(python3 -m ciris_harness ab pillow-requirements)"
+          python3 -m pip install --quiet --require-hashes --only-binary :all: -r "$REQ" || echo "::warning::Pillow did not install from its hash-pinned wheels; the pixel figures will be null"
       - name: Compare the A/B arms
         if: needs.resolve.outputs.ab != ''
         timeout-minutes: 15

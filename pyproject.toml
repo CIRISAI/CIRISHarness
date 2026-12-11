@@ -39,8 +39,9 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-# PEP 561: the package ships its type hints.
-ciris_harness = ["py.typed"]
+# PEP 561: the package ships its type hints; and the hash-pinned requirements the verdict job installs Pillow from
+# (ab.PILLOW_REQUIREMENTS).
+ciris_harness = ["py.typed", "pillow-requirements.txt"]
 
 [tool.setuptools.dynamic]
 # The one place the version is written is ciris_harness/__init__.py; a run record reads it back through

@@ -19,8 +19,11 @@ on:
 jobs:
   qa:
     uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.2.1
-    # issues: write is for the cross-runner dial's rendezvous (H10), which opens an issue in this repository.
-    permissions: {contents: read, issues: write}
+    # contents: read is all the harness asks for. A scene across runners (crossrun.py) needs a mailbox issue in this
+    # repository; its token is the secret HARNESS_RENDEZVOUS_TOKEN below (a fine-grained token: Issues read and write
+    # on this repository only), handed only to the steps that open, use and close that issue. Leave it unset and a
+    # cross-runner scene ends `unimplemented`, naming it; nothing else needs it.
+    permissions: {contents: read}
     with:
       spec: five_platform
       mode: run
@@ -32,3 +35,4 @@ jobs:
       duration_minutes: 20
     secrets:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      HARNESS_RENDEZVOUS_TOKEN: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN }}

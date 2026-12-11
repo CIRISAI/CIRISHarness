@@ -84,10 +84,11 @@ Resolve refuses, by name:
 - a mode other than `run` or `scene`;
 - an arm B that resolves to arm A (the same client and no variant);
 - a variant that is not `CIRIS_VARIANT_<NAME>=<value>`, a name given twice, or more than 16;
-- **two arms that do not fit the cap.** Each arm holds its own mesh for `duration_minutes`. The two together must
-  fit in 60 minutes. So 30 minutes per arm is the most. Resolve says how many minutes would fit.
 
-The resolve summary names both arms' clients, the seed and the mesh-minutes across both arms.
+The cap is on how long one mesh is held: 20 minutes by default, at most 60. Each arm's legs are held to it like any
+other leg, and nothing is halved. Five platform legs already hold their nodes side by side; an arm is more legs. What
+doubles is the cost, so the resolve summary states it: both arms' clients, the seed, and the total mesh-minutes
+(minutes x 2 arms x legs).
 
 ### How arm B's client gets built
 
@@ -124,7 +125,9 @@ Per moment it gives:
 - both stills' sha256;
 - whether they differ;
 - the share of pixels that differ, when Pillow can be imported. Otherwise the figure is `null` and the record says
-  why. The workflow installs Pillow in that step; the package never depends on it. Stills of different sizes
+  why. The workflow installs Pillow in that step with `--require-hashes` from a requirements file in the package
+  (`pillow-requirements.txt`: the wheels for CPython 3.12 on the Linux runner), and the package never depends on
+  it. If that install fails, the figures are null and the record says why. Stills of different sizes
   have no figure, and say so.
 - a still missing from an arm: which arm, and the manifest's reason.
 
@@ -175,7 +178,7 @@ light or dark setting.
 2. It commits the caller ([example](../examples/client/ux-ab-caller.yml)), which takes `arm_b` as a dispatch input.
 3. Someone dispatches it with `arm_b: sha:<the refactor branch's commit>` and `platforms: android ios linux`.
 4. Resolve checks the spec, resolves the pinned server once, resolves arm B's client to the full commit, draws the
-   seed, checks that 2 x 25 minutes fit the cap, and emits six legs: `linux-a`, `linux-b`, `android-a`, `android-b`,
+   seed, states 25 x 2 x 3 = 150 mesh-minutes in its summary, and emits six legs: `linux-a`, `linux-b`, `android-a`, `android-b`,
    `ios-a`, `ios-b`.
 5. Each `-b` leg checks out the refactor commit at `harness-arm-client/`. `platform declare` exports
    `HARNESS_ARM=b`, `HARNESS_CLIENT_TREE` and `CIRIS_VARIANT_ONBOARDING=refactor`. The client's build line builds
@@ -226,6 +229,13 @@ Beats cut that plan. They never reorder it. A beat is one of:
 
 The plan interleaves devices, so a beat can include another device's steps that come before its cut. Whatever the
 beats leave is the beat `end`.
+
+**`to:` cuts later than it reads.** `to: new_id` does not stop where the device reaches `new_id`. It stops at the
+device's last step in the whole plan. In a two-device scene, the device that adds the other one keeps working after
+its own destination: it opens the add-device window, reads the code and approves. On CIRISClient's cards, Maya's
+phone reaches `new_id` at step 27, but `{device: a, to: new_id}` runs to step 48, the approval of Sam's phone. To
+cut where Maya's own first run ends, use `through:` with its last act: `{device: a, through: auto_open}` stops at
+step 27. Use `through:` whenever the exact cut matters; `scene plan` prints where every beat falls.
 
 Resolve plans the scene from your cards before any node starts. It refuses, by name:
 
