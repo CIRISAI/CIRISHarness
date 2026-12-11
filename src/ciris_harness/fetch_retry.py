@@ -21,6 +21,7 @@ passes is interpreted by a shell.
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -99,7 +100,12 @@ def run(cmd: Sequence[str], cwd: Optional[str] = None, attempts: int = ATTEMPTS,
     out = out or sys.stdout
     result = Outcome(rc=1)
     for n in range(1, attempts + 1):
-        rc, output = runner(cmd, cwd, out)
+        # GRADLE REMEMBERS A FAILED RESOLUTION. CIRISClient's first harness run retried a missing plugin twice and
+        # both retries failed in 6 s without asking the network again. A retry of a Gradle command refreshes.
+        this = list(cmd)
+        if n > 1 and any(Path(c).name.startswith("gradlew") for c in this[:1]) and "--refresh-dependencies" not in this:
+            this.append("--refresh-dependencies")
+        rc, output = runner(this, cwd, out)
         matched = fetch_failure(output, patterns) if rc != 0 else ""
         result.attempts.append(Attempt(n, rc, matched))
         result.rc = rc
