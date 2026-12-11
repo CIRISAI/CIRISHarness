@@ -66,7 +66,11 @@ class ResolveFailure(ValueError):
     """The run cannot be resolved; the message names the input, the spec key or the component."""
 
 
-def inputs_from(raw: str) -> dict:
+def inputs_from(raw: str, caller_inputs: str = "") -> dict:
+    """The harness's inputs from `toJSON(inputs)`. Inside a reusable workflow whose CALLER was dispatched by hand,
+    GitHub's `inputs` also carries the caller's own dispatch inputs (CIRISClient's first real call, run 48819072857:
+    `first_run`). Those are named by `caller_inputs` (`toJSON(github.event.inputs)`) and dropped; any other unknown
+    key is still refused, so a misspelt harness input cannot pass silently."""
     try:
         doc = json.loads(raw or "{}")
     except ValueError as e:
@@ -75,6 +79,11 @@ def inputs_from(raw: str) -> dict:
         raise ResolveFailure("the inputs are a JSON object (toJSON(inputs))")
     if len(doc) > MAX_INPUTS:
         raise ResolveFailure(f"{len(doc)} inputs; workflow_dispatch takes at most {MAX_INPUTS}")
+    try:
+        caller = json.loads(caller_inputs or "{}") or {}
+    except ValueError:
+        caller = {}
+    doc = {k: v for k, v in doc.items() if k in DEFAULTS or k not in caller}
     unknown = sorted(set(doc) - set(DEFAULTS))
     if unknown:
         raise ResolveFailure(f"unknown input(s) {unknown}; the harness takes {sorted(DEFAULTS)}")
@@ -307,6 +316,8 @@ def main(argv: Optional[list] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", nargs="?", choices=("run", "consumer"), default="run")
     ap.add_argument("--inputs", default=os.environ.get("INPUTS", "{}"))
+    ap.add_argument("--caller-inputs", default=os.environ.get("CALLER_INPUTS", "{}"),
+                    help="toJSON(github.event.inputs): a hand-dispatched caller's own inputs, dropped from --inputs")
     ap.add_argument("--root", default=".", help="the consumer's checkout")
     ap.add_argument("--records", help="where the resolve record goes")
     ap.add_argument("--github-output", type=Path)
@@ -314,7 +325,7 @@ def main(argv: Optional[list] = None) -> int:
     args = ap.parse_args(argv)
     inputs: dict = {}
     try:
-        inputs = inputs_from(args.inputs)
+        inputs = inputs_from(args.inputs, args.caller_inputs)
         if args.what == "consumer":
             repo, ref = consumer(inputs)
             if args.github_output:

@@ -108,7 +108,7 @@ concurrency:
 
 env:
   # The engine this file runs. Held to ciris_harness.__version__ by a test; a release tags the two together.
-  HARNESS_VERSION: "0.1.0"
+  HARNESS_VERSION: "0.1.1"
   # The ONE install every job runs (`run: eval "$HARNESS_INSTALL"`), so the jobs cannot drift apart. The dogfood
   # consumer (CIRISClient) carries the engine it tests under harness/ and runs THAT one, so a run of the consumer's
   # commit tests the consumer's engine; every other consumer installs the released engine.
@@ -133,6 +133,7 @@ jobs:
       components: ${{ steps.r.outputs.components }}
     env:
       INPUTS: ${{ toJSON(inputs) }}
+      CALLER_INPUTS: ${{ toJSON(github.event.inputs) }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/setup-python@v5

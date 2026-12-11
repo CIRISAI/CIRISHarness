@@ -9,7 +9,7 @@ on:
   schedule: [{cron: "0 5 * * 1"}]
 jobs:
   mesh:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.1.0
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.1.1
     permissions: {contents: read}
     with:
       spec: edge-in-server
