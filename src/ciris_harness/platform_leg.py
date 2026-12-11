@@ -629,6 +629,12 @@ class LegRun:
             self.mode.append(capture.stills_row(self.capture_dir / capture.STILLS_DIR / stills.MANIFEST, run_verdict))
         if "clips" in parts:
             self.mode.append(capture.clips_row(self.capture_dir / capture.CLIPS_DIR / stills.MANIFEST, run_verdict))
+        if parts:
+            try:
+                capture.contact_sheet(self.capture_dir, f"{self.req.name or self.leg.platform}: {self.req.target or ''}"
+                                      .rstrip(": "))
+            except OSError as e:
+                self.mode.append({"name": "contact sheet", "verdict": "error", "seconds": 0, "detail": str(e)})
 
     def fetch_media(self) -> bool:
         """A scene's media, fetched and checked BEFORE the clock (and before bring-up). False stops the leg."""

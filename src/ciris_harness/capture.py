@@ -4,7 +4,10 @@ what a leg reports about the stills its first run took.
     capture: none | stills | clips | marketing          # the workflow input (or the run spec's `capture:`)
 
 WHAT EACH VALUE TAKES. `stills`: the run spec's `stills` (stills.py), on every platform leg, through the device's
-`Screen.screenshot` or the host's `still` part. `clips` and `marketing` are described where they are built.
+`Screen.screenshot` or the host's `still` part. `clips`: a clip per device through the host's `record` part
+(`Clips`, below). `marketing`: a scene (mode `scene`, scene.py) with its stills and its clips together; resolve
+refuses it in any other mode. Every capture leaves, in the leg's capture directory, the cut list (`cuts.json`, and
+`cuts.csv` for an editor) and a contact sheet (`contact.html`). Editing is not the harness's job.
 
 WHICH DEVICE A LEG IS. A platform leg runs one app. The run spec's device for the leg is the one whose `platform`
 is the leg's; a spec whose only device names no platform is that app on every leg. Two devices on one platform, or
@@ -336,3 +339,116 @@ def clips_row(manifest_path: Path, run_verdict: str) -> dict:
         f"; {c['device']}: {c['status']} ({c.get('why')})" for c in rows if c.get("status") != "pass")
     return {"name": "clips", "verdict": doc.get("status") or "error", "seconds": 0, "detail": detail,
             "manifest": str(manifest_path), "clips": len(ok)}
+
+
+# ─── post-processing, kept small: the cut list as a table, and a contact sheet ─
+
+SHEET = "contact.html"
+CUTS_CSV = "cuts.csv"
+#: The most the contact sheet embeds; past it, stills are referenced by their path in the same artifact.
+SHEET_EMBED_MAX_BYTES = 40 * 1024 * 1024
+SHEET_CSS = """
+:root{--bg:#fbfbfa;--fg:#1d1d1b;--muted:#5f5f5a;--card:#fff;--line:#deddd8;--bad:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--fg:#ecebe6;--muted:#a8a7a0;--card:#1f1f1d;--line:#3a3935;
+--bad:#ff8a80}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,
+"Segoe UI",Roboto,sans-serif}main{max-width:1100px;margin:0 auto;padding:16px}h1{font-size:1.3rem}h2{font-size:1.05rem;
+margin-top:1.5rem}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+figure{margin:0;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px;min-width:0}
+figure img{width:100%;height:auto;display:block;border-radius:4px}figcaption{font-size:.8rem;color:var(--muted);
+word-break:break-word}.bad{color:var(--bad)}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;
+font-size:.85rem}td,th{border-bottom:1px solid var(--line);padding:4px;text-align:left;vertical-align:top}
+"""
+
+
+def _load_json(p: Path) -> Optional[dict]:
+    try:
+        doc = json.loads(Path(p).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def write_cuts_csv(capture_dir: Path) -> Optional[Path]:
+    """`cuts.csv` beside `cuts.json`: offset, name, kind, device, edge; what an editor's import takes."""
+    import csv  # noqa: PLC0415
+    doc = _load_json(Path(capture_dir) / CUTS)
+    if doc is None:
+        return None
+    p = Path(capture_dir) / CUTS_CSV
+    with p.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["t_s", "name", "kind", "device", "edge"])
+        for c in sorted(doc.get("cuts") or [], key=lambda x: x.get("t", 0)):
+            w.writerow([c.get("t"), c.get("name"), c.get("kind"), c.get("device") or "", c.get("edge") or ""])
+    return p
+
+
+def contact_sheet(capture_dir: Path, title: str = "Contact sheet") -> Path:
+    """`contact.html` in the capture directory: every still as a tile (name, device, step, display name, caption,
+    or why it is missing), the clips with their sha256 and duration, and the cut list. Self-contained: no external
+    asset; stills embedded up to SHEET_EMBED_MAX_BYTES, past that referenced by their path in the same artifact."""
+    import base64  # noqa: PLC0415
+    import html  # noqa: PLC0415
+    d = Path(capture_dir)
+    e = lambda x: html.escape("" if x is None else str(x), quote=True)  # noqa: E731
+    st = _load_json(d / STILLS_DIR / stills.MANIFEST) or {}
+    cl = _load_json(d / CLIPS_DIR / stills.MANIFEST) or {}
+    cuts = (_load_json(d / CUTS) or {}).get("cuts") or []
+    parts = ["<!doctype html><html lang=en><head><meta charset=utf-8>",
+             '<meta name=viewport content="width=device-width,initial-scale=1">',
+             f"<title>{e(title)}</title><style>{SHEET_CSS}</style></head><body><main><h1>{e(title)}</h1>"]
+    used = 0
+    rows = st.get("stills") or []
+    parts.append(f"<h2>Stills ({sum(1 for s in rows if s.get('status') == 'pass')} of {len(rows)})</h2>"
+                 '<div class="grid">')
+    for s in rows:
+        img = ""
+        f = d / STILLS_DIR / s["path"] if s.get("path") else None
+        if f is not None and f.is_file():
+            data = f.read_bytes()
+            if used + len(data) <= SHEET_EMBED_MAX_BYTES:
+                used += len(data)
+                img = f'<img alt="" src="data:image/png;base64,{base64.b64encode(data).decode("ascii")}">'
+            else:
+                img = f'<img alt="" src="{e((Path(STILLS_DIR) / s["path"]).as_posix())}">'
+        body = img or f'<p class="bad">{e(s.get("status"))}: {e(s.get("why"))}</p>'
+        cap_ = " · ".join(str(x) for x in (s.get("device"), f"step {s.get('step')}", s.get("display_name")) if x)
+        parts.append(f"<figure>{body}<figcaption><strong>{e(s.get('name'))}</strong> {e(cap_)}"
+                     + (f"<br>{e(s.get('caption'))}" if s.get("caption") else "") + "</figcaption></figure>")
+    parts.append("</div>")
+    clips_ = cl.get("clips") or []
+    if clips_:
+        parts.append('<h2>Clips</h2><div class="scroll"><table><tr><th>device</th><th>file</th><th>duration</th>'
+                     "<th>sha256</th><th>status</th></tr>")
+        for c in clips_:
+            parts.append(f"<tr><td>{e(c.get('device'))}</td><td>{e(c.get('file'))}</td><td>{e(c.get('duration_s'))}"
+                         f" s ({e(c.get('duration_from'))})</td><td>{e((c.get('sha256') or '')[:16])}</td><td>"
+                         f"{e(c.get('status'))} {e(c.get('why'))}</td></tr>")
+        parts.append("</table></div><p>The clips are their own artifact (harness-clips-&lt;leg&gt;).</p>")
+    if cuts:
+        parts.append('<h2>Cut list</h2><div class="scroll"><table><tr><th>t (s)</th><th>name</th><th>kind</th>'
+                     "<th>device</th><th>edge</th></tr>")
+        for c in sorted(cuts, key=lambda x: x.get("t", 0)):
+            parts.append(f"<tr><td>{e(c.get('t'))}</td><td>{e(c.get('name'))}</td><td>{e(c.get('kind'))}</td>"
+                         f"<td>{e(c.get('device'))}</td><td>{e(c.get('edge'))}</td></tr>")
+        parts.append("</table></div>")
+    parts.append("</main></body></html>")
+    out = d / SHEET
+    d.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(parts), encoding="utf-8")
+    write_cuts_csv(d)
+    return out
+
+
+def main(argv: Optional[list] = None) -> int:
+    import argparse  # noqa: PLC0415
+    ap = argparse.ArgumentParser(prog="ciris-harness capture", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("sheet", help="the contact sheet and cuts.csv of a capture directory")
+    s.add_argument("--dir", default="capture")
+    s.add_argument("--title", default="Contact sheet")
+    args = ap.parse_args(argv)
+    print(contact_sheet(Path(args.dir), args.title))
+    return 0

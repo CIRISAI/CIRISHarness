@@ -156,7 +156,6 @@ def pick(i: dict, spec: dict, name: str, spec_value):
 #: Inputs this engine accepts and validates but cannot act on yet: input -> (is it asked for, why not).
 NOT_YET = {
     "attest": (lambda v: v is True, "Sigstore provenance over the record is H12"),
-    "capture": (lambda v: v == "marketing", "marketing (scene + clips + stills, the contact sheet) is H25"),
     "faults": (lambda v: bool(v), "fault schedules are H8"),
     "lanes": (lambda v: str(v) != "1", "lanes and the pool are H13"),
     "record": (lambda v: bool(v), "replay of a record by the workflow is not wired yet (first_run replay is)"),
@@ -303,6 +302,9 @@ def capture_checks(inputs: dict, spec: dict, legs: list) -> list[str]:
     if inputs["mode"] not in cap.CAPTURE_MODES:
         return [f"capture={value!r}: unimplemented (a leg captures around card steps, in modes "
                 f"{list(cap.CAPTURE_MODES)}; mode {inputs['mode']} runs none)"]
+    if value == "marketing" and inputs["mode"] != "scene":
+        raise ResolveFailure(f"capture='marketing' is a scene's stills and clips together: mode scene, not "
+                             f"{inputs['mode']} (take `stills` or `clips` in a run)")
     if "stills" not in cap.parts(value):
         return []
     bad = cap.stills_problems(spec, legs)
