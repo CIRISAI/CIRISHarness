@@ -24,6 +24,10 @@ your setup actions (`.github/actions/harness-build-setup`, `.github/actions/harn
 repository says, so a pull request that changes those files changes what runs. Decide which events may call the
 harness with that in mind. In particular, do not call it from `pull_request_target` with a fork's code checked out.
 
+**Hand dispatch.** A run started by hand from this repository's Actions tab takes `consumer: CIRISAI/<repo>@<ref>`.
+Any other owner is refused in `resolve`, because the dispatched run would run that repository's code with this
+repository's token and secrets.
+
 **If your repository carries the engine.** When the checkout has `harness/pyproject.toml` naming `ciris-harness`,
 the jobs install that copy instead of the released one. That is how CIRISClient tests its own engine. It also
 means the engine code that runs is whatever that commit contains.
@@ -43,7 +47,15 @@ input it knows the form of (mode, platforms, model, lanes, components, ...) befo
 read your repository's Actions runs can download them. Before a record or log is written, the engine redacts
 secrets by key (`token`, `secret`, `password`, `authorization`, `api_key`, ...), by value (every string found under
 such a key, and every secret-named environment variable), and by pattern (`Bearer ...`, `Authorization: Basic ...`,
-cookies, passwords in URLs). Redaction is a safety net, not a guarantee: a secret shorter than six characters inside
-a longer line, or written in a shape the patterns do not know, can get through. Do not print secrets.
+cookies, passwords in URLs). Redaction is a safety net, not a guarantee. These get through, by design:
+
+- A secret shorter than six characters inside a longer line. (A short secret is still hidden when it is a whole
+  value.) Replacing every short string wherever it appears would also rewrite ordinary words and numbers.
+- A number under a secret-named key, such as `"token": 123456`. Numbers and flags under such keys are kept, so
+  counts like `tokens_used: 512` stay readable. A numeric PIN or code is not hidden.
+- A secret used as a dictionary key, such as `{"<token>": {...}}`. Keys are never changed.
+- A secret written in a shape the patterns do not know.
+
+Do not print secrets, do not key a record by one, and give numeric secrets a string form your suite never logs.
 
 **Third-party actions.** Every action the workflow uses is pinned to a full commit SHA.
