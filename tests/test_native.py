@@ -262,3 +262,11 @@ def test_each_test_session_takes_its_own_slice_of_the_provider_range(own_port_sl
     if own_port_slice is not None:
         lo, hi = own_port_slice
         assert (lo, hi) in slices and lo <= native.PortPlan().take() <= hi
+
+
+def test_the_port_range_is_read_when_the_plan_is_made_and_a_bad_one_is_refused():
+    assert native.provider_ports({}) == native.PROVIDER_PORTS
+    assert native.provider_ports({native.PORTS_ENV: "5250-5299"}) == (5250, 5299)
+    for bad in ("5299-5250", "5100", "80-90", "a-b"):
+        with pytest.raises(native.TopologyError, match="CIRIS_HARNESS_PORTS is <lo>-<hi>"):
+            native.provider_ports({native.PORTS_ENV: bad})

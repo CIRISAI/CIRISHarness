@@ -3,8 +3,9 @@
 PORTS. The stub-node tests take port pairs from the provider's range (native.PROVIDER_PORTS, 5100-5299). Two copies
 of this suite on one machine both scanned from 5100, both found the same pair free, and the second stub to bind
 failed with "Address already in use" (seen as flakes in test_native, test_roll and test_peer_churn). So each test
-session claims one slice of that range with a lock file and makes it PortPlan's default. A run that finds every
-slice taken uses the whole range, as before. The production port plan is not changed.
+session claims one slice of that range with a lock file and sets $CIRIS_HARNESS_PORTS to it, which every PortPlan
+made without a range reads (in this process and in any `ciris-harness` it starts). A run that finds every slice
+taken uses the whole range, as before. Unset, the variable changes nothing: the production port plan is the same.
 """
 
 import sys
@@ -55,7 +56,6 @@ def own_port_slice():
         return
     lo, hi = slice_range(i)
     with pytest.MonkeyPatch.context() as mp:
-        d = native.PortPlan.__init__.__defaults__
-        mp.setattr(native.PortPlan.__init__, "__defaults__", (lo, hi, *d[2:]))
+        mp.setenv(native.PORTS_ENV, f"{lo}-{hi}")
         yield (lo, hi)
     fh.close()
