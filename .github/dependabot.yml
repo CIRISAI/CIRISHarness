@@ -1,0 +1,13 @@
+# Dependabot keeps the pinned actions current: it reads the `# vX.Y.Z` comment beside each SHA and opens a pull
+# request that moves both. Weekly, grouped, so it is one pull request to review, not five.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
