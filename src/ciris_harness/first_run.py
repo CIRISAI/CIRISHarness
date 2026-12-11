@@ -300,7 +300,7 @@ def _write(rec: rr.Recorder, args, command: str, camera=None) -> Path | None:
     path = Path(args.record) if getattr(args, "record", None) else rr.default_path(command)
     if camera is not None:
         taken = camera.finish()
-        rec.doc["stills"] = {"dir": stills.stills_dir(path).name, "manifest": stills.MANIFEST,
+        rec.doc["stills"] = {"dir": str(camera.out), "manifest": stills.MANIFEST,
                              "status": stills.worst([s["status"] for s in taken]), "taken": len(taken)}
     try:
         out = rec.write(path)
@@ -322,15 +322,20 @@ def _spec(args) -> dict | None:
     return run_spec.load(args.spec)
 
 
-def _camera(spec: dict | None, args, command: str, screens: dict, default: str | None):
-    """A camera for the spec's stills, writing beside the record; None when the spec names no stills."""
-    if not spec or not spec.get("stills"):
+def _camera(spec: dict | None, args, command: str, screens: dict, default: str | None,
+            only: str | None = None):
+    """A camera for the spec's stills, writing beside the record (or in `--stills-dir`); None when the spec names
+    no stills, or none on `only` (a platform leg's device: the other devices' moments are other legs')."""
+    if not spec or not spec.get("stills") or getattr(args, "capture", None) in ("none", "clips"):
         return None
     from ciris_harness import run_spec  # noqa: PLC0415
+    wanted = [m for m in stills.moments(spec) if only is None or m.device == only]
+    if not wanted:
+        return None
     path = Path(args.record) if getattr(args, "record", None) else rr.default_path(command)
+    out = Path(args.stills_dir) if getattr(args, "stills_dir", None) else stills.stills_dir(path)
     names = {d: v["display_name"] for d, v in run_spec.display_names(spec).items()}
-    return stills.Camera(stills.stills_dir(path), stills.moments(spec), screens, default=default,
-                         display_names=names)
+    return stills.Camera(out, wanted, screens, default=default, display_names=names)
 
 
 def _spec_record(rec: rr.Recorder, spec: dict | None, args) -> None:
@@ -434,8 +439,8 @@ def cmd_run(args) -> int:
     camera = None
     try:
         drv = _screen(args.test_url)
-        device = next(iter((spec or {}).get("devices") or {}), "app")
-        camera = _camera(spec, args, "run", {device: drv}, device)
+        device = args.device or next(iter((spec or {}).get("devices") or {}), "app")
+        camera = _camera(spec, args, "run", {device: drv}, device, only=args.device or None)
         rep = drive_trace(t, drv, texts, args.node_url, args.agent_url, args.control, strict=not args.lenient, j=j,
                           timeout=args.timeout, sink=sink, after_step=camera.after_step if camera else None)
         rec.verdict(True)
@@ -578,20 +583,20 @@ def cmd_dial(args) -> int:
     rec.secrets = tuple(set(rec.secrets) | set(secrets))
     ex = {}
     for d in plan.order:
-        spec = devices.get(d) or {}
-        if spec.get("remote"):
+        dev = devices.get(d) or {}
+        if dev.get("remote"):
             if not args.rendezvous:
                 print(f"FAIL device {d} is remote and no --rendezvous was given")
                 return 1
             ex[d] = cc.RemoteExecutor(_rendezvous(args), args.run, d)
-        elif spec.get("api"):
+        elif dev.get("api"):
             from ciris_harness import api_device  # noqa: PLC0415
-            ex[d] = api_device.from_spec(d, spec, plan.texts[d], run=args.run, base=Path(args.devices).parent)
+            ex[d] = api_device.from_spec(d, dev, plan.texts[d], run=args.run, base=Path(args.devices).parent)
         else:
-            ex[d] = cc.LocalExecutor(dr.DeviceDriver(_screen(spec["test_url"]), name=d,
+            ex[d] = cc.LocalExecutor(dr.DeviceDriver(_screen(dev["test_url"]), name=d,
                                                      strict=not args.lenient, texts=plan.texts[d],
                                                      navigate=_navigator(), run=args.run,
-                                                     node_url=spec.get("node_url"), node=_node_reader()))
+                                                     node_url=dev.get("node_url"), node=_node_reader()))
     camera = _camera(spec, args, "dial run", {d: e.driver.drv for d, e in ex.items()
                                               if isinstance(e, cc.LocalExecutor)}, None)
     rep = cc.Coordinator(ex).run(plan.steps, after_step=camera.after_step if camera else None)
@@ -727,6 +732,11 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--timeout", type=float, default=60.0)
             p.add_argument("--dry", action="store_true", help="print the plan and what each step waits for")
 
+    def capture_args(p):
+        p.add_argument("--capture", choices=("none", "stills", "clips", "marketing"),
+                       help="what to capture (default: the run spec's stills, when it names any)")
+        p.add_argument("--stills-dir", help="where the stills and their manifest go (default: beside the record)")
+
     def recorded(p):
         p.add_argument("--record", help="where the run record goes (default: harness-records/<command>-<time>.json)")
 
@@ -743,6 +753,8 @@ def main(argv: list[str] | None = None) -> int:
     common(p, run=True)
     recorded(p)
     p.add_argument("--spec", help="a run spec (run_spec.py): its `stills` are taken, its display names recorded")
+    p.add_argument("--device", help="the run spec's device this app is (a platform leg's); only its moments are taken")
+    capture_args(p)
     p = sub.add_parser("cover")
     common(p)
     recorded(p)
@@ -763,6 +775,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true")
     recorded(p)
     p.add_argument("--spec", help="a run spec (run_spec.py): its `stills` are taken, its display names recorded")
+    capture_args(p)
     p = sub.add_parser("worker")
     p.add_argument("--device", required=True)
     p.add_argument("--platform")

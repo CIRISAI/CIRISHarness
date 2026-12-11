@@ -42,12 +42,14 @@ KEYS = {
     "log_gate": "admit", "budget": "admit", "known_red": "check", "scenario": "check",
     "duration_minutes": "check",
     "schedule": "check", "repeat": "admit", "seed": "admit", "content": "admit", "media": "admit",
-    "pace": "admit", "beats": "admit", "capture": "admit", "ab": "admit", "outputs": "admit", "stills": "check",
+    "pace": "admit", "beats": "admit", "capture": "check", "ab": "admit", "outputs": "admit", "stills": "check",
 }
 DEVICE_KEYS = {"platform", "destination", "answers", "of", "mode", "texts", "bindings", "media", "window", "person",
                "display_name", "api"}
 STILL_KEYS = {"name", "device", "after", "caption"}
 COMPONENT_NAMES = ("server", "agent", "client", "edge")
+#: The `capture` values (capture.VALUES; the input's, which the spec may set when the input is left at none).
+CAPTURE_VALUES = ("none", "stills", "clips", "marketing")
 IDENT = re.compile(r"^[a-z][a-z0-9_]*$")
 #: Printable, no control characters, at most 64 (the server's device-label bound).
 DISPLAY_NAME_MAX = 64
@@ -123,6 +125,8 @@ def validate(doc, where: str = "run spec") -> dict:
         if "display_name" in body:
             _display_name(where, d, body["display_name"])
     _stills(where, doc.get("stills"), devices)
+    if "capture" in doc and doc["capture"] not in CAPTURE_VALUES:
+        raise SpecError(f"{where}: `capture` is one of {list(CAPTURE_VALUES)}, not {doc['capture']!r}")
     _engine_parts(where, doc)
     return doc
 

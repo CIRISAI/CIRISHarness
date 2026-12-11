@@ -374,21 +374,28 @@ jobs:
       - name: Bring the leg up and run it (the clock starts at the first node)
         if: steps.decl.outputs.declared == 'true'
         timeout-minutes: 100
-        run: ciris-harness platform run --leg "$HARNESS_LEG" --records records --evidence evidence --work "$HARNESS_WORK"
+        run: ciris-harness platform run --leg "$HARNESS_LEG" --records records --evidence evidence --capture-dir capture --work "$HARNESS_WORK"
       - name: Teardown
         if: always()
         timeout-minutes: 10
         run: |
           ciris-harness platform teardown --leg "$HARNESS_LEG" --records records --evidence evidence --work "$HARNESS_WORK" || true
           ciris-harness teardown --work "$HARNESS_WORK"
+      # A leg's name is its platform, or <platform>-<arm> in an A/B run, so two arms never share an artifact.
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         timeout-minutes: 10
-        with: {name: "harness-records-platform-${{ matrix.leg.platform }}", path: records/, retention-days: 14, if-no-files-found: ignore}
+        with: {name: "harness-records-platform-${{ matrix.leg.name }}", path: records/, retention-days: 14, if-no-files-found: ignore}
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         timeout-minutes: 15
-        with: {name: "harness-evidence-platform-${{ matrix.leg.platform }}", path: evidence/, retention-days: 14, if-no-files-found: ignore}
+        with: {name: "harness-evidence-platform-${{ matrix.leg.name }}", path: evidence/, retention-days: 14, if-no-files-found: ignore}
+      # The stills and their manifest (capture.py, stills.py): their own artifact, so the verdict merge never reads
+      # a manifest as a job record and a reader can fetch the pictures alone.
+      - if: always()
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 10
+        with: {name: "harness-capture-${{ matrix.leg.name }}", path: capture/, retention-days: 14, if-no-files-found: ignore}
 
   verdict:
     needs: [resolve, gate, build, mesh, platform]

@@ -78,10 +78,12 @@ from pathlib import Path
 from typing import Callable, Optional, Protocol, runtime_checkable
 
 from ciris_harness import capped
+from ciris_harness import capture
 from ciris_harness import components as comp
 from ciris_harness import fetch_retry
 from ciris_harness import harness_config as hc
 from ciris_harness import harness_ports as ports
+from ciris_harness import stills
 
 PLATFORMS = ("linux", "windows", "macos", "android", "ios")
 #: The directory this engine is imported from, so a command the leg starts runs the same engine.
@@ -357,6 +359,12 @@ class Request:
     strictness: str = "strict"
     model: str = "mock"
     suites: dict = field(default_factory=dict)
+    #: what the leg captures (capture.py): none | stills | clips | marketing
+    capture: str = "none"
+    #: the run spec's path, as the first run is given it (its stills, its scene)
+    spec: str = ""
+    #: the run spec's device this leg's app is (capture.leg_device)
+    device: str = ""
 
 
 class LegRun:
@@ -364,9 +372,12 @@ class LegRun:
 
     def __init__(self, host: PlatformHost, leg: Leg, req: Request, records: Path, clock: capped.MeshClock,
                  limits: Optional[dict] = None, root: Optional[Path] = None,
-                 command: Optional[Callable] = None, now: Callable[[], float] = time.monotonic):
+                 command: Optional[Callable] = None, now: Callable[[], float] = time.monotonic,
+                 capture_dir: Optional[Path] = None):
         self.host, self.leg, self.req, self.clock = host, leg, req, clock
         self.records, self.root = Path(records), Path(root) if root else Path.cwd()
+        #: where the leg's stills (and clips) go; uploaded as its own artifact, never under the records
+        self.capture_dir = Path(capture_dir) if capture_dir else self.records.parent / "capture"
         self.limits = {**LIMITS_S[leg.kind], **(limits or {})}
         self.command, self.now = command, now
         self.steps: list[StepResult] = []
@@ -402,7 +413,9 @@ class LegRun:
                "steps": [asdict(s) | {"status": s.status} for s in self.steps],
                "teardown": asdict(self._teardown) if self._teardown else None, "mode": self.mode,
                "in_step": self.current or None, "test_url": self.leg.test_url, "node_url": self.leg.node_url,
-               "info": self.leg.info, "limits_s": self.limits, "mesh": self.clock.as_record()}
+               "info": self.leg.info, "limits_s": self.limits, "mesh": self.clock.as_record(),
+               "capture": {"value": self.req.capture, "dir": str(self.capture_dir)} if self.req.capture != "none"
+               else None}
         comps = comp.from_env()
         if comps is not None:
             doc["components"] = comps
@@ -479,8 +492,25 @@ class LegRun:
                 "outcome": PASS if rc == 0 else FAIL, "seconds": secs, "log": str(log), "rc": rc,
                 "detail": "exit 0" if rc == 0 else f"exit {rc}: {tail[-600:]}"}
 
+    def _has_moments(self) -> bool:
+        """The run spec names a still on this leg's device (else another leg takes them, and this one has none)."""
+        from ciris_harness import run_spec  # noqa: PLC0415
+        try:
+            spec = run_spec.load(self.root / self.req.spec)
+        except run_spec.SpecError:
+            return True                         # the first run's own record says what was wrong; the row says none
+        return any(s["device"] == self.req.device or not self.req.device for s in spec.get("stills") or [])
+
     def run_mode(self) -> None:
         r = self.req
+        if r.capture != "none" and r.mode not in capture.CAPTURE_MODES:
+            self.mode.append({"name": f"capture {r.capture}", "verdict": "unimplemented", "seconds": 0,
+                              "detail": f"capture on a leg is taken after card steps (modes "
+                                        f"{list(capture.CAPTURE_MODES)}); mode `{r.mode}` runs none"})
+        if r.capture != "none" and not r.spec:
+            self.mode.append({"name": f"capture {r.capture}", "verdict": "error", "seconds": 0,
+                              "detail": "capture needs the run spec that names the moments (input `spec`)"})
+            return
         if r.mode not in LEG_MODES:
             self.mode.append({"name": f"mode {r.mode}", "verdict": "unimplemented", "seconds": 0,
                               "detail": f"mode `{r.mode}` on a platform leg is not wired; a leg runs "
@@ -507,9 +537,17 @@ class LegRun:
                 argv += ["--node-url", self.leg.node_url]
             if r.strictness != "strict":
                 argv.append("--lenient")
+            stills_dir = None
+            if "stills" in capture.parts(r.capture):
+                stills_dir = self.capture_dir / capture.STILLS_DIR
+                argv += ["--spec", r.spec, "--stills-dir", str(stills_dir), "--capture", "stills"]
+                if r.device:
+                    argv += ["--device", r.device]
             res = self._run(f"first run {r.target}", argv, self._remaining(FIRST_RUN_LIMIT_S),
                             self.leg.evidence / "first_run.log")
             self.mode.append(res)
+            if stills_dir is not None and self._has_moments():
+                self.mode.append(capture.stills_row(stills_dir / stills.MANIFEST, res["verdict"]))
             self.write()
             if res["verdict"] != "pass":
                 for name in r.suites:
@@ -700,13 +738,23 @@ def cmd_run(args) -> int:
                          "(manifest member `platform_legs`)")
             print(doc["board"])
             return 0
-        spec = run_spec.load(run_spec.find(args.spec, cfg.runs, Path.cwd())) if args.spec else None
+        spec_path = run_spec.find(args.spec, cfg.runs, Path.cwd()) if args.spec else None
+        spec = run_spec.load(spec_path) if spec_path else None
+        cap = chunk.get("capture", "none") or "none"
+        capture.parts(cap)
+        device = ""
+        if cap != "none" and spec is not None:
+            device, why = capture.leg_device(spec, platform)
+            if not device:
+                raise hc.HarnessError(f"capture {cap}: {why}")
         req = Request(mode=chunk.get("mode", "run"), target=chunk.get("target", ""), strictness=args.strictness,
-                      model=args.model, suites=platform_suites(spec, platform))
+                      model=args.model, suites=platform_suites(spec, platform), capture=cap,
+                      spec=str(spec_path.relative_to(Path.cwd())) if spec_path and spec_path.is_relative_to(
+                          Path.cwd()) else str(spec_path or ""), device=device or "")
         host = _host(platform)
         run = LegRun(host, _leg(args, platform), req, records, capped.MeshClock.from_env(),
-                     limits=limits_for(platform, decl))
-    except (hc.HarnessError, run_spec.SpecError, ValueError) as e:
+                     limits=limits_for(platform, decl), capture_dir=Path(args.capture_dir))
+    except (hc.HarnessError, run_spec.SpecError, capture.CaptureError, ValueError) as e:
         doc = _write(records, platform or "unknown", "error", f"{type(e).__name__}: {e}")
         print(doc["board"], file=sys.stderr)
         _summary(args.summary, doc["board"])
@@ -762,6 +810,8 @@ def main(argv: Optional[list] = None) -> int:
         p.add_argument("--work", default=os.environ.get("RUNNER_TEMP", ".") + "/harness")
         if name == "run":
             p.add_argument("--spec", default=os.environ.get("HARNESS_SPEC", ""))
+            p.add_argument("--capture-dir", default="capture", help="where the leg's stills and clips go (its own "
+                           "artifact, not the records)")
             p.add_argument("--strictness", default=os.environ.get("HARNESS_STRICTNESS", "strict"),
                            choices=("strict", "lenient", "report"))
             p.add_argument("--model", default=os.environ.get("HARNESS_MODEL", "mock"))

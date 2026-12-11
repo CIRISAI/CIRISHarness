@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Optional
 
 from ciris_harness import capped
+from ciris_harness import capture as cap
 from ciris_harness import components as comp
 from ciris_harness import harness_config as hc
 from ciris_harness import native
@@ -53,7 +54,7 @@ MODES = ("gate", "plan", "run", "cover", "chaos", "dial", "scene", "suite", "rol
 PLATFORMS = ("linux", "windows", "macos", "android", "ios")
 STRICTNESS = ("strict", "lenient", "report")
 EVIDENCE = ("minimal", "logs", "full")
-CAPTURE = ("none", "stills", "clips", "marketing")
+CAPTURE = cap.VALUES
 #: The runner each platform leg takes.
 RUNS_ON = {"linux": "ubuntu-latest", "android": "ubuntu-latest", "windows": "windows-latest",
            "macos": "macos-15", "ios": "macos-15"}
@@ -152,8 +153,7 @@ def pick(i: dict, spec: dict, name: str, spec_value):
 #: Inputs this engine accepts and validates but cannot act on yet: input -> (is it asked for, why not).
 NOT_YET = {
     "attest": (lambda v: v is True, "Sigstore provenance over the record is H12"),
-    "capture": (lambda v: v != "none", "stills are taken by `first_run run --spec` and `dial run --spec` (H20), "
-                "and in this workflow need the platform job (H11); clips and marketing are H21-H25"),
+    "capture": (lambda v: v in ("clips", "marketing"), "clips and scenes are H21-H25; stills are taken"),
     "faults": (lambda v: bool(v), "fault schedules are H8"),
     "ab": (lambda v: bool(v), "A/B arms are H26"),
     "ab_variant": (lambda v: bool(v), "A/B arms are H26"),
@@ -196,6 +196,8 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     engine = mesh_checks(inputs, spec, root)
     case = case_checks(inputs, spec, cap.minutes)
     legs = platforms_of(inputs["platforms"])
+    inputs = {**inputs, "capture": pick(inputs, spec, "capture", spec.get("capture"))}
+    shots = capture_checks(inputs, spec, legs)
     spec_comps = spec.get("components") or {}
     specs = {n: pick(inputs, spec, n, spec_comps.get(n)) for n in comp.COMPONENTS}
     used = [] if mode not in MESH_MODES else [n for n in comp.COMPONENTS if n != "client" or legs]
@@ -223,8 +225,8 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         chunk["roll_from"] = roll_from
     # a roll the workflow cannot lay a home down for runs nothing: its `unimplemented` is the record's verdict
     mesh = [chunk] if holds_mesh and not legs and not engine["roll_blocked"] else []
-    platform = [{"platform": p, "runs_on": RUNS_ON[p], "mode": mode, "target": inputs["target"]} for p in legs] \
-        if holds_mesh else []
+    platform = [{"platform": p, "name": p, "runs_on": RUNS_ON[p], "mode": mode, "target": inputs["target"],
+                 "capture": inputs["capture"]} for p in legs] if holds_mesh else []
     build = builds_of(resolved) if holds_mesh and not engine["roll_blocked"] else []
     reach = inputs["reach"] or spec.get("reach") or ("canonical" if len(legs) > 1 else "local")
     return {
@@ -235,7 +237,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         "unused_spec_keys": run_spec.unused(spec), "display_names": run_spec.display_names(spec),
         "strictness": inputs["strictness"], "capture": inputs["capture"], "evidence": inputs["evidence"],
         "roll_from": roll_from, "case": case,
-        "unimplemented": not_yet(inputs) + (engine["unimplemented"] if holds_mesh and not legs else [])
+        "unimplemented": not_yet(inputs) + shots + (engine["unimplemented"] if holds_mesh and not legs else [])
         + [f"component {c.name}: {c.note}" for c in resolved.values() if c.status == comp.UNIMPLEMENTED],
     }
 
@@ -273,6 +275,27 @@ def artifact_fixture(roll: dict, target: str) -> str:
     if target:
         return ROLL_ARTIFACT_WHY.format(what=f"the `target` input {target!r} names an artifact")
     return ""
+
+
+def capture_checks(inputs: dict, spec: dict, legs: list) -> list[str]:
+    """What `capture` asks, checked before anything starts (capture.py). Stills are taken on platform legs, after
+    card steps: a run with no leg, or a mode with no card steps, is `unimplemented` by name; a still no leg can take
+    (its device on a platform the run has no leg for, two devices on one leg, a spec with no stills) is refused."""
+    value = inputs["capture"]
+    if value == "none":
+        return []
+    if "stills" not in cap.parts(value):
+        return []
+    if not legs:
+        return [f"capture={value!r}: unimplemented (stills are taken on platform legs, of an app's screen; this run "
+                "has no `platforms`)"]
+    if inputs["mode"] not in cap.CAPTURE_MODES:
+        return [f"capture={value!r}: unimplemented (a leg takes stills after card steps, in modes "
+                f"{list(cap.CAPTURE_MODES)}; mode {inputs['mode']} runs none)"]
+    bad = cap.stills_problems(spec, legs)
+    if bad:
+        raise ResolveFailure(f"capture={value!r}: " + "; ".join(bad))
+    return []
 
 
 def mesh_checks(inputs: dict, spec: dict, root: Path) -> dict:

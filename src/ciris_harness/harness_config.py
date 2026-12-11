@@ -57,6 +57,7 @@ ENGINE_MODULES = (
     "teardown",           # the `if: always()` teardown: sign out, stop process groups, delete homes
     "verdict",            # the `verdict` job: merge records into one of the four statuses
     "stills",             # stills at named moments, through the Screen seam, with a manifest beside the record
+    "capture",            # what `capture` asks for, which device a leg is, the leg's stills row
     "platform_leg",       # the platform port: one app up on one runner, in the engine's order and limits (H11)
     "fetch_retry",        # retry-on-fetch: a build retried only when it failed to fetch (packaging/gradle_retry.sh)
     "suite",              # the suite port: a consumer's command run against the pinned components, its report ingested
