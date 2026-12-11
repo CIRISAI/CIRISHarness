@@ -8,6 +8,8 @@ the to-version boots THE SAME home; the consumer's log deny patterns and its own
       fixture: {artifact: upgrade-fixture-2.9.0-x, run_id: "123"}       # an artifact of the consumer's repository
       fixture: {pick: "python3 tools/dev/pick_upgrade_fixture.py {artifacts}"}   # the consumer picks one from a listing
       fixture: {url: "https://...zip", sha256: "<64 hex>"}
+      # Through the reusable workflow only `url` runs: its token is contents: read, and an artifact download needs
+      # actions: read, so resolve refuses `artifact`, `pick` and a `target` naming an artifact (resolve.artifact_fixture).
       setup: ["python -m pip install -r requirements.txt"]   # before the clock (bring-up), in the checkout
       prepare: "..."                            # after the home is laid down, before the baseline (the agent's copy)
       boot:                                     # how a version boots; `from_boot` / `to_boot` override per side

@@ -1,13 +1,19 @@
 # CIRISAgent: .github/workflows/upgrade-longjump.yml as a caller of the harness (spec: examples/agent/longjump.yaml).
 # The first agent workflow to go; cross-nat-pair.yml follows with the cross-runner dial (H10).
 #
+# NOT YET RUNNABLE THROUGH THE WORKFLOW: the agent's home is an artifact of another run (a `pick` fixture), and the
+# reusable workflow's token is `contents: read`, which cannot download an artifact. `resolve` refuses it as
+# `unimplemented`, by name, before any job starts (docs/mesh-job.md, `roll`). It runs when the fixture is a
+# `{url, sha256}`, or outside the reusable workflow with a token that has `actions: read`.
+#
 # The original, line by line, and what this caller does with it:
 #   workflow_dispatch fixture-artifact (required), fixture-run-id
 #                                    -> inputs `fixture` and `fixture_run_id`, forwarded as `target`
 #                                       (`<run id>/<name>`, or `<name>`); empty on a pull request, so the pick runs
 #   pull_request paths (6 entries)   -> the same list
 #   permissions contents read, actions read
-#                                    -> the same, on the job (the mesh job reads artifacts with the caller's token)
+#                                    -> contents read only: the reusable workflow's token is contents read whatever
+#                                       the caller grants, so actions read would not reach the mesh job
 #   env CIRIS_TRACE_RUN_KIND=qa      -> roll.to_boot.env
 #   timeout-minutes 25               -> the mesh job's 120
 #   setup-python 3.12, pip install -r requirements.txt
@@ -17,8 +23,8 @@
 #   pick_upgrade_fixture.py over the listing; none -> fail
 #                                    -> COVERED: roll.fixture.pick, the agent's own script; no name is an error
 #   gh run download [run id] -n NAME, else the artifact zip by id
-#                                    -> PARTLY: `gh run download [run id] -n NAME`; the zip-by-id fallback for an
-#                                       artifact whose run cannot be named is not ported
+#                                    -> PARTLY, and only outside the reusable workflow (see the top):
+#                                       `gh run download [run id] -n NAME`; the zip-by-id fallback is not ported
 #   record the owner BEFORE boot (--emit-baseline on the bundle root)
 #                                    -> COVERED, one step later: roll.prepare (the copy into data/) runs before
 #                                       roll.baseline; the baseline still reads the bundle root, and `cp -n` leaves
@@ -46,7 +52,7 @@ on:
 jobs:
   longjump:
     uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.2.1
-    permissions: {contents: read, actions: read}
+    permissions: {contents: read}
     with:
       spec: tools/qa_runner/harness_runs/longjump.yaml
       mode: roll

@@ -294,4 +294,5 @@ def test_the_server_and_agent_examples_are_suite_and_roll_callers_whose_specs_th
     assert "harness.native seat_peer_memory" in via_suite["suites"]["seat_peer_memory"]["cmd"]
     for p in (EXAMPLES / "server" / "longjump-caller.yml", EXAMPLES / "agent" / "harness-caller.yml"):
         (job,) = load(p)["jobs"].values()
-        assert job["with"]["mode"] == "roll" and job["permissions"]["actions"] == "read"
+        # contents read only: the reusable workflow's token is contents read whatever a caller grants
+        assert job["with"]["mode"] == "roll" and job["permissions"] == {"contents": "read"}

@@ -2,6 +2,8 @@
 # The home is a captured fixture (an upgrade-fixture-* artifact of this repository), picked by the agent's own
 # script when the dispatch names none; the to-version is this checkout, run as the original runs it; the oracle is
 # the agent's tools/release/check_longjump_state.py.
+# Through the reusable workflow this is `unimplemented`, refused by resolve: its token cannot download an artifact
+# (docs/mesh-job.md, `roll`). A `fixture: {url, sha256}` would run.
 harness_run: 1
 run: longjump
 says: "the agent upgrades across a long jump without losing its owner"

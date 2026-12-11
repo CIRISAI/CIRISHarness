@@ -17,6 +17,9 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 - Tests: each test session takes its own slice of the stub-node ports, so suites on one machine do not collide.
 - A ruff lint job; `py.typed`; classifiers and project URLs; dependabot for the pinned actions.
 - SECURITY.md, CONTRIBUTING.md and this file.
+- Resolve: a roll fixture that is another run's artifact (`artifact`, `pick`, or a `target` naming one) is
+  `unimplemented` by name, and no job runs: the workflow's token is `contents: read` and cannot download it. The
+  example callers drop the `actions: read` grant that never reached the jobs.
 
 ## 0.2.1 (2026-12-11)
 
