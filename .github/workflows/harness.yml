@@ -344,7 +344,7 @@ jobs:
         if: matrix.leg.client_checkout
         timeout-minutes: 10
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with: {repository: "${{ matrix.leg.client_checkout.repository }}", ref: "${{ matrix.leg.client_checkout.ref }}", path: harness-arm-client}
+        with: {repository: "${{ matrix.leg.client_checkout.repository }}", ref: "${{ matrix.leg.client_checkout.ref }}", path: harness-arm-client, persist-credentials: false}
       - id: decl
         name: The consumer's declaration of this leg (manifest member platform_legs)
         timeout-minutes: 5
