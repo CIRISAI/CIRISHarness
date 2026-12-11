@@ -553,16 +553,16 @@ class LegRun:
             if r.strictness != "strict":
                 argv.append("--lenient")
             stills_dir = None
-            if "stills" in capture.parts(r.capture):
+            if r.capture != "none":
                 stills_dir = self.capture_dir / capture.STILLS_DIR
-                argv += ["--spec", r.spec, "--stills-dir", str(stills_dir), "--capture", "stills"]
+                argv += ["--spec", r.spec, "--stills-dir", str(stills_dir), "--capture", r.capture,
+                         "--capture-dir", str(self.capture_dir), "--clip-limit-s", f"{self._remaining(1e9):.0f}"]
                 if r.device:
                     argv += ["--device", r.device]
             res = self._run(f"first run {r.target}", argv, self._remaining(FIRST_RUN_LIMIT_S),
                             self.leg.evidence / "first_run.log")
             self.mode.append(res)
-            if stills_dir is not None and self._has_moments():
-                self.mode.append(capture.stills_row(stills_dir / stills.MANIFEST, res["verdict"]))
+            self._capture_rows(res["verdict"])
             self.write()
             if res["verdict"] != "pass":
                 for name in r.suites:
@@ -619,10 +619,16 @@ class LegRun:
             argv.append("--lenient")
         res = self._run("scene", argv, self._remaining(FIRST_RUN_LIMIT_S), self.leg.evidence / "scene.log")
         self.mode.append(res)
-        if "stills" in capture.parts(r.capture) and self._has_moments():
-            self.mode.append(capture.stills_row(self.capture_dir / capture.STILLS_DIR / stills.MANIFEST,
-                                                res["verdict"]))
+        self._capture_rows(res["verdict"])
         self.write()
+
+    def _capture_rows(self, run_verdict: str) -> None:
+        """The rows the capture adds to the leg record: stills (when this leg's device has moments), clips."""
+        parts = capture.parts(self.req.capture)
+        if "stills" in parts and self._has_moments():
+            self.mode.append(capture.stills_row(self.capture_dir / capture.STILLS_DIR / stills.MANIFEST, run_verdict))
+        if "clips" in parts:
+            self.mode.append(capture.clips_row(self.capture_dir / capture.CLIPS_DIR / stills.MANIFEST, run_verdict))
 
     def fetch_media(self) -> bool:
         """A scene's media, fetched and checked BEFORE the clock (and before bring-up). False stops the leg."""

@@ -156,7 +156,7 @@ def pick(i: dict, spec: dict, name: str, spec_value):
 #: Inputs this engine accepts and validates but cannot act on yet: input -> (is it asked for, why not).
 NOT_YET = {
     "attest": (lambda v: v is True, "Sigstore provenance over the record is H12"),
-    "capture": (lambda v: v in ("clips", "marketing"), "clips and scenes are H21-H25; stills are taken"),
+    "capture": (lambda v: v == "marketing", "marketing (scene + clips + stills, the contact sheet) is H25"),
     "faults": (lambda v: bool(v), "fault schedules are H8"),
     "lanes": (lambda v: str(v) != "1", "lanes and the pool are H13"),
     "record": (lambda v: bool(v), "replay of a record by the workflow is not wired yet (first_run replay is)"),
@@ -297,14 +297,14 @@ def capture_checks(inputs: dict, spec: dict, legs: list) -> list[str]:
     value = inputs["capture"]
     if value == "none":
         return []
+    if not legs:
+        return [f"capture={value!r}: unimplemented (stills and clips are taken on platform legs, of an app's "
+                "screen; this run has no `platforms`)"]
+    if inputs["mode"] not in cap.CAPTURE_MODES:
+        return [f"capture={value!r}: unimplemented (a leg captures around card steps, in modes "
+                f"{list(cap.CAPTURE_MODES)}; mode {inputs['mode']} runs none)"]
     if "stills" not in cap.parts(value):
         return []
-    if not legs:
-        return [f"capture={value!r}: unimplemented (stills are taken on platform legs, of an app's screen; this run "
-                "has no `platforms`)"]
-    if inputs["mode"] not in cap.CAPTURE_MODES:
-        return [f"capture={value!r}: unimplemented (a leg takes stills after card steps, in modes "
-                f"{list(cap.CAPTURE_MODES)}; mode {inputs['mode']} runs none)"]
     bad = cap.stills_problems(spec, legs)
     if bad:
         raise ResolveFailure(f"capture={value!r}: " + "; ".join(bad))

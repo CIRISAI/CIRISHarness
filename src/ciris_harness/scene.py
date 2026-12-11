@@ -558,6 +558,9 @@ def main(argv: Optional[list] = None) -> int:
     deadline = time.monotonic() + args.deadline_s if args.deadline_s else None
     media = Path(args.media_dir) if args.media_dir else Path(args.capture_dir) / "media"
     recorder = None
+    if "clips" in cap.parts(args.capture):
+        recorder = cap.Clips(Path(args.capture_dir) / cap.CLIPS_DIR, screens, spec,
+                             limit_s=args.deadline_s if args.deadline_s else 3600.0)
     doc = run(sp, spec, ex, screens, Path(args.capture_dir), Path(args.record), media, args.capture,
               deadline=deadline, recorder=recorder, only=args.device)
     print(f"{doc['verdict'].upper()} scene {sp.scene}" + (f": {doc['failure']}" if doc.get("failure") else ""))

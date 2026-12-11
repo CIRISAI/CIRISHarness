@@ -333,7 +333,8 @@ def _camera(spec: dict | None, args, command: str, screens: dict, default: str |
     if not wanted:
         return None
     path = Path(args.record) if getattr(args, "record", None) else rr.default_path(command)
-    out = Path(args.stills_dir) if getattr(args, "stills_dir", None) else stills.stills_dir(path)
+    out = (Path(args.stills_dir) if getattr(args, "stills_dir", None) else
+           Path(args.capture_dir) / "stills" if getattr(args, "capture_dir", None) else stills.stills_dir(path))
     names = {d: v["display_name"] for d, v in run_spec.display_names(spec).items()}
     return stills.Camera(out, wanted, screens, default=default, display_names=names)
 
@@ -436,18 +437,25 @@ def cmd_run(args) -> int:
     rec.doc["observed"] = observed
     _spec_record(rec, spec, args)
     sink: dict = {}
-    camera = None
+    camera = clips = timeline = None
     try:
         drv = _screen(args.test_url)
         device = args.device or next(iter((spec or {}).get("devices") or {}), "app")
         camera = _camera(spec, args, "run", {device: drv}, device, only=args.device or None)
+        from ciris_harness import capture as cap  # noqa: PLC0415
         if spec is not None:
-            from ciris_harness import capture as cap  # noqa: PLC0415
             # applied through the host's `display_name` part and recorded; a scene judges them, a run does not
             rec.doc["display_names"] = {**rec.doc.get("display_names", {}),
                                         **cap.apply_display_names(spec, {device: drv})}
+        timeline = cap.Timeline()
+        if args.capture in ("clips", "marketing"):
+            clips = cap.Clips(Path(args.capture_dir or "capture") / cap.CLIPS_DIR, {device: drv}, spec,
+                              limit_s=args.clip_limit_s)
+            clips.start(timeline)
+        hooks = [h for h in (camera.after_step if camera else None, clips.after_step if clips else None) if h]
         rep = drive_trace(t, drv, texts, args.node_url, args.agent_url, args.control, strict=not args.lenient, j=j,
-                          timeout=args.timeout, sink=sink, after_step=camera.after_step if camera else None)
+                          timeout=args.timeout, sink=sink,
+                          after_step=(lambda st: [h(st) for h in hooks]) if hooks else None)
         rec.verdict(True)
     except dr.DriveFailure as e:
         rec.verdict(False, str(e))
@@ -458,6 +466,14 @@ def cmd_run(args) -> int:
         raise
     finally:
         _fill(rec, sink)
+        if clips is not None:
+            m = clips.stop()
+            rec.doc["clips"] = {"dir": str(clips.out), "status": m["status"], "clips": len(m["clips"])}
+        if timeline is not None and getattr(args, "capture_dir", None):
+            if camera is not None:
+                for s_ in camera.finish():
+                    timeline.mark(s_["name"], "still", s_["device"], status=s_["status"], step=s_["step"])
+            timeline.write(Path(args.capture_dir))
         _write(rec, args, "run", camera)
     print(json.dumps(rep, indent=1) if args.json else f"PASS {t.exit}: {len(rep['steps'])} steps; " + "; ".join(
         f"{h.get('read') or ''} {h['result']}" for h in rep["holds"]))
@@ -583,6 +599,9 @@ def cmd_dial(args) -> int:
     rec.provenance(j, path)
     _spec_record(rec, spec, args)
     rec.doc["plan"] = plan.as_dict()
+    if getattr(args, "capture", None) in ("clips", "marketing"):
+        rec.doc["clips"] = {"status": "unimplemented", "why": "`dial run` records no clips; `scene run --devices` "
+                            "does (a scene is a dial cut into beats)"}
     rec.doc["armed"] = []          # a dial arms nothing: every answer is the real node's (card_plan.steps_of real=True)
     secrets = [str(v) for t in plan.texts.values() for v in rr.secret_texts(t)]
     rec.secrets = tuple(set(rec.secrets) | set(secrets))
@@ -741,6 +760,9 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--capture", choices=("none", "stills", "clips", "marketing"),
                        help="what to capture (default: the run spec's stills, when it names any)")
         p.add_argument("--stills-dir", help="where the stills and their manifest go (default: beside the record)")
+        p.add_argument("--capture-dir", help="stills/, clips/ and the cut list (cuts.json) go here")
+        p.add_argument("--clip-limit-s", type=float, default=3600.0,
+                       help="no clip runs longer than this (a platform leg passes what is left on the mesh clock)")
 
     def recorded(p):
         p.add_argument("--record", help="where the run record goes (default: harness-records/<command>-<time>.json)")

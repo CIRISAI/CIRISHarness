@@ -114,7 +114,7 @@ def test_a_still_no_leg_can_take_is_refused_by_name(consumer, doc, platforms, wa
 
 def test_stills_with_no_leg_or_no_card_steps_are_unimplemented_by_name(consumer):
     out = go(consumer, spec="ux", capture="stills")
-    assert any("capture='stills': unimplemented (stills are taken on platform legs" in u for u in out["unimplemented"])
+    assert any("capture='stills': unimplemented (stills and clips are taken on platform legs" in u for u in out["unimplemented"])
     out = go(consumer, spec="ux", capture="stills", platforms="linux", mode="suite", client="v0.5.9")
     assert any("mode suite runs none" in u for u in out["unimplemented"])
 
@@ -208,7 +208,8 @@ def test_the_workflow_uploads_each_leg_s_capture_by_its_leg_name_under_always():
     wf = yaml.safe_load(WF.read_text(encoding="utf-8"))
     steps = wf["jobs"]["platform"]["steps"]
     up = [s for s in steps if "harness-capture-" in str((s.get("with") or {}).get("name"))]
-    assert len(up) == 1 and up[0]["if"] == "always()" and up[0]["with"]["path"] == "capture/"
+    assert len(up) == 1 and up[0]["if"] == "always()" and up[0]["with"]["path"].split() == ["capture/",
+                                                                                          "!capture/clips/"]
     assert up[0]["with"]["name"] == "harness-capture-${{ matrix.leg.name }}"
     leg_step = next(s for s in steps if "ciris-harness platform run" in str(s.get("run")))
     assert "--capture-dir capture" in leg_step["run"]

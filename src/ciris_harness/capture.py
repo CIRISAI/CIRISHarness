@@ -169,3 +169,170 @@ def apply_display_names(spec: Optional[dict], screens: dict, part=None) -> dict:
         out[d] = {"display_name": name, "status": "pass" if ok else "error",
                   "why": "" if ok else "the host's display_name part declined"}
     return out
+
+
+# ─── clips: the host records, the engine says when, how long, and what came out ─
+
+CLIPS_DIR = "clips"
+#: The most one clip may weigh. A larger file is an `error`, deleted rather than uploaded.
+CLIP_MAX_BYTES = 500 * 1024 * 1024
+CLIP_NO_PART = ("the host registers no `record` part (harness_ports.register(record=...)): no recorder for this "
+                "device")
+
+
+def _probe_duration(path: Path) -> Optional[float]:
+    """The clip's own duration from `ffprobe`, when that executable is on PATH (argv, no shell); else None."""
+    import shutil  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+    exe = shutil.which("ffprobe")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run([exe, "-v", "error", "-show_entries", "format=duration", "-of",
+                              "default=noprint_wrappers=1:nokey=1", str(path)], capture_output=True, text=True,
+                             timeout=30, check=False)
+        return round(float(out.stdout.strip()), 3)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+class Clips:
+    """One clip per device this process drives, through the host's `record` part:
+
+        record(device, screen, path) -> a recording; recording.stop() -> bool (True: it wrote the file at path)
+
+    The ENGINE owns when a clip starts (before the first step, after the display names and media) and stops (after
+    the last step, or at `limit_s`, the time left on the mesh clock: a clip cannot outlive the mesh), the cut list
+    (every step's end, every still, the clip's own start and stop, as offsets on one timeline), the manifest
+    (sha256, duration, device, display name) and the size cap. A device with no recorder is `unimplemented` by
+    name; a recorder that raises, declines, or writes nothing is an `error`; a clip over the size cap is an `error`
+    and is deleted, not uploaded."""
+
+    def __init__(self, out_dir: Path, screens: dict, spec: Optional[dict] = None, limit_s: float = 3600.0,
+                 max_bytes: int = CLIP_MAX_BYTES, part=None, probe=_probe_duration):
+        self.out, self.screens, self.spec = Path(out_dir), dict(screens), spec or {}
+        self.limit_s, self.max_bytes, self._part, self.probe = float(limit_s), int(max_bytes), part, probe
+        self.rows: dict = {}
+        self.handles: dict = {}
+        self.tl: Optional[Timeline] = None
+        self._timer = None
+        self._lock = None
+
+    def _display_name(self, d: str) -> Optional[str]:
+        body = (self.spec.get("devices") or {}).get(d)
+        return body.get("display_name") if isinstance(body, dict) else None
+
+    def start(self, tl: Timeline) -> None:
+        import threading  # noqa: PLC0415
+        from ciris_harness import harness_ports as ports  # noqa: PLC0415
+        self.tl, self._lock = tl, threading.Lock()
+        part = self._part
+        if part is None:
+            try:
+                part = ports.host().record
+            except Exception:  # noqa: BLE001
+                part = None
+        self.out.mkdir(parents=True, exist_ok=True)
+        for d, screen in self.screens.items():
+            path = self.out / f"{d}.mp4"
+            row = {"device": d, "display_name": self._display_name(d), "file": None, "sha256": None, "bytes": None,
+                   "duration_s": None, "duration_from": None, "status": "pass", "why": "", "stopped_by": None}
+            self.rows[d] = row
+            if part is None:
+                row.update(status="unimplemented", why=CLIP_NO_PART)
+                continue
+            try:
+                self.handles[d] = (part(d, screen, str(path)), path)
+            except Exception as e:  # noqa: BLE001 — the manifest says what broke; the run goes on
+                row.update(status="error", why=f"the recorder did not start: {type(e).__name__}: {e}")
+                continue
+            row["started_t"] = tl.mark(f"clip {d}", "clip", d, edge="start")["t"]
+        if self.handles:
+            self._timer = threading.Timer(max(0.0, self.limit_s), self._limit)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _limit(self) -> None:
+        self._stop_all("limit")
+
+    def after_step(self, step) -> None:
+        if self.tl is not None:
+            self.tl.mark(f"step {getattr(step, 'n', '?')}", "step", getattr(step, "device", None),
+                         label=getattr(step, "label", ""))
+
+    def _stop_all(self, why: str) -> None:
+        with self._lock:
+            for d, (h, path) in list(self.handles.items()):
+                row = self.rows[d]
+                try:
+                    ok = h.stop()
+                except Exception as e:  # noqa: BLE001
+                    row.update(status="error", why=f"the recorder did not stop: {type(e).__name__}: {e}")
+                    ok = None
+                row["stopped_t"] = self.tl.mark(f"clip {d}", "clip", d, edge="stop")["t"]
+                row["stopped_by"] = why
+                del self.handles[d]
+                if ok is None:
+                    continue
+                self._check(row, path, ok)
+
+    def _check(self, row: dict, path: Path, ok: bool) -> None:
+        if not ok:
+            row.update(status="error", why="the recorder declined (stop returned false)")
+            return
+        if not path.is_file() or path.stat().st_size == 0:
+            row.update(status="error", why=f"the recorder stopped, and no clip was written at {path}")
+            return
+        size = path.stat().st_size
+        if size > self.max_bytes:
+            path.unlink()
+            row.update(status="error", bytes=size,
+                       why=f"{size} bytes, over the {self.max_bytes}-byte cap; deleted, not uploaded")
+            return
+        engine_s = round(row["stopped_t"] - row["started_t"], 3)
+        probed = self.probe(path) if self.probe else None
+        row.update(file=path.name, sha256=_sha256(path), bytes=size,
+                   duration_s=probed if probed is not None else engine_s,
+                   duration_from="ffprobe" if probed is not None else "engine clock")
+        if row["stopped_by"] == "limit":
+            row["why"] = f"stopped at the mesh clock's limit ({self.limit_s:.0f} s)"
+
+    def stop(self, tl: Optional[Timeline] = None) -> dict:
+        """Stop every clip still running (the run ended) and write the manifest. Returns it."""
+        if self._timer is not None:
+            self._timer.cancel()
+        if self._lock is not None:
+            self._stop_all("end")
+        doc = {"status": stills.worst([r["status"] for r in self.rows.values()]) if self.rows else "error",
+               "limit_s": self.limit_s, "max_bytes": self.max_bytes, "clips": list(self.rows.values())}
+        if not self.rows:
+            doc["why"] = "no device was recorded (this process drives no app)"
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / stills.MANIFEST).write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        return doc
+
+
+def _sha256(path: Path) -> str:
+    import hashlib  # noqa: PLC0415
+    h = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def clips_row(manifest_path: Path, run_verdict: str) -> dict:
+    """The leg record's `clips` row from the clips manifest the run wrote."""
+    if not manifest_path.is_file():
+        return {"name": "clips", "verdict": "error", "seconds": 0,
+                "detail": f"the run wrote no clips manifest at {manifest_path}"}
+    try:
+        doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return {"name": "clips", "verdict": "error", "seconds": 0, "detail": f"the clips manifest is unreadable: {e}"}
+    rows = doc.get("clips") or []
+    ok = [c for c in rows if c.get("status") == "pass"]
+    detail = f"{len(ok)} of {len(rows)} clip(s)" + "".join(
+        f"; {c['device']}: {c['status']} ({c.get('why')})" for c in rows if c.get("status") != "pass")
+    return {"name": "clips", "verdict": doc.get("status") or "error", "seconds": 0, "detail": detail,
+            "manifest": str(manifest_path), "clips": len(ok)}

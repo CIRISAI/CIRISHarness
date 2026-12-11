@@ -403,7 +403,18 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         timeout-minutes: 10
-        with: {name: "harness-capture-${{ matrix.leg.name }}", path: capture/, retention-days: 14, if-no-files-found: ignore}
+        with:
+          name: "harness-capture-${{ matrix.leg.name }}"
+          path: |
+            capture/
+            !capture/clips/
+          retention-days: 14
+          if-no-files-found: ignore
+      # The clips and their manifest (capture.Clips): their own artifact, so the A/B comparison fetches stills only.
+      - if: always()
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 15
+        with: {name: "harness-clips-${{ matrix.leg.name }}", path: capture/clips/, retention-days: 14, if-no-files-found: ignore}
 
   verdict:
     needs: [resolve, gate, build, mesh, platform]
