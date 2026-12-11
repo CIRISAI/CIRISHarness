@@ -71,11 +71,13 @@ that arrived is polled on its home BEFORE it is SIGKILLed: quiet is the total co
 a probe that raises or answers malformed on one peer is that peer's `holdings.error`; a probe that cannot be
 imported at all makes the case `error`, since the record the run asked for cannot exist.
 
-THE CAP. The case runs inside the mesh window. `estimate_s` is the seat's boot, `churn x per_peer_s`, the settle and
-the returning legs, plus the worst case of each optional step: `holdings_cap_s` per wave and `seat_tools_timeout_s`
-once. `resolve` refuses an estimate past the cap, naming how many peers fit. At run time a wave is not started once
-the time left cannot hold it (with its holdings cap), the settle and what follows; the case is then `error`, naming
-where it stopped.
+THE CAP. The case runs inside the mesh window. `estimate_s` is the EXPECTED mesh time: the seat's boot,
+`churn x per_peer_s`, the settle and the returning legs, plus the optional steps: a quiet store's holdings wait
+(`holdings_quiet_s + holdings_every_s`) per wave, and `seat_tools_timeout_s` once. `resolve` refuses an estimate past
+the cap, naming how many peers fit. The worst case is the run-time guard's: before each wave, the time left must
+hold that wave at its worst (its peers, and `holdings_cap_s` when the holdings are on), the settle, the seat tools'
+bound, the returning legs and a teardown margin. When it cannot, the churn stops there, and the case is `error`
+(never a pass), naming how many of the asked peers ran and why.
 """
 
 from __future__ import annotations
@@ -122,6 +124,8 @@ MEASURED_PER_PEER_S = {"darwin-arm64-0.6.7": 0.15, "linux-server-bench-0.6.8": 0
 SEAT_BOOT_S = 30.0
 RETURN_S = 30.0
 MAX_CHURN = 5000
+#: Seconds the run-time guard keeps for the teardown after the case (stopping the seat and the kept homes).
+TEARDOWN_S = 30.0
 #: Fewer than this fraction of the throwaways arrived: the seat was not loaded as asked.
 LOADED_FRACTION = 0.9
 NOT_COVERED = {"after_seat_drop": "a returning peer after the RUNNING seat dropped its kept state: no node route "
@@ -215,14 +219,24 @@ def from_spec(spec: dict, target: str = "") -> Optional[dict]:
     return None
 
 
-def holdings_wave_s(s: dict) -> float:
-    """The worst case one wave adds for the holdings: every peer of it polled to the cap (they poll in parallel)."""
-    return float(s["holdings_cap_s"]) if s.get("holdings") else 0.0
+def holdings_wave_s(s: dict, worst: bool = False) -> float:
+    """What one wave adds for the holdings (its peers poll in parallel). Expected: a quiet store, which answers the
+    same count for `holdings_quiet_s` and is seen so at the next sample. Worst: every peer polled to the cap."""
+    if not s.get("holdings"):
+        return 0.0
+    return float(s["holdings_cap_s"]) if worst else float(s["holdings_quiet_s"] + s["holdings_every_s"])
+
+
+def guard_need_s(s: dict) -> float:
+    """The mesh time the run-time guard asks for before a wave: that wave at its worst, then all that must follow."""
+    tools = float(s["seat_tools_timeout_s"]) if s.get("seat_tools") else 0.0
+    return (s["churn_wave"] * s["per_peer_s"] + holdings_wave_s(s, worst=True) + s["settle"] + tools
+            + 2 * s["returning"] * RETURN_S + TEARDOWN_S)
 
 
 def estimate_s(s: dict) -> float:
-    """Seconds of mesh time the case needs: the seat, the churn (with each wave's worst holdings wait), the settle,
-    the seat tools' bound, the returning legs."""
+    """Seconds of mesh time the case is expected to need: the seat, the churn (with each wave's expected holdings
+    wait), the settle, the seat tools' bound, the returning legs. The worst case is guard_need_s's, at run time."""
     legs = 2 * s["returning"] * RETURN_S + (SEAT_BOOT_S if s["returning"] else 0)
     waves = math.ceil(s["churn"] / s["churn_wave"])
     tools = float(s["seat_tools_timeout_s"]) if s.get("seat_tools") else 0.0
@@ -231,7 +245,8 @@ def estimate_s(s: dict) -> float:
 
 
 def max_churn(s: dict, minutes: int) -> int:
-    """The most peers that fit `minutes` of mesh time at the settings' per-peer time (and holdings wait per wave)."""
+    """The most peers whose estimate fits `minutes` of mesh time (estimate_s is a step function of the churn when
+    the holdings are on, so this is a search, not a division)."""
     cap = minutes * 60
     if estimate_s({**s, "churn": 0}) > cap:
         return 0
@@ -251,8 +266,8 @@ def fit_problems(s: dict, minutes: int) -> list:
         return []
     extra = ""
     if s.get("holdings"):
-        extra += (f", holdings up to {s['holdings_cap_s']:g} s per wave x {math.ceil(s['churn'] / s['churn_wave'])} "
-                  "waves")
+        extra += (f", holdings about {holdings_wave_s(s):g} s per wave x "
+                  f"{math.ceil(s['churn'] / s['churn_wave'])} waves")
     if s.get("seat_tools"):
         extra += f", seat tools up to {s['seat_tools_timeout_s']:g} s"
     return [f"{NAME}: churn {s['churn']} needs about {est:.0f} s of mesh time ({s['per_peer_s']:g} s per peer at "
@@ -664,11 +679,13 @@ def run(s: dict, mesh: native.NativeMesh, *, version: str = "", known_red: Optio
     t0 = time.monotonic()
     next_sample = s["sample_every"]
     for start in range(0, total, wave):
-        need = (s["settle"] + (2 * s["returning"] * RETURN_S) + wave * s["per_peer_s"] + holdings_wave_s(s)
-                + (s["seat_tools_timeout_s"] if s["seat_tools"] else 0))
-        if clock.remaining_s() < need:
-            stopped = (f"stopped before peer {start}: {clock.remaining_s():.0f} s of mesh time left, the next wave "
-                       f"(with its holdings), the settle, the seat tools and the returning legs need {need:.0f} s")
+        need = guard_need_s(s)
+        left = clock.remaining_s()
+        if left < need:
+            stopped = (f"the churn was cut short: {start} of {total} asked peers ran; {left:.0f} s of mesh time "
+                       f"was left and the next wave at its worst (holdings capped), the settle, the seat tools, the "
+                       f"returning legs and the teardown need {need:.0f} s")
+            rec["stopped"] = {"ran": start, "asked": total, "left_s": round(left, 1), "need_s": round(need, 1)}
             break
         env = mesh.node_env()
         with ThreadPoolExecutor(max_workers=wave) as pool:
@@ -725,7 +742,7 @@ def run(s: dict, mesh: native.NativeMesh, *, version: str = "", known_red: Optio
     rec["logs_read"] = len(ch.logs)
     # the verdict
     step = judge(rec["readings"], s, done, os_name)
-    if stopped and step["verdict"] in ("pass", "fail"):
+    if stopped:                                              # a run cut short is never a pass
         step = {**step, "verdict": "error", "why": f"{stopped}; {step.get('why') or 'the case did not finish'}"}
     rec["memory"] = step
     kr = apply_known_red(step, mark_for(known_red or [], version), include_known_red, strictness)

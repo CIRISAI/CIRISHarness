@@ -1,8 +1,8 @@
 """The seat_peer_memory case's two optional steps (peer_churn.py, CIRISHarness#2): the seat-tools hook (a consumer's
 `walk(pid, args) -> dict`, once on the settled seat, bounded) and the holdings record (a consumer's
 `holdings(home) -> {family: [ids]}`, polled on each throwaway before its teardown until quiet or capped). Each failure
-mode, each settings refusal with its planted red, the estimate growing by each step's worst case, and `resolve`
-refusing a spec that the holdings push past its minutes. The clocks are injected: no test waits out a quiet window."""
+mode, each settings refusal with its planted red, the estimate growing by each step's expected cost, `resolve`
+refusing a spec that the holdings push past its minutes, and the run-time guard cutting a slow churn short (`error`). The clocks are injected: no test waits out a quiet window."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 import urllib.request
 from pathlib import Path
 
@@ -211,22 +212,31 @@ def test_the_unplanted_hook_settings_pass_with_their_defaults():
 
 # ── the estimate, the cap, resolve ───────────────────────────────────────────
 
-def test_the_estimate_grows_by_each_steps_worst_case_and_what_fits_shrinks():
+def test_the_estimate_grows_by_each_steps_expected_cost_and_what_fits_shrinks():
     base = pc.settings({})
     assert pc.estimate_s(base) == 560.0 and pc.max_churn(base, 20) == 840
     held = pc.settings({"holdings": "m:f"})
-    assert pc.estimate_s(held) == 560.0 + 25 * 180                     # 200 peers at wave 8: 25 waves, each capped
+    assert pc.estimate_s(held) == 560.0 + 25 * (10 + 2)                # 25 waves, each a quiet store's wait
     tools = pc.settings({"seat_tools": "m:f", "seat_tools_timeout_s": 45})
     assert pc.estimate_s(tools) == 560.0 + 45
     both = pc.settings({"holdings": "m:f", "holdings_cap_s": 60, "seat_tools": "m:f", "churn": 10, "churn_wave": 3})
-    assert pc.estimate_s(both) == 30 + 10 + 4 * 60 + 120 + 30 + 210
+    assert pc.estimate_s(both) == 30 + 10 + 4 * 12 + 120 + 30 + 210    # the cap is the guard's, not the estimate's
+    # the server's normal churn (200 peers) with holdings fits a 60-minute mesh by the estimate (and 20 minutes)
+    assert pc.fit_problems(held, 60) == [] and pc.fit_problems(held, 20) == []
     # what fits: the largest churn whose estimate is within the cap, holdings counted per wave
     n = pc.max_churn(held, 20)
     assert pc.estimate_s({**held, "churn": n}) <= 1200 < pc.estimate_s({**held, "churn": n + 1})
-    assert n == 32 and pc.fit_problems({**held, "churn": n}, 20) == []
-    bad = pc.fit_problems({**held, "churn": 200}, 20)
-    assert bad and "holdings up to 180 s per wave x 25 waves" in bad[0] and "at most 32 peers fit" in bad[0]
-    assert pc.max_churn(pc.settings({"holdings": "m:f", "settle": 900, "holdings_cap_s": 900}), 20) == 0
+    assert n == 336 and pc.max_churn(held, 60) == 1296
+    bad = pc.fit_problems({**held, "churn": 500}, 20)                  # 500 fit 20 min without the holdings
+    assert pc.fit_problems({**base, "churn": 500}, 20) == []
+    assert bad and "holdings about 12 s per wave x 63 waves" in bad[0] and "at most 336 peers fit" in bad[0]
+    assert pc.max_churn(pc.settings({"holdings": "m:f", "settle": 900, "holdings_cap_s": 900}), 20) == 24
+
+
+def test_the_run_time_guard_asks_for_the_worst_case_of_the_next_wave_and_all_that_follows():
+    s = pc.settings({"holdings": "m:f", "seat_tools": "m:f", "seat_tools_timeout_s": 45})
+    assert pc.guard_need_s(s) == 8 * 1.0 + 180 + 120 + 45 + 2 * 3 * pc.RETURN_S + pc.TEARDOWN_S
+    assert pc.guard_need_s(pc.settings({})) == 8 + 120 + 180 + pc.TEARDOWN_S
 
 
 READS = c.Reads(tags=lambda repo: [("v0.6.7", "bbbb0067")], is_release=lambda repo, t: t == "v0.6.7",
@@ -252,8 +262,9 @@ def test_resolve_refuses_a_spec_whose_holdings_cannot_fit_without_importing_the_
                          reads=READS, pins={"server": ("v0.6.7", "bbbb0067")})
     ok = resolve(15)                                                    # 15 fit 20 min with holdings and tools
     assert ok["case"]["churn"] == 15 and ok["case"]["estimate_s"] <= 1200
-    with pytest.raises(r.ResolveFailure, match="holdings up to 180 s per wave"):
-        resolve(200)                                                    # fits without the holdings, not with
+    assert resolve(200)["case"]["churn"] == 200                         # the server's normal churn fits
+    with pytest.raises(r.ResolveFailure, match="holdings about 12 s per wave"):
+        resolve(500)                                                    # fits without the holdings, not with
 
 
 # ── on a stub node ───────────────────────────────────────────────────────────
@@ -304,6 +315,39 @@ def test_the_example_spec_validates_and_its_comment_tells_the_cap_truly():
                           / "seat-peer-memory-tools.yaml").read_text(encoding="utf-8"))
     run_spec.validate(doc)
     s = pc.settings(doc["scenario"])
-    assert s["seat_tools"] and s["holdings"] and doc["duration_minutes"] == 30
-    assert pc.estimate_s(s) == 1518.0 and pc.fit_problems(s, 30) == []
-    assert "at most 32 peers fit" in pc.fit_problems(s, 20)[0]
+    assert s["seat_tools"] and s["holdings"]
+    assert s["churn"] == 200 and doc["duration_minutes"] == 20
+    assert pc.estimate_s(s) == 890.0 and pc.fit_problems(s, 20) == []
+    assert pc.max_churn(s, 20) == 320 and "at most 320 peers fit" in pc.fit_problems({**s, "churn": 321}, 20)[0]
+    assert pc.guard_need_s(s) == 548.0
+
+
+def test_a_slow_probe_trips_the_guard_and_the_short_churn_is_an_error_naming_how_many_ran(binary, tmp_path,
+                                                                                            consumer_module,
+                                                                                            monkeypatch):
+    """The planted slow store: each probe answer costs 60 s of mesh time, so the first wave's holdings eat the
+    10-minute mesh and the guard (the next wave at its worst, then the settle and teardown) stops the churn."""
+    offset = {"s": 0.0}
+    lock = threading.Lock()
+    clock = capped.MeshClock(capped.clamp(10), now=lambda: time.time() + offset["s"])
+    probe = hc.import_callable(f"{consumer_module}:holdings")
+
+    def slow(home):
+        with lock:
+            offset["s"] += 60.0
+        return probe(home)
+    m = native.NativeMesh(binary, tmp_path / "w", clock, env={"PATH": os.environ["PATH"], "STUB_MEM": "flat"},
+                          health_timeout=30)
+    fake = FakeClock()
+    real = hc.import_callable
+    monkeypatch.setattr(hc, "import_callable",
+                        lambda name, what="": slow if name.endswith(":holdings") else real(name, what))
+    try:
+        rec = pc.run(pc.settings({**SMALL, "churn": 6, "holdings": f"{consumer_module}:holdings"}), m,
+                     version="0.6.7", os_name="Linux", now=fake.now, sleep=fake.sleep)
+    finally:
+        m.stop_all()
+    assert rec["verdict"] == "error", rec["why"]
+    assert rec["stopped"]["ran"] == 2 and rec["stopped"]["asked"] == 6
+    assert "the churn was cut short: 2 of 6 asked peers ran" in rec["why"]
+    assert rec["memory"]["verdict"] == "error" and len(rec["peers"]) == 2
