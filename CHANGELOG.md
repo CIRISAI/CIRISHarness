@@ -9,6 +9,8 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 - Checkouts set `persist-credentials: false`; a test holds both workflows to that and to no `${{ }}` in a `run:`.
 - Teardown: a process group that refuses SIGTERM (EPERM on macOS) no longer leaves the groups after it running.
 - Mesh: a provider that returns no verdict is `error`, not `pass`.
+- Verdict: the workflow passes every job's result and resolve's plan. A gate, mesh or platform job that failed, was
+  cancelled, or was skipped when it should have run, and left no record saying why, is `error` by name.
 - Redaction: `Authorization: <scheme> <credential>`, cookies, URL passwords, and environment secrets named
   `*_KEY`, `*_PASS`, `*_PAT` or `*_PASSPHRASE` are redacted.
 - Tests: each test session takes its own slice of the stub-node ports, so suites on one machine do not collide.

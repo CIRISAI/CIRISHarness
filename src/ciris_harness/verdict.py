@@ -7,6 +7,10 @@ order error > fail > unimplemented > pass: an `unimplemented` job is never a pas
 is `error` (nothing ran, or nothing said what it did). A record states `verdict`, or the card runner's `ok`.
 A job that ended `failure` or `cancelled` without a red record of its own (`--job-result build=failure`: a runner
 that died, a job timeout) is an `error` row by name, so a build that never wrote its record cannot read as a pass.
+The same holds for gate, mesh and platform: a matrix leg whose runner was lost leaves its job `failure` and no record.
+A job resolve planned (`--planned mesh=<its matrix>`) that was skipped although every job it needs ended as it should
+is an `error` too. A legitimate skip is not: `platforms: none`, a mode that holds no mesh, no build asked for (each an
+empty matrix), and a mesh or platform job after a failed build (the build's row already says so).
 The merged record is redacted by key as well as by value before it is written (a node's report carries bearer
 tokens), and its sha256 is an output, so a caller can name exactly the record it got.
 """
@@ -53,7 +57,37 @@ def redact_keys(value):
     return rr.scrub(value)
 
 
-def merge(records: Path, job_results: Optional[dict] = None) -> dict:
+#: What each job needs to have ended for it to run: when these held and resolve planned the job, a skip is not a
+#: legitimate one (the workflow's `if:` conditions, written as data). `resolve` is always planned.
+RUNS_WHEN = {
+    "gate": {"resolve": ("success",)},
+    "build": {"resolve": ("success",)},
+    "mesh": {"resolve": ("success",), "build": ("success", "skipped")},
+    "platform": {"resolve": ("success",), "build": ("success", "skipped")},
+}
+
+
+def is_planned(value) -> bool:
+    """`--planned` takes resolve's matrix output (a JSON list: planned when not empty) or true/false."""
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip()
+    if text.lower() in ("true", "false"):
+        return text.lower() == "true"
+    try:
+        doc = json.loads(text) if text else []
+    except ValueError:
+        return True                  # a matrix output that does not parse: assume the job was meant to run
+    return bool(doc)
+
+
+def _unexpected_skip(job: str, results: dict, planned: dict) -> bool:
+    if results.get(job) != "skipped" or job not in planned or not is_planned(planned[job]):
+        return False
+    return all(results.get(dep, "success") in ok for dep, ok in RUNS_WHEN.get(job, {}).items())
+
+
+def merge(records: Path, job_results: Optional[dict] = None, planned: Optional[dict] = None) -> dict:
     rows, docs = [], {}
     for p in sorted(Path(records).rglob("*.json")):
         try:
@@ -73,6 +107,10 @@ def merge(records: Path, job_results: Optional[dict] = None) -> dict:
                 r.get("command") == job and r["verdict"] in ("fail", "error") for r in rows):
             rows.append({"file": f"(job {job})", "command": job, "verdict": "error",
                          "why": f"the {job} job ended {result} and left no record saying why"})
+        elif _unexpected_skip(job, job_results or {}, planned or {}) and not any(
+                r.get("command") == job for r in rows):
+            rows.append({"file": f"(job {job})", "command": job, "verdict": "error",
+                         "why": f"resolve planned the {job} job and it was skipped, with every job it needs done"})
     verdict = worst(r["verdict"] for r in rows)
     comps = next((d.get("components") for d in docs.values() if d.get("components")), None)
     meshes = {k: d["mesh"] for k, d in docs.items() if isinstance(d.get("mesh"), dict)}
@@ -91,9 +129,13 @@ def main(argv: Optional[list] = None) -> int:
     ap.add_argument("--summary", type=Path)
     ap.add_argument("--job-result", action="append", default=[],
                     help="<job>=<result> (needs.<job>.result): a failed or cancelled job with no red record is error")
+    ap.add_argument("--planned", action="append", default=[],
+                    help="<job>=<resolve's matrix output, or true/false>: a planned job skipped while every job it "
+                         "needs ended as it should is error")
     args = ap.parse_args(argv)
     results = dict(kv.partition("=")[::2] for kv in args.job_result if kv.partition("=")[2])
-    doc = merge(Path(args.merge), results)
+    planned = dict(kv.partition("=")[::2] for kv in args.planned if kv.partition("=")[1])
+    doc = merge(Path(args.merge), results, planned)
     data = (json.dumps(doc, indent=1, sort_keys=True, default=str) + "\n").encode("utf-8")
     Path(args.out).write_bytes(data)
     sha = hashlib.sha256(data).hexdigest()

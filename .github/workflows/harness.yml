@@ -408,8 +408,23 @@ jobs:
         with: {pattern: "harness-records-*", path: records/}
       - id: v
         name: Merge the records into one verdict
-        env: {BUILD_RESULT: "${{ needs.build.result }}"}
-        run: ciris-harness verdict --merge records/ --job-result "build=$BUILD_RESULT" --out run-record.json --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+        # Every job's result, and what resolve planned: a job that failed, was cancelled or was skipped when it should
+        # have run, and left no record saying why, is an error by name (a lost runner uploads nothing).
+        env:
+          RESOLVE_RESULT: ${{ needs.resolve.result }}
+          GATE_RESULT: ${{ needs.gate.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          MESH_RESULT: ${{ needs.mesh.result }}
+          PLATFORM_RESULT: ${{ needs.platform.result }}
+          PLAN_BUILD: ${{ needs.resolve.outputs.build }}
+          PLAN_MESH: ${{ needs.resolve.outputs.mesh }}
+          PLAN_PLATFORM: ${{ needs.resolve.outputs.platform }}
+        run: >-
+          ciris-harness verdict --merge records/
+          --job-result "build=$BUILD_RESULT" --job-result "resolve=$RESOLVE_RESULT" --job-result "gate=$GATE_RESULT"
+          --job-result "mesh=$MESH_RESULT" --job-result "platform=$PLATFORM_RESULT"
+          --planned "gate=true" --planned "build=$PLAN_BUILD" --planned "mesh=$PLAN_MESH" --planned "platform=$PLAN_PLATFORM"
+          --out run-record.json --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: {name: harness-record, path: run-record.json, retention-days: 14, if-no-files-found: error}
