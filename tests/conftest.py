@@ -1,8 +1,60 @@
-"""The package's own tests run against this tree's source, installed or not (`pip install -e .` also works)."""
+"""The package's own tests run against this tree's source, installed or not (`pip install -e .` also works).
+
+PORTS. The stub-node tests take port pairs from the provider's range (native.PROVIDER_PORTS, 5100-5299). Two copies
+of this suite on one machine both scanned from 5100, both found the same pair free, and the second stub to bind
+failed with "Address already in use" (seen as flakes in test_native, test_roll and test_peer_churn). So each test
+session claims one slice of that range with a lock file and makes it PortPlan's default. A run that finds every
+slice taken uses the whole range, as before. The production port plan is not changed.
+"""
 
 import sys
+import tempfile
 from pathlib import Path
+
+import pytest
 
 SRC = str(Path(__file__).resolve().parents[1] / "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
+
+from ciris_harness import native  # noqa: E402  (after the path line above)
+
+SLICES = 4                    # 4 x 50 ports = the provider's 200; 25 pairs a session, more than any test holds at once
+LOCKS = Path(tempfile.gettempdir()) / "ciris-harness-test-ports"
+
+
+def claim_slice():
+    """(index, open lock file) for the first slice no other test session holds, or (None, None)."""
+    try:
+        import fcntl
+    except ImportError:       # no flock (Windows): the whole range, as before
+        return None, None
+    LOCKS.mkdir(exist_ok=True)
+    for i in range(SLICES):
+        fh = open(LOCKS / f"slice-{i}.lock", "w")  # noqa: SIM115  (held open, so locked, for the whole session)
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return i, fh
+        except OSError:
+            fh.close()
+    return None, None
+
+
+def slice_range(i: int) -> tuple:
+    lo, hi = native.PROVIDER_PORTS
+    width = (hi - lo + 1) // SLICES
+    return lo + i * width, lo + (i + 1) * width - 1
+
+
+@pytest.fixture(scope="session", autouse=True)
+def own_port_slice():
+    i, fh = claim_slice()
+    if i is None:
+        yield None
+        return
+    lo, hi = slice_range(i)
+    with pytest.MonkeyPatch.context() as mp:
+        d = native.PortPlan.__init__.__defaults__
+        mp.setattr(native.PortPlan.__init__, "__defaults__", (lo, hi, *d[2:]))
+        yield (lo, hi)
+    fh.close()
