@@ -1,5 +1,6 @@
 """The components a mesh job installs: exactly what `resolve` decided, each into its own venv, checked after (the
-version the binary says, the file's sha256). `build:` and `edge:` stay unimplemented by name. No network: every
+version the binary says, the file's sha256). An undeclared `build` and `edge:` stay unimplemented by name (a
+declared build is installed from the build job's artifact: tests/test_build.py). No network: every
 process is a fake that records what it was asked."""
 
 from __future__ import annotations
@@ -89,8 +90,8 @@ def test_a_candidate_comes_from_its_release_assets_never_an_index_alone(tmp_path
 
 
 @pytest.mark.parametrize("c, status, why", [
-    (dict(spec="build:main", form="build", version="ffff", detail={"ref": "main"}), inst.UNIMPLEMENTED,
-     "needs a build from source"),
+    (dict(spec="build:main", form="build", status=comp.UNIMPLEMENTED, version="ffff", detail={"ref": "f" * 40},
+          note="the consumer's manifest declares no `build.server`"), inst.UNIMPLEMENTED, "declares no `build.server`"),
     (dict(name="edge", spec="1af9a23", form="edge", status=comp.UNIMPLEMENTED, note="edge at a rev needs"),
      inst.UNIMPLEMENTED, "edge at a rev needs"),
     (dict(name="client", spec="pin", form="pin"), inst.UNUSED, "platform job"),

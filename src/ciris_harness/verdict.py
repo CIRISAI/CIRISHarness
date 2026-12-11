@@ -5,6 +5,8 @@
 Four statuses go out (CIRISGrace's gate rules): `pass`, `fail`, `unimplemented`, `error`. The worst wins, in the
 order error > fail > unimplemented > pass: an `unimplemented` job is never a pass, and a run with no record at all
 is `error` (nothing ran, or nothing said what it did). A record states `verdict`, or the card runner's `ok`.
+A job that ended `failure` or `cancelled` without a red record of its own (`--job-result build=failure`: a runner
+that died, a job timeout) is an `error` row by name, so a build that never wrote its record cannot read as a pass.
 The merged record is redacted by key as well as by value before it is written (a node's report carries bearer
 tokens), and its sha256 is an output, so a caller can name exactly the record it got.
 """
@@ -51,7 +53,7 @@ def redact_keys(value):
     return rr.scrub(value)
 
 
-def merge(records: Path) -> dict:
+def merge(records: Path, job_results: Optional[dict] = None) -> dict:
     rows, docs = [], {}
     for p in sorted(Path(records).rglob("*.json")):
         try:
@@ -66,6 +68,11 @@ def merge(records: Path) -> dict:
         rel = p.relative_to(records).as_posix()
         rows.append({"file": rel, "command": doc.get("command"), "verdict": st, "why": why})
         docs[rel] = doc
+    for job, result in (job_results or {}).items():
+        if result in ("failure", "cancelled") and not any(
+                r.get("command") == job and r["verdict"] in ("fail", "error") for r in rows):
+            rows.append({"file": f"(job {job})", "command": job, "verdict": "error",
+                         "why": f"the {job} job ended {result} and left no record saying why"})
     verdict = worst(r["verdict"] for r in rows)
     comps = next((d.get("components") for d in docs.values() if d.get("components")), None)
     meshes = {k: d["mesh"] for k, d in docs.items() if isinstance(d.get("mesh"), dict)}
@@ -82,8 +89,11 @@ def main(argv: Optional[list] = None) -> int:
     ap.add_argument("--out", default="run-record.json")
     ap.add_argument("--github-output", type=Path)
     ap.add_argument("--summary", type=Path)
+    ap.add_argument("--job-result", action="append", default=[],
+                    help="<job>=<result> (needs.<job>.result): a failed or cancelled job with no red record is error")
     args = ap.parse_args(argv)
-    doc = merge(Path(args.merge))
+    results = dict(kv.partition("=")[::2] for kv in args.job_result if kv.partition("=")[2])
+    doc = merge(Path(args.merge), results)
     data = (json.dumps(doc, indent=1, sort_keys=True, default=str) + "\n").encode("utf-8")
     Path(args.out).write_bytes(data)
     sha = hashlib.sha256(data).hexdigest()

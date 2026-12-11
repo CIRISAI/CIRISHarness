@@ -11,8 +11,11 @@ venv under the work directory, and checks what it installed is what was decided:
           pypi:X.Y.Z       pip download --no-deps, the file's sha256 checked against the one `resolve` recorded from
                            PyPI, then installed from that file
           wheel:<url>      fetched again, its sha256 checked against the run's, then installed from the file
-          build:<ref>      UNIMPLEMENTED, by name: a build from source (a Rust build for the server, a wheel build for
-                           the agent) is not run by this harness. Give a release, or a local binary (`--server-bin`)
+          build            the consumer's own build (build.py), which the workflow's `build` job uploaded as
+                           `harness-build-<name>` and this job downloaded under <work>/builds (or $HARNESS_BUILDS):
+                           its build.json must name the resolved commit, the file's sha256 must be the one the build
+                           recorded, the execute bit (which an artifact drops) is restored, and `--version` must say
+                           what it said on the build's runner. A build the manifest did not declare is UNIMPLEMENTED
   agent   the same forms, with ciris-agent
   client  never installed here: an app is the platform job's
   edge    nothing of its own: it is the server build's pin (an `edge:` rev is unimplemented in components.py)
@@ -99,10 +102,7 @@ def install_one(c: dict, work: Path, *, run: Callable = _run, fetch: Callable = 
     if status == comp.UNIMPLEMENTED:
         return Installed(name, UNIMPLEMENTED, note=c.get("note") or "unimplemented")
     if form == "build":
-        return Installed(name, UNIMPLEMENTED, version=c.get("version", ""),
-                         note=f"{name} build:{(c.get('detail') or {}).get('ref', '')} needs a build from source (a "
-                              "Rust build for the server, a wheel build for the agent), which this harness does not "
-                              "run; give a release (vX.Y.Z, pypi:, wheel:) or a local binary (--server-bin)")
+        return install_built(c, work, run=run)
     dist = comp.PYPI_NAMES[name]
     detail = c.get("detail") or {}
     venv = Path(work) / "venvs" / name
@@ -172,8 +172,61 @@ def install_one(c: dict, work: Path, *, run: Callable = _run, fetch: Callable = 
     return inst
 
 
+#: where a job downloaded the build artifacts (default <work>/builds)
+BUILDS_ENV = "HARNESS_BUILDS"
+
+
+def builds_dir(work: Path, env: Optional[dict] = None) -> Path:
+    env = os.environ if env is None else env
+    return Path(env[BUILDS_ENV]) if env.get(BUILDS_ENV) else Path(work) / "builds"
+
+
+def install_built(c: dict, work: Path, *, run: Callable = _run, env: Optional[dict] = None) -> Installed:
+    """A component the `build` job built: found by its build.json under the builds directory, and checked."""
+    name, detail = c.get("name"), c.get("detail") or {}
+    where = builds_dir(work, env)
+    states = []
+    for p in sorted(where.rglob("build.json")) if where.is_dir() else []:
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict) and doc.get("component") == name:
+            states.append((p, doc))
+    if not states:
+        return Installed(name, FAILED, c.get("version", ""),
+                         note=f"no build of {name} under {where} (the build job's artifact harness-build-{name}; "
+                              "was it downloaded?)")
+    if len(states) > 1:
+        return Installed(name, FAILED, note=f"{len(states)} builds of {name} under {where}: "
+                                            f"{[p.as_posix() for p, _ in states]}")
+    p, doc = states[0]
+    want_ref = c.get("commit") or detail.get("ref", "")
+    if doc.get("ref") != want_ref:
+        return Installed(name, FAILED, note=f"the build of {name} is of {str(doc.get('ref'))[:12]}, and the run "
+                                            f"resolved {str(want_ref)[:12]}")
+    binary = p.parent / str(doc.get("file") or "")
+    if not doc.get("file") or not binary.is_file():
+        return Installed(name, FAILED, note=f"{p} names {doc.get('file')!r}, which is not beside it")
+    if _sha256(binary) != doc.get("sha256"):
+        return Installed(name, FAILED, note=f"{binary} has sha256 {_sha256(binary)}; the build recorded "
+                                            f"{doc.get('sha256')}")
+    binary.chmod(binary.stat().st_mode | 0o111)        # an artifact does not keep the execute bit
+    says = version_of(str(binary), run)
+    if says != (doc.get("version") or ""):
+        return Installed(name, FAILED, says, str(binary),
+                         note=f"the built {name} says {says or 'nothing'} to --version here ({sys.platform}), and "
+                              f"said {doc.get('version') or 'nothing'} on the build's runner "
+                              f"({doc.get('runs_on') or '?'}); a build runs only on a runner like the one it was "
+                              "built on")
+    return Installed(name, INSTALLED, says or c.get("version", ""), str(binary), "",
+                     note=f"the consumer's build at {want_ref[:12]}",
+                     detail={"form": "build", "ref": want_ref, "cmd": doc.get("cmd"), "output": doc.get("output"),
+                             "sha256": doc.get("sha256"), "says": says, "duration_s": doc.get("duration_s")})
+
+
 def install(identities: Optional[dict], work: Path, *, local: Optional[dict] = None, run: Callable = _run,
-            fetch: Callable = comp.fetch, only=INSTALLABLE) -> dict:
+            fetch: Callable = comp.fetch, only=INSTALLABLE, built_only: bool = False) -> dict:
     """name -> Installed for every installable component; `local` maps a name to a binary on this machine."""
     out: dict = {}
     local = local or {}
@@ -185,6 +238,8 @@ def install(identities: Optional[dict], work: Path, *, local: Optional[dict] = N
                                   detail={"says": version_of(b, run)})
             continue
         c = (identities or {}).get(name)
+        if built_only and not (isinstance(c, dict) and c.get("form") == "build"):
+            continue
         if not isinstance(c, dict):
             out[name] = Installed(name, UNUSED, note=f"{name}: resolve named no identity")
             continue
@@ -199,10 +254,21 @@ def main(argv: Optional[list] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--work", default=os.environ.get("RUNNER_TEMP", ".") + "/harness")
     ap.add_argument("--server-bin", help="a local ciris-server instead of the resolved one (recorded as local)")
+    ap.add_argument("--built-only", action="store_true",
+                    help="install only the components the build job built (the platform job's use)")
+    ap.add_argument("--github-env", type=Path,
+                    help="append HARNESS_<NAME>_BIN and HARNESS_<NAME>_BUILT for each built component")
     args = ap.parse_args(argv)
-    out = install(comp.from_env(), Path(args.work), local={"server": args.server_bin} if args.server_bin else None)
+    out = install(comp.from_env(), Path(args.work), local={"server": args.server_bin} if args.server_bin else None,
+                  built_only=args.built_only)
     for v in out.values():
         print(f"{v.name:>6}: {v.status:<13} {v.version or '-'} {v.bin}" + (f"   # {v.note}" if v.note else ""))
+    if args.github_env:
+        with args.github_env.open("a", encoding="utf-8") as fh:
+            for v in out.values():
+                if v.status == INSTALLED and v.detail.get("form") == "build":
+                    n = v.name.upper()
+                    fh.write(f"HARNESS_{n}_BIN={v.bin}\nHARNESS_{n}_BUILT={v.detail['ref']}\n")
     return 1 if any(v.status == FAILED for v in out.values()) else 0
 
 

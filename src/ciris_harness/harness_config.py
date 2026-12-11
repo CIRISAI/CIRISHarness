@@ -17,7 +17,8 @@ TWO VERSIONS. `"harness": 1` is read exactly as before: `host`, `cards`, `regist
 and only the version-1 members are known. `"harness": 2` requires only `host`: the card members are needed only by
 a command that plans cards (`need_cards()`, which names every one missing), so a consumer with no cards (the
 server's suites, edge, RATCHET) loads a configuration without vendoring the client's. Version 2 adds the flat path
-members in `V2_MEMBERS`; naming one in a version-1 manifest fails by name and says to bump the version.
+members in `V2_MEMBERS`; naming one in a version-1 manifest fails by name and says to bump the version. One of
+them is not a path: `build` maps a component to how the consumer builds it (builds_of, BUILD_KEYS; build.py).
 
 THE ENGINE. `ENGINE_MODULES` below is the `ciris_harness` package, module for module. The layering tests
 (the package's tests/test_layering.py, and CIRISClient's testing/test_harness_layering.py) hold each of them to
@@ -28,6 +29,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -61,6 +64,7 @@ ENGINE_MODULES = (
     "native",             # the native provider: ciris-server nodes on loopback from a topology; ports; the schedule
     "roll",               # mode roll: the long jump (a from-version's home booted by the to-version)
     "peer_churn",         # the seat_peer_memory case: throwaway peers against one seat, its heap read (CIRISEdge#1117)
+    "build",              # the `build` job: the consumer's own build of a component, checked, hashed and handed on
 )
 #: The package the engine modules live in.
 ENGINE_PACKAGE = "ciris_harness"
@@ -98,6 +102,7 @@ MEMBERS: dict[str, str] = {
     "csd4_catalog": "dir",        # the CSD/4 topology catalogue
     "csd4_requirements": "file",  # the CSD/4 requirements
     "platform_legs": "file",      # the platform legs: per platform, the build command and limits (platform_leg.py)
+    "build": "builds",            # component -> how the consumer builds it ({cmd, output, ...}; see BUILD_KEYS)
 }
 #: Members a manifest of each version knows.
 V1_MEMBERS = ("host", "cards", "registry", "card_model", "overlays", "destinations", "cases", "dials", "source_root",
@@ -140,6 +145,7 @@ class HarnessConfig:
     csd4_catalog: Path | None = None
     csd4_requirements: Path | None = None
     platform_legs: Path | None = None
+    build: dict | None = field(default=None, hash=False)   # component -> its build (builds_of)
     manifest: Path | None = None
     #: the manifest version the configuration was read as (the current one when there is no manifest)
     version: int = MANIFEST_VERSION
@@ -274,7 +280,85 @@ def load_manifest(path: Path) -> dict:
     return doc
 
 
+# ─── the `build` member: the consumer's own build of a component ─────────────
+
+#: The components a consumer may build itself: the ones a mesh job installs (install.INSTALLABLE).
+BUILDABLE = ("server", "agent")
+#: The keys of one build; `cmd` and `output` are required.
+BUILD_KEYS = ("cmd", "output", "runs_on", "setup_action", "timeout_minutes")
+#: The ONE setup action the workflow can call: `uses:` takes no expression, so the path is fixed, as the platform
+#: job's `.github/actions/harness-platform` is. It is resolved against the consumer's checkout.
+SETUP_ACTION = "./.github/actions/harness-build-setup"
+#: The engine's bound on one build command, and its default. The workflow's build step is a few minutes longer,
+#: so the engine ends a hung build first and still writes its record.
+BUILD_MAX_MINUTES = 90
+BUILD_DEFAULT_MINUTES = 60
+BUILD_RUNS_ON = "ubuntu-latest"
+RUNNER_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+#: A build line is an argv (split like a shell would, run without one): these are a shell's, and refused by name.
+SHELL_OPERATORS = ("|", "&", ";", "<", ">", "`", "$(", "\n")
+
+
+def builds_of(raw, base: Path, where: str) -> dict:
+    """The `build` member, validated, with its defaults filled: {component: {cmd, output, runs_on, setup_action,
+    timeout_minutes}}. Every refusal names the component and the key."""
+    if isinstance(raw, str):                       # from the environment: JSON
+        try:
+            raw = json.loads(raw)
+        except ValueError as e:
+            raise HarnessError(f"harness member `build` ({where}) is not JSON ({e})") from None
+    if not isinstance(raw, dict) or not raw:
+        raise HarnessError(f"harness member `build` ({where}) maps a component ({', '.join(BUILDABLE)}) to its "
+                           f"build, not {raw!r}")
+    out = {}
+    for name, body in raw.items():
+        at = f"harness member `build.{name}` ({where})"
+        if name not in BUILDABLE:
+            raise HarnessError(f"harness member `build` ({where}) names {name!r}; a consumer builds "
+                               f"{' or '.join(BUILDABLE)} (a client is the platform job's build)")
+        if not isinstance(body, dict):
+            raise HarnessError(f"{at} is an object with {list(BUILD_KEYS)}, not {body!r}")
+        unknown = sorted(set(body) - set(BUILD_KEYS))
+        if unknown:
+            raise HarnessError(f"{at}: unknown key(s) {unknown}; a build has {list(BUILD_KEYS)}")
+        for k in ("cmd", "output"):
+            if not isinstance(body.get(k), str) or not body[k].strip():
+                raise HarnessError(f"{at}: `{k}` is required, a non-empty string, not {body.get(k)!r}")
+        cmd = body["cmd"]
+        bad = [op for op in SHELL_OPERATORS if op in cmd]
+        if bad:
+            raise HarnessError(f"{at}: `cmd` is one command line, run without a shell; it contains {bad}. Put a "
+                               "pipeline or a sequence in a script in your repository and name the script")
+        try:
+            shlex.split(cmd)
+        except ValueError as e:
+            raise HarnessError(f"{at}: `cmd` does not split into words ({e})") from None
+        o = Path(body["output"])
+        if o.is_absolute() or ".." in o.parts:
+            raise HarnessError(f"{at}: `output` is a path relative to the consumer's root, inside it, not "
+                               f"{body['output']!r}")
+        runs_on = body.get("runs_on", BUILD_RUNS_ON)
+        if not isinstance(runs_on, str) or not RUNNER_LABEL_RE.match(runs_on):
+            raise HarnessError(f"{at}: `runs_on` is one runner label, not {runs_on!r}")
+        setup = body.get("setup_action", "")
+        if setup:
+            if setup != SETUP_ACTION:
+                raise HarnessError(f"{at}: `setup_action` is {SETUP_ACTION!r} (a workflow's `uses:` takes no "
+                                   f"expression, so the harness calls that one path), not {setup!r}")
+            if not any((base / setup / f).is_file() for f in ("action.yml", "action.yaml")):
+                raise HarnessError(f"{at}: `setup_action` names {setup}, and {base / setup} has no action.yml")
+        t = body.get("timeout_minutes", BUILD_DEFAULT_MINUTES)
+        if isinstance(t, bool) or not isinstance(t, int) or not 1 <= t <= BUILD_MAX_MINUTES:
+            raise HarnessError(f"{at}: `timeout_minutes` is a whole number from 1 to {BUILD_MAX_MINUTES} (the "
+                               f"workflow's build step is bounded just above it), not {t!r}")
+        out[name] = {"cmd": cmd, "output": o.as_posix(), "runs_on": runs_on, "setup_action": setup,
+                     "timeout_minutes": t}
+    return out
+
+
 def _value(name: str, kind: str, raw, base: Path, where: str):
+    if kind == "builds":
+        return builds_of(raw, base, where)
     if not isinstance(raw, (str, Path)) or not str(raw):
         raise HarnessError(f"harness member `{name}` ({where}) is a non-empty string, not {raw!r}")
     if kind == "str":

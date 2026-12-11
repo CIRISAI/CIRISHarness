@@ -20,6 +20,13 @@
 #     matrix job would have the third leg cancel the second.
 #   * Records are kept 14 days.
 #
+# THE CONSUMER'S OWN BUILD (`server: build`, or `build:<sha>`; ciris_harness/build.py): when a component resolves
+# to a build, the `build` job checks the consumer out at that commit, runs the consumer's setup action (fixed path
+# .github/actions/harness-build-setup, resolved against the consumer's checkout: its toolchains and caches are its
+# own), runs the manifest's `build.<component>.cmd`, checks the output and uploads it as `harness-build-<component>`.
+# The mesh and platform jobs download it and install it as form `build`. A failed build fails the run by name; the
+# mesh and platform jobs do not start on one.
+#
 # SECRETS are named one by one. Never `secrets: inherit`. No input is spliced into a shell line: each goes
 # through `env:` (an input is text a person typed).
 name: CIRIS harness
@@ -73,7 +80,7 @@ on:
       platforms:         {type: string,  default: none, description: "none | all | a subset of: linux windows macos android ios"}
       reach:             {type: string,  default: "", description: "canonical | local | a registered provider"}
       client:            {type: string,  default: pin, description: "pin | vX.Y.Z | preview-<tag> | sha:<commit> | none"}
-      server:            {type: string,  default: pin, description: "pin | vX.Y.Z | test-X.Y.Z-<8hex> | pypi:X.Y.Z | wheel:<url>#sha256=<hex> | build:<ref>"}
+      server:            {type: string,  default: pin, description: "pin | vX.Y.Z | test-X.Y.Z-<8hex> | pypi:X.Y.Z | wheel:<url>#sha256=<hex> | build | build:<ref>"}
       agent:             {type: string,  default: none, description: "as server, plus none"}
       edge:              {type: string,  default: pin, description: "pin | <CIRISEdge rev>"}
       model:             {type: string,  default: mock, description: "mock | <provider>:<model id>"}
@@ -112,7 +119,7 @@ env:
   # call failed in resolve without this ("No module named 'testing'").
   PYTHONPATH: ${{ github.workspace }}
   # The engine this file runs. Held to ciris_harness.__version__ by a test; a release tags the two together.
-  HARNESS_VERSION: "0.1.6"
+  HARNESS_VERSION: "0.2.0"
   # The ONE install every job runs (`run: eval "$HARNESS_INSTALL"`), so the jobs cannot drift apart. The dogfood
   # consumer (CIRISClient) carries the engine it tests under harness/ and runs THAT one, so a run of the consumer's
   # commit tests the consumer's engine; every other consumer installs the released engine.
@@ -135,6 +142,7 @@ jobs:
       mesh: ${{ steps.r.outputs.mesh }}
       platform: ${{ steps.r.outputs.platform }}
       components: ${{ steps.r.outputs.components }}
+      build: ${{ steps.r.outputs.build }}
     env:
       INPUTS: ${{ toJSON(inputs) }}
       CALLER_INPUTS: ${{ toJSON(github.event.inputs) }}
@@ -178,9 +186,61 @@ jobs:
         uses: actions/upload-artifact@v4
         with: {name: harness-records-gate, path: records/, retention-days: 14, if-no-files-found: ignore}
 
+  build:
+    needs: resolve
+    if: needs.resolve.result == 'success' && needs.resolve.outputs.build != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        build: ${{ fromJSON(needs.resolve.outputs.build) }}
+    runs-on: ${{ matrix.build.runs_on }}
+    # checkout, python, install (10 each) + the setup action (40) + the build step (95) + two uploads (15 each):
+    # build.JOB_TIMEOUT_MIN. The build step is 5 minutes over the engine's own bound (harness_config.BUILD_MAX_MINUTES),
+    # so the engine ends a hung build first and writes its record; every step has its own limit for the same reason.
+    timeout-minutes: 195
+    defaults:
+      run: {shell: bash}
+    env:
+      # The entry resolve emitted (component, ref, cmd, output, ...), through the environment: never a shell line.
+      HARNESS_BUILD: ${{ toJSON(matrix.build) }}
+      HARNESS_COMPONENTS: ${{ needs.resolve.outputs.components }}
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+        with: {repository: "${{ needs.resolve.outputs.repository }}", ref: "${{ matrix.build.ref }}"}
+      - uses: actions/setup-python@v5
+        timeout-minutes: 10
+        with: {python-version: "3.12"}
+      - name: Install the harness
+        timeout-minutes: 10
+        run: eval "$HARNESS_INSTALL"
+      # THE CONSUMER'S TOOLCHAIN AND CACHES, from its own composite action at a fixed path (`uses:` takes no
+      # expression). A local action in a called workflow is read from the workspace, which is the consumer's
+      # checkout above, not this repository. The manifest names it, and resolve checked it exists at that commit.
+      - name: The consumer's build setup (.github/actions/harness-build-setup)
+        if: matrix.build.setup_action != ''
+        timeout-minutes: 40
+        uses: ./.github/actions/harness-build-setup
+        with: {component: "${{ matrix.build.component }}"}
+      - name: Build (the consumer's command, retried only when it failed to fetch)
+        timeout-minutes: 95
+        env: {HARNESS_BUILD_OUT: "${{ runner.temp }}/harness-build"}
+        run: ciris-harness build --records records --out "$HARNESS_BUILD_OUT"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 15
+        with: {name: "harness-build-${{ matrix.build.component }}", path: "${{ runner.temp }}/harness-build/", retention-days: 14, if-no-files-found: ignore}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 15
+        with: {name: "harness-records-build-${{ matrix.build.component }}", path: records/, retention-days: 14, if-no-files-found: ignore}
+
   mesh:
-    needs: [resolve, gate]
-    if: always() && needs.resolve.result == 'success' && needs.resolve.outputs.mesh != '[]'
+    needs: [resolve, gate, build]
+    # skipped is no build asked for; a failed or cancelled build starts no mesh (the verdict names it)
+    if: >-
+      always() && needs.resolve.result == 'success' && needs.resolve.outputs.mesh != '[]'
+      && (needs.build.result == 'success' || needs.build.result == 'skipped')
     strategy:
       fail-fast: false
       matrix:
@@ -201,6 +261,12 @@ jobs:
         with: {python-version: "3.12"}
       - name: Install the harness
         run: eval "$HARNESS_INSTALL"
+      # The consumer's own build, from the build job: install.py finds it under <work>/builds by its build.json.
+      - name: Fetch the consumer's build
+        if: needs.build.result == 'success'
+        timeout-minutes: 10
+        uses: actions/download-artifact@v4
+        with: {pattern: "harness-build-*", path: "${{ runner.temp }}/harness/builds"}
       # The components resolve decided are installed (each in a venv, checked against the decision) inside this
       # step, before the clock: the clock starts at the first node, suite or boot. Homes live under the runner temp.
       - name: Hold the mesh (the clock starts at the first node)
@@ -215,8 +281,10 @@ jobs:
         with: {name: "harness-records-mesh-${{ strategy.job-index }}", path: records/, retention-days: 14, if-no-files-found: ignore}
 
   platform:
-    needs: [resolve, gate]
-    if: always() && needs.resolve.result == 'success' && needs.resolve.outputs.platform != '[]'
+    needs: [resolve, gate, build]
+    if: >-
+      always() && needs.resolve.result == 'success' && needs.resolve.outputs.platform != '[]'
+      && (needs.build.result == 'success' || needs.build.result == 'skipped')
     strategy:
       fail-fast: false
       matrix:
@@ -258,6 +326,16 @@ jobs:
       - name: Install the harness
         timeout-minutes: 10
         run: eval "$HARNESS_INSTALL"
+      # The consumer's own build, installed and exported (HARNESS_SERVER_BIN, HARNESS_SERVER_BUILT) for its host.
+      - name: Fetch the consumer's build
+        if: needs.build.result == 'success'
+        timeout-minutes: 10
+        uses: actions/download-artifact@v4
+        with: {pattern: "harness-build-*", path: "${{ github.workspace }}/../harness-work/builds"}
+      - name: Install the consumer's build
+        if: needs.build.result == 'success'
+        timeout-minutes: 5
+        run: ciris-harness install --work "$HARNESS_WORK" --built-only --github-env "$GITHUB_ENV"
       - id: decl
         name: The consumer's declaration of this leg (manifest member platform_legs)
         timeout-minutes: 5
@@ -312,7 +390,7 @@ jobs:
         with: {name: "harness-evidence-platform-${{ matrix.leg.platform }}", path: evidence/, retention-days: 14, if-no-files-found: ignore}
 
   verdict:
-    needs: [resolve, gate, mesh, platform]
+    needs: [resolve, gate, build, mesh, platform]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -330,7 +408,8 @@ jobs:
         with: {pattern: "harness-records-*", path: records/}
       - id: v
         name: Merge the records into one verdict
-        run: ciris-harness verdict --merge records/ --out run-record.json --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+        env: {BUILD_RESULT: "${{ needs.build.result }}"}
+        run: ciris-harness verdict --merge records/ --job-result "build=$BUILD_RESULT" --out run-record.json --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@v4
         with: {name: harness-record, path: run-record.json, retention-days: 14, if-no-files-found: error}

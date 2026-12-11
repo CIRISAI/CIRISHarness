@@ -12,6 +12,10 @@ later runs on a run that could not be resolved.
 PRECEDENCE. An input beats the run spec, except an input left at its default, which the spec may set (a caller
 that never passes `duration_minutes` gets the spec's, not 20). The cap (capped.py) is applied after.
 
+BUILDS. A component given as `build` or `build:<ref>` is the consumer's own build (its manifest member `build`):
+the output `build` lists one entry per such component (component, ref, cmd, output, runs_on, setup_action,
+timeout_minutes), the workflow's `build` job runs each, and the mesh and platform jobs install what it uploaded.
+
 PINS. A component's `pin` is the consumer's: its adapters module (the manifest's `adapters`) may define `pins()`
 returning {component: (label, commit)}. CIRISClient's returns its VENDORING.md §1 server pin and its own commit.
 """
@@ -192,10 +196,14 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     if mode == "roll":                      # a long jump uses the component that rolls, and nothing else
         used = [engine["roll_component"]]
     consumer_commit = "" if inputs.get("consumer") else env.get("GITHUB_SHA", "")
+    consumer_repo, consumer_ref = consumer(inputs, env)
+    # a hand dispatch without @ref checks out the default branch, which `HEAD` names
+    consumer_ref = consumer_ref or ("HEAD" if inputs.get("consumer") else "")
     pins = host_pins(cfg) if pins is None else pins
     resolved = comp.resolve_all(specs, reads, pins,
                                 # GITHUB_SHA is the consumer's only when it called; a hand dispatch names a ref
-                                consumer_commit=consumer_commit, used=used)
+                                consumer_commit=consumer_commit, used=used, builds=cfg.build,
+                                consumer_repo=consumer_repo, consumer_ref=consumer_ref)
     holds_mesh = mode in MESH_MODES
     roll_from = None
     if mode == "roll" and engine["roll_from"]:
@@ -210,18 +218,32 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     mesh = [chunk] if holds_mesh and not legs else []
     platform = [{"platform": p, "runs_on": RUNS_ON[p], "mode": mode, "target": inputs["target"]} for p in legs] \
         if holds_mesh else []
+    build = builds_of(resolved) if holds_mesh else []
     reach = inputs["reach"] or spec.get("reach") or ("canonical" if len(legs) > 1 else "local")
     return {
         "host": cfg.host, "manifest_version": cfg.version, "mode": mode, "target": inputs["target"],
         "spec": str(spec_path.relative_to(root)) if spec_path else "", "reach": reach,
         "cap": cap.as_dict(), "minutes": cap.minutes, "ttl_s": cap.ttl_s,
-        "components": comp.identities(resolved), "mesh": mesh, "platform": platform,
+        "components": comp.identities(resolved), "mesh": mesh, "platform": platform, "build": build,
         "unused_spec_keys": run_spec.unused(spec), "display_names": run_spec.display_names(spec),
         "strictness": inputs["strictness"], "capture": inputs["capture"], "evidence": inputs["evidence"],
         "roll_from": roll_from, "case": case,
         "unimplemented": not_yet(inputs) + (engine["unimplemented"] if holds_mesh and not legs else [])
         + [f"component {c.name}: {c.note}" for c in resolved.values() if c.status == comp.UNIMPLEMENTED],
     }
+
+
+def builds_of(resolved: dict) -> list:
+    """The `build` job's matrix: one entry per component that resolved to the consumer's own build."""
+    out = []
+    for c in resolved.values():
+        if c.form != "build" or c.status != comp.RESOLVED:
+            continue
+        d = c.detail
+        out.append({"component": c.name, "ref": c.commit, "cmd": d["cmd"], "output": d["output"],
+                    "runs_on": d.get("runs_on") or hc.BUILD_RUNS_ON, "setup_action": d.get("setup_action") or "",
+                    "timeout_minutes": d.get("timeout_minutes") or hc.BUILD_DEFAULT_MINUTES})
+    return out
 
 
 def mesh_checks(inputs: dict, spec: dict, root: Path) -> dict:
@@ -280,7 +302,7 @@ def write_outputs(path: Path, out: dict) -> None:
     with Path(path).open("a", encoding="utf-8") as fh:
         for k in ("minutes", "ttl_s", "mode", "reach", "host"):
             fh.write(f"{k}={out[k]}\n")
-        for k in ("mesh", "platform", "components"):
+        for k in ("mesh", "platform", "components", "build"):
             fh.write(f"{k}={json.dumps(out[k], separators=(',', ':'), sort_keys=True)}\n")
 
 
@@ -291,6 +313,10 @@ def summary(out: dict) -> str:
     for c in out["components"].values():
         lines.append(f"- {c['name']}: {c['status']} `{c['spec']}` -> {c['version'] or c['commit'] or '-'}"
                      + (f" ({c['note']})" if c["note"] else ""))
+    for b in out.get("build") or []:
+        lines.append(f"- build {b['component']} at `{b['ref'][:12]}` on {b['runs_on']}: `{b['cmd']}` -> "
+                     f"`{b['output']}` (at most {b['timeout_minutes']} min"
+                     + (f", after {b['setup_action']})" if b["setup_action"] else ")"))
     for d, v in out["display_names"].items():
         lines.append(f"- device {d} display name {v['display_name']!r}: {v['status']} ({v['why']})")
     if out.get("case"):

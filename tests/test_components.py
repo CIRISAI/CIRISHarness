@@ -87,11 +87,42 @@ def test_a_wheel_by_url_is_fetched_and_its_digest_checked():
                                                                      "ciris_server-0.6.7-py3-none-any.whl")
 
 
+BUILDS = {"server": {"cmd": "cargo build --profile harness --bin ciris-server", "output": "target/harness/ciris-server",
+                     "runs_on": "ubuntu-latest", "setup_action": "", "timeout_minutes": 60}}
+
+
 def test_build_resolves_a_ref_to_a_commit_and_dot_to_the_consumer():
-    s = one("server", "build:main")
-    assert (s.commit, s.detail["needs_build"], s.source) == ("f" * 40, True, "build")
-    me = one("server", "build:.", consumer_commit="1" * 40)
-    assert (me.commit, me.detail["repo"]) == ("1" * 40, "consumer")
+    s = one("server", "build:main", builds=BUILDS)
+    assert (s.status, s.form, s.commit, s.source) == (c.RESOLVED, "build", "f" * 40, "build")
+    assert (s.detail["ref"], s.detail["cmd"], s.detail["output"]) == ("f" * 40, BUILDS["server"]["cmd"],
+                                                                      "target/harness/ciris-server")
+    me = one("server", "build:.", consumer_commit="1" * 40, builds=BUILDS)
+    assert (me.status, me.commit, me.detail["ref"]) == (c.RESOLVED, "1" * 40, "1" * 40)
+
+
+def test_bare_build_is_the_consumers_own_commit_and_a_dispatch_looks_its_ref_up():
+    me = one("server", "build", consumer_commit="2" * 40, builds=BUILDS)
+    assert (me.form, me.status, me.commit) == ("build", c.RESOLVED, "2" * 40)
+    # a hand dispatch has no GITHUB_SHA of the consumer's: the consumer's @ref is looked up in ITS repository
+    d = one("server", "build", builds=BUILDS, consumer_repo="CIRISAI/CIRISServer", consumer_ref="main")
+    assert (d.commit, d.detail["repo"]) == ("f" * 40, "CIRISAI/CIRISServer")
+
+
+def test_build_of_a_sha_is_looked_up_in_the_consumers_repository():
+    seen = []
+    reads = c.Reads(commit=lambda repo, ref: seen.append((repo, ref)) or "a" * 40)
+    got = c.resolve_component("server", "build:abc1234", reads, PINS, builds=BUILDS, consumer_repo="CIRISAI/Mine")
+    assert seen == [("CIRISAI/Mine", "abc1234")] and got.commit == "a" * 40
+
+
+def test_a_build_the_manifest_does_not_declare_is_unimplemented_by_name():
+    for spec, kw in (("build", {"consumer_commit": "1" * 40}), ("build:main", {})):
+        s = one("server", spec, **kw)
+        assert s.status == c.UNIMPLEMENTED and "declares no `build.server`" in s.note, spec
+        assert s.commit and "cmd" not in s.detail
+    # declared for the server only: the agent's build is still unimplemented
+    a = one("agent", "build", consumer_commit="1" * 40, builds=BUILDS)
+    assert a.status == c.UNIMPLEMENTED and "declares no `build.agent`" in a.note
 
 
 def test_agent_none_pin_and_tag():
@@ -149,7 +180,8 @@ def test_an_edge_rev_with_a_server_that_is_not_built_says_what_it_also_needs():
     ("server", f"wheel:https://x/server.tar.gz#sha256={WHEEL_SHA}", "is not a wheel file name"),
     ("server", "build:no such", "build: takes a ref"),
     ("server", "build:nope", "has no ref nope"),
-    ("server", "build:.", r"build:\. names the consumer's own commit, and none was given"),
+    ("server", "build:.", r"'build:\.' names the consumer's own commit, and none was given"),
+    ("server", "build", r"'build' names the consumer's own commit, and none was given"),
     ("client", "sha:XYZ", "sha: takes 7 to 40 lower-case hex"),
     ("client", "preview-0.6.9", "is not a CIRISAI/CIRISClient release"),
     ("agent", "2.20.0", r"ciris-agent==2.20.0 .* is not on PyPI"),

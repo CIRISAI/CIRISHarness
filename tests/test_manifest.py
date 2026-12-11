@@ -41,9 +41,10 @@ def test_every_version_2_member_resolves(tree):
            "baselines": "catalog", "strings": "en.json", "namespaces": "ns.json", "transitions": "transitions.json",
            "formal": "formal", "csd4_catalog": "catalog", "csd4_requirements": "catalog/requirements.yaml",
            "platform_legs": "legs.yaml"}
-    assert set(doc) - {"harness", "host"} == set(hc.V2_MEMBERS)
+    paths = [m for m in hc.V2_MEMBERS if m != "build"]          # `build` is an object (tests/test_build.py)
+    assert set(doc) - {"harness", "host"} == set(paths)
     cfg = hc.HarnessConfig.resolve(manifest=_write(tree, doc), env={})
-    for m in hc.V2_MEMBERS:
+    for m in paths:
         assert getattr(cfg, m) == tree / doc[m], m
         assert cfg.origin[m] == "manifest"
 

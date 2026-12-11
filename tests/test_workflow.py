@@ -134,9 +134,9 @@ def test_the_inputs_are_the_ones_resolve_reads_with_the_same_defaults(wf):
 
 
 def test_the_jobs_outputs_and_secrets(wf):
-    assert set(wf["jobs"]) == {"resolve", "gate", "mesh", "platform", "verdict"}
+    assert set(wf["jobs"]) == {"resolve", "gate", "build", "mesh", "platform", "verdict"}
     assert wf["jobs"]["verdict"]["if"] == "always()"
-    assert set(wf["jobs"]["verdict"]["needs"]) == {"resolve", "gate", "mesh", "platform"}
+    assert set(wf["jobs"]["verdict"]["needs"]) == {"resolve", "gate", "build", "mesh", "platform"}
     assert set(wf["on"]["workflow_call"]["outputs"]) == {"verdict", "record", "record_sha256", "known_red"}
     assert all(s == {"required": False} for s in wf["on"]["workflow_call"]["secrets"].values())
     assert wf["permissions"] == {"contents": "read"}

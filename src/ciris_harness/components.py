@@ -22,8 +22,12 @@ THE FORMS, per component (`server`, `agent`, `client`, `edge`):
   test-X.Y.Z-<8 hex>        server only: a candidate prerelease, accepted only as an input, never from the pin.
   pypi:X.Y.Z                the distribution on PyPI at exactly that version; the files' sha256 are recorded.
   wheel:<url>#sha256=<hex>  a wheel by URL, fetched and refused on a digest mismatch; https only.
-  build:<ref>               a commit to build (`build:.` is the consumer's own commit); the ref is resolved to a full
-                            sha here, and the build is the workflow's `build` job, not this module's.
+  build, build:<ref>        THE CONSUMER'S OWN BUILD of the component, at its own commit (`build`, `build:.`) or at a
+                            ref of the consumer's repository (`build:<sha>`), resolved to a full sha here. How it is
+                            built is the consumer's manifest member `build` (harness_config.builds_of: cmd, output,
+                            runs_on, setup_action, timeout_minutes); the identity carries ref, cmd and output, and the
+                            workflow's `build` job runs it (build.py). A consumer whose manifest declares no build
+                            of that component gets `unimplemented`, by name, never a pass.
   edge:<rev> or <rev>       edge only: a CIRISEdge commit. Recorded, and `unimplemented`: using it means building
                             ciris-server with a Cargo `[patch]` for CIRISEdge at that rev (H14), a Rust build this
                             resolver does not run. Never silently replaced by the pin.
@@ -328,6 +332,8 @@ def form_of(name: str, spec: str) -> tuple[str, str]:
         form, payload = "pypi", s[5:]
     elif s.startswith("wheel:"):
         form, payload = "wheel", s[6:]
+    elif s == "build":
+        form, payload = "build", "."
     elif s.startswith("build:"):
         form, payload = "build", s[6:]
     elif s.startswith("edge:"):
@@ -354,11 +360,14 @@ def _pypi_files(doc: dict) -> list[dict]:
 
 
 def resolve_component(name: str, spec: str, reads: Reads, pins: Optional[dict] = None,
-                      consumer_commit: str = "") -> Component:
+                      consumer_commit: str = "", builds: Optional[dict] = None, consumer_repo: str = "",
+                      consumer_ref: str = "") -> Component:
     """One component to its identity. `pins` maps a component to (label, commit) the host records for it (the
     client's compat pin for the server, the consumer's own commit for itself); `consumer_commit` is what `build:.`
-    names. Raises ResolveError naming the component; an `edge:` rev is UNIMPLEMENTED with its reason, never an error
-    and never a pass."""
+    names. `builds` is the consumer's manifest member `build` (component -> how it builds it); `consumer_repo` is the
+    repository a `build:<ref>` is looked up in, and `consumer_ref` what `build` names on a hand dispatch (no
+    `consumer_commit`). Raises ResolveError naming the component; an `edge:` rev, or a build the manifest does not
+    declare, is UNIMPLEMENTED with its reason, never an error and never a pass."""
     pins = pins or {}
     form, payload = form_of(name, spec)
     repo = REPOS[name]
@@ -441,17 +450,30 @@ def resolve_component(name: str, spec: str, reads: Reads, pins: Optional[dict] =
                          detail={"url": url, "sha256": got, "filename": fname})
 
     if form == "build":
+        where = consumer_repo or repo
         if payload == ".":
-            if not consumer_commit:
-                raise ResolveError(f"{name} build:. names the consumer's own commit, and none was given "
-                                   "(GITHUB_SHA in a workflow)")
-            return Component(name, spec, form, commit=consumer_commit, version=consumer_commit[:12],
-                             source="build", detail={"ref": ".", "needs_build": True, "repo": "consumer"})
-        if not payload or not REF_RE.match(payload):
+            if consumer_commit:
+                full = consumer_commit
+            elif consumer_ref:
+                full = reads.commit(where, consumer_ref)
+            else:
+                raise ResolveError(f"{name} {spec!r} names the consumer's own commit, and none was given "
+                                   "(GITHUB_SHA in a workflow, or the `consumer` input's @ref)")
+        elif not payload or not REF_RE.match(payload):
             raise ResolveError(f"{name} {spec!r}: build: takes a ref (a branch, tag or commit)")
-        full = reads.commit(repo, payload)
-        return Component(name, spec, form, commit=full, version=full[:12], source="build",
-                         detail={"ref": payload, "needs_build": True, "repo": repo})
+        else:
+            full = reads.commit(where, payload)
+        declared = (builds or {}).get(name)
+        if not declared:
+            return Component(name, spec, form, UNIMPLEMENTED, version=full[:12], commit=full, source="build",
+                             note=(f"{name} {spec!r} is a build of the consumer at {full[:12]}, and the consumer's "
+                                   f"manifest declares no `build.{name}` (cmd, output) to build it with"),
+                             detail={"ref": full, "repo": where})
+        return Component(name, spec, form, version=full[:12], commit=full, source="build",
+                         detail={"ref": full, "repo": where, "cmd": declared["cmd"], "output": declared["output"],
+                                 "runs_on": declared.get("runs_on", ""),
+                                 "setup_action": declared.get("setup_action", ""),
+                                 "timeout_minutes": declared.get("timeout_minutes")})
 
     # form == "edge": recorded with what can be learnt without a build, and unimplemented by name.
     if not payload or not REF_RE.match(payload):
@@ -476,7 +498,8 @@ def _agent(spec: str, form: str, override: str, reads: Reads) -> Component:
 
 
 def resolve_all(specs: dict, reads: Optional[Reads] = None, pins: Optional[dict] = None,
-                consumer_commit: str = "", used: Optional[Sequence[str]] = None) -> dict:
+                consumer_commit: str = "", used: Optional[Sequence[str]] = None, builds: Optional[dict] = None,
+                consumer_repo: str = "", consumer_ref: str = "") -> dict:
     """Every component of a run. `used` names the components the run needs; the rest are recorded UNUSED without a
     read (a nodes-only run never resolves a client). Raises ResolveError, naming the first that cannot resolve."""
     reads = reads or Reads()
@@ -486,7 +509,7 @@ def resolve_all(specs: dict, reads: Optional[Reads] = None, pins: Optional[dict]
         if used is not None and name not in used:
             out[name] = Component(name, spec or "none", "none", UNUSED, note=f"{name}: not used by this run")
             continue
-        out[name] = resolve_component(name, spec, reads, pins, consumer_commit)
+        out[name] = resolve_component(name, spec, reads, pins, consumer_commit, builds, consumer_repo, consumer_ref)
     server, edge = out.get("server"), out.get("edge")
     if edge is not None and edge.form == "edge" and server is not None and server.form != "build":
         out["edge"] = Component(edge.name, edge.spec, edge.form, edge.status, edge.version, edge.commit, edge.source,

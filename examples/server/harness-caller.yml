@@ -7,13 +7,16 @@
 #   pull_request paths (16 entries)          -> the same list
 #   concurrency mesh-harness-<ref>, cancel   -> the harness's own: one mesh per repository, queued, never cancelled
 #   timeout-minutes 90                       -> the mesh job's 120 (bring-up 45 + the cap 60 + teardown 15)
-#   Free disk space, apt deps, rust toolchain, sccache, rust-cache, CIRISCache keys and restore,
+#   Free disk space, apt deps, rust toolchain, sccache, rust-cache, CIRISCache keys and restore
+#                                            -> .github/actions/harness-build-setup (copied from
+#                                               examples/server/harness-build-setup/action.yml), which the
+#                                               harness's `build` job runs from this repository's checkout
 #   `cargo build --profile harness --bin ciris-server`
-#                                            -> NOT COVERED. `server: build:<sha>` resolves to the commit and the
-#                                               install reports `unimplemented` (no Rust build in the harness), so
-#                                               the run's verdict is `unimplemented`, never a pass. To test a build
-#                                               today, dispatch with `server: test-X.Y.Z-<8hex>` (a candidate
-#                                               prerelease's wheels), `pypi:X.Y.Z` or `wheel:<url>#sha256=<hex>`.
+#                                            -> the manifest's `build.server` (cmd, output). `server: build` (the
+#                                               default here: this commit) or `build:<sha>` builds it once in the
+#                                               harness's `build` job; the mesh job installs that binary. A release
+#                                               is still a dispatch away: `server: test-X.Y.Z-<8hex>`, `pypi:X.Y.Z`,
+#                                               `wheel:<url>#sha256=<hex>` or `vX.Y.Z`.
 #   `harness.native all --binary ... [--include-known-red]`
 #                                            -> suite `native`, target `all` (or any of the 39 scenario names)
 #   `harness.native roll --binary B --roll-to B`
@@ -28,7 +31,7 @@ on:
     inputs:
       include_known_red: {type: boolean, default: false, description: "run the known_red steps too"}
       target:            {type: string, default: all, description: "a scenario of harness/native, or all"}
-      server:            {type: string, default: "", description: "empty: this commit (build:, unimplemented until the harness builds); or test-X.Y.Z-<8hex> | pypi:X.Y.Z | wheel:<url>#sha256=<hex>"}
+      server:            {type: string, default: "", description: "empty: this commit, built (build); or build:<sha> | test-X.Y.Z-<8hex> | pypi:X.Y.Z | wheel:<url>#sha256=<hex> | vX.Y.Z"}
   schedule: [{cron: "20 4 * * *"}]
   pull_request:
     paths: ["Cargo.toml", "Cargo.lock", "src/compose.rs", "src/contacts_chat.rs", "src/communities.rs", "src/rooms.rs",
@@ -36,12 +39,13 @@ on:
             "src/self_devices.rs", "harness/native/**", ".github/workflows/mesh-harness.yml"]
 jobs:
   native:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.1.6
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.2.0
     permissions: {contents: read, actions: read}
     with:
       spec: harness/runs/native.yaml
       mode: suite
       target: ${{ inputs.target || 'all' }}
-      server: ${{ inputs.server || format('build:{0}', github.sha) }}
+      # a pull request (and the nightly) tests its OWN build: the manifest's build.server at this commit
+      server: ${{ inputs.server || 'build' }}
       include_known_red: ${{ inputs.include_known_red == true }}
       duration_minutes: 45
