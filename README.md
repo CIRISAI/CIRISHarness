@@ -17,7 +17,7 @@ engine.
 
 ## Install
 
-    pip install "ciris-harness @ git+https://github.com/CIRISAI/CIRISHarness@v0.2.0"   # until it is on PyPI
+    pip install "ciris-harness @ git+https://github.com/CIRISAI/CIRISHarness@v0.2.1"   # until it is on PyPI
     pip install -e .                                                                     # from a checkout
 
 Python 3.10 or later. Dependencies: the standard library and PyYAML, and nothing else (`tests/test_layering.py`).

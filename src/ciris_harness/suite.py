@@ -201,6 +201,13 @@ class UnavailableSlot(SuiteError):
 
 # ── ingest ────────────────────────────────────────────────────────────────────
 
+
+def _last_lines(output: str, n: int = 8, width: int = 300) -> str:
+    """The suite's own last words, for a `why` that would otherwise say only "exit 2" (CIRISServer's first caller
+    run: argparse's usage line sat in the log artifact, not in the summary). Redaction runs over the record later."""
+    lines = [ln.rstrip()[:width] for ln in (output or "").splitlines() if ln.strip()]
+    return " | ".join(lines[-n:])
+
 def _decode_tail(text: str, marker: str) -> Optional[dict]:
     """The JSON object after the last `marker` in `text` (a native suite prints `═══ VERDICT {...}` when it wrote
     no report: a SKIPPED fold, an UNREALIZABLE topology)."""
@@ -339,14 +346,21 @@ def ingest(fmt: str, report: Optional[Path], stdout: str, exit_code: Optional[in
         except (OSError, ValueError):
             return None
     if fmt == "native":
-        return ingest_native(load(), stdout, exit_code, strictness)
-    if fmt == "agent":
-        return ingest_agent(load(), exit_code)
-    if fmt == "junit":
-        return ingest_junit(report, exit_code)
-    if fmt == "json":
-        return ingest_json(load(), exit_code)
-    return {"verdict": "error", "why": f"format {fmt!r} is none of {list(FORMATS)}", "tests": []}
+        out = ingest_native(load(), stdout, exit_code, strictness)
+    elif fmt == "agent":
+        out = ingest_agent(load(), exit_code)
+    elif fmt == "junit":
+        out = ingest_junit(report, exit_code)
+    elif fmt == "json":
+        out = ingest_json(load(), exit_code)
+    else:
+        return {"verdict": "error", "why": f"format {fmt!r} is none of {list(FORMATS)}", "tests": []}
+    # A suite that left no report says why in its own words: the last lines it printed go into `why`.
+    if out.get("verdict") == "error" and str(out.get("why", "")).startswith("no ") and exit_code not in (None, 0):
+        tail = _last_lines(stdout)
+        if tail:
+            out["why"] = f"{out['why']}; it said: {tail}"
+    return out
 
 
 # ── run ───────────────────────────────────────────────────────────────────────

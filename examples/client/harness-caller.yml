@@ -19,7 +19,7 @@ on:
   schedule: [{cron: "30 3 * * *"}]
 jobs:
   qa:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.2.0
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.2.1
     # issues: write is for the cross-runner dial's rendezvous (H10), which opens an issue in this repository.
     permissions: {contents: read, issues: write}
     with:
