@@ -36,7 +36,7 @@ on:
             "src/self_devices.rs", "harness/native/**", ".github/workflows/mesh-harness.yml"]
 jobs:
   native:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.1.2
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.1.3
     permissions: {contents: read, actions: read}
     with:
       spec: harness/runs/native.yaml

@@ -315,14 +315,13 @@ def use(cfg: HarnessConfig | None) -> HarnessConfig | None:
 
 
 def import_adapters(cfg: "HarnessConfig"):
-    """The consumer's `adapters` module, imported from the consumer's tree. Installed as a console script, the
-    engine has no reason to find e.g. `testing.gate.host_adapters` on sys.path (CIRISClient's first real call
-    failed in resolve: "No module named 'testing'"). The manifest's directory is the consumer's root: it goes first
-    on sys.path, once, then the module is imported."""
+    """The consumer's `adapters` module. The engine never edits sys.path (tests/test_layering.py); the consumer's
+    root must already be importable: `python -m` from the root does that, and the reusable workflow sets
+    PYTHONPATH to the consumer's checkout for its console-script steps. When it is not, say so by name."""
     import importlib
-    import sys
-    if cfg.manifest is not None:
-        root = str(Path(cfg.manifest).resolve().parent)
-        if root not in sys.path:
-            sys.path.insert(0, root)
-    return importlib.import_module(cfg.adapters)
+    try:
+        return importlib.import_module(cfg.adapters)
+    except ModuleNotFoundError as e:
+        root = Path(cfg.manifest).resolve().parent if cfg.manifest is not None else None
+        raise HarnessError(f"the adapters module {cfg.adapters} cannot be imported ({e}); run from the consumer's "
+                           f"root with it on PYTHONPATH (PYTHONPATH={root})") from None
