@@ -11,6 +11,7 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 - Mesh: a provider that returns no verdict is `error`, not `pass`.
 - Verdict: the workflow passes every job's result and resolve's plan. A gate, mesh or platform job that failed, was
   cancelled, or was skipped when it should have run, and left no record saying why, is `error` by name.
+- Resolve: a hand dispatch names only a `CIRISAI/<repo>[@<ref>]` consumer; any other owner is refused by name.
 - Redaction: `Authorization: <scheme> <credential>`, cookies, URL passwords, and environment secrets named
   `*_KEY`, `*_PASS`, `*_PAT` or `*_PASSPHRASE` are redacted.
 - Tests: each test session takes its own slice of the stub-node ports, so suites on one machine do not collide.

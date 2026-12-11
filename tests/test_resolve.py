@@ -129,6 +129,14 @@ def test_the_consumer_is_the_caller_or_the_dispatch_input():
         r.consumer(r.inputs_from('{"consumer": "edge; rm -rf /"}'), env)
 
 
+@pytest.mark.parametrize("named", ["someone/CIRISServer@main", "CIRISAI-fork/CIRISServer", "ciris/CIRISServer@v1"])
+def test_a_hand_dispatch_names_only_a_ciris_repository(named):
+    """It runs the named repository's code with this repository's token and secrets: CIRISAI/<repo> only."""
+    with pytest.raises(r.ResolveFailure, match="runs only a CIRISAI repository"):
+        r.consumer(r.inputs_from(json.dumps({"consumer": named})), {})
+    assert r.consumer(r.inputs_from('{"consumer": "cirisai/CIRISAgent@v2"}'), {}) == ("cirisai/CIRISAgent", "v2")
+
+
 def test_the_command_writes_outputs_a_summary_and_a_record(consumer, tmp_path, monkeypatch):
     monkeypatch.setattr(c, "Reads", lambda: READS)
     monkeypatch.setenv("GITHUB_SHA", "1" * 40)
