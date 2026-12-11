@@ -2,9 +2,14 @@
 
 The card-driven QA engine for CIRIS, as one package (`ciris-harness`, imported as `ciris_harness`).
 
-This directory is laid out exactly as the CIRISHarness repository will be. Until that repository exists it lives
-inside CIRISClient, and `harness/src/ciris_harness/` is the engine's only source: CIRISClient's old module names
-(`testing/gate/card_plan.py` and the rest) are shims bound to these modules, not copies.
+It was extracted from CIRISClient (history kept) so that CIRISServer, CIRISAgent, CIRISEdge, RATCHET and the client
+can replace their own runners with one engine and one reusable workflow. CIRISClient is its first consumer.
+
+What it does, in one place: plans a run from a consumer's own CSD cards and drives real apps or bare nodes to a
+named destination; dials meshes across devices and platforms; runs a consumer's existing suites against pinned
+server, agent and client versions inside a capped mesh window; restarts, kills and upgrades nodes on a schedule;
+takes stills; records every run so it can be replayed; and reports one verdict (`pass`, `fail`, `unimplemented`,
+`error`, never partial credit).
 
 The rule for the split: definitions stay with their owners. The cards, overlays, dials, topologies, bindings and
 run specs are the consumer's, named by the `ciris-harness.json` it commits at its root. The harness holds only the
@@ -13,7 +18,7 @@ engine.
 ## Install
 
     pip install "ciris-harness @ git+https://github.com/CIRISAI/CIRISHarness@v0.1.0"   # until it is on PyPI
-    pip install -e harness/                                                              # from this tree
+    pip install -e .                                                                     # from a checkout
 
 Python 3.10 or later. Dependencies: the standard library and PyYAML, and nothing else (`tests/test_layering.py`).
 
