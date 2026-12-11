@@ -53,6 +53,9 @@ from typing import Any, Callable, Optional
 from ciris_harness import teardown as td
 
 PROVIDER_PORTS = (5100, 5299)
+#: "<lo>-<hi>": the range a PortPlan takes pairs from when its caller names none, read when the plan is made (the
+#: package's tests give each test session its own block, so two suites on one machine do not collide).
+PORTS_ENV = "CIRIS_HARNESS_PORTS"
 #: Ranges other parts of a run take on the same runner.
 RESERVED_PORTS = {"card_reach (dial relay and nodes)": (4900, 4999)}
 NODE_KEYS = {"id", "canonical", "claim", "dial", "fold", "late", "hidden", "droppable"}
@@ -198,11 +201,24 @@ def pair_free(p: int, host: str = "127.0.0.1") -> bool:
     return True
 
 
+def provider_ports(env: Optional[dict] = None) -> tuple:
+    """$CIRIS_HARNESS_PORTS as (lo, hi), or PROVIDER_PORTS when it is unset. A malformed value is refused by name."""
+    raw = str((os.environ if env is None else env).get(PORTS_ENV) or "").strip()
+    if not raw:
+        return PROVIDER_PORTS
+    m = re.fullmatch(r"(\d+)-(\d+)", raw)
+    if not m or not (1024 <= int(m.group(1)) < int(m.group(2)) <= 65535):
+        raise TopologyError(f"${PORTS_ENV} is <lo>-<hi> (1024 <= lo < hi <= 65535), not {raw!r}")
+    return int(m.group(1)), int(m.group(2))
+
+
 class PortPlan:
     """Port pairs (mesh P, read API P+1) from the provider's range only; a pair in use is skipped, never shared."""
 
-    def __init__(self, lo: int = PROVIDER_PORTS[0], hi: int = PROVIDER_PORTS[1], free: Callable[[int], bool] = pair_free,
+    def __init__(self, lo: Optional[int] = None, hi: Optional[int] = None, free: Callable[[int], bool] = pair_free,
                  avoid: Optional[dict] = None):
+        if lo is None or hi is None:
+            lo, hi = provider_ports()
         bad = port_problems(avoid or {}, (lo, hi))
         if bad:
             raise TopologyError("; ".join(bad))

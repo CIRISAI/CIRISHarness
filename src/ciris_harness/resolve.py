@@ -23,7 +23,6 @@ returning {component: (label, commit)}. CIRISClient's returns its VENDORING.md Â
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import os
 import re
@@ -64,6 +63,9 @@ LANES_RE = re.compile(r"^(?:pool:)?[1-9][0-9]*$")
 MODEL_RE = re.compile(r"^(?:mock|[a-z0-9_-]+:\S+)$")
 REACH_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 CONSUMER_RE = re.compile(r"^(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:@(?P<ref>[A-Za-z0-9._/-]+))?$")
+#: A hand dispatch runs the named repository's code with this repository's token and secrets, so it may name only a
+#: repository of this organisation. (A caller is not limited: it runs in its own repository with its own secrets.)
+DISPATCH_OWNER = "CIRISAI"
 
 
 class ResolveFailure(ValueError):
@@ -103,6 +105,10 @@ def consumer(inputs: dict, env: Optional[dict] = None) -> tuple[str, str]:
     m = CONSUMER_RE.match(c)
     if not m:
         raise ResolveFailure(f"consumer {c!r} is <owner>/<repo>[@<ref>]")
+    owner = m.group("repo").split("/", 1)[0]
+    if owner.lower() != DISPATCH_OWNER.lower():
+        raise ResolveFailure(f"consumer {c!r}: a hand dispatch runs only a {DISPATCH_OWNER} repository "
+                             f"({DISPATCH_OWNER}/<repo>[@<ref>]), not one of {owner!r}")
     return m.group("repo"), m.group("ref") or ""
 
 

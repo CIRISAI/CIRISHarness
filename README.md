@@ -174,6 +174,9 @@ A mesh started in CI reaches real networks, so every mesh has a time limit:
 - Nothing a person types into an input is pasted into a shell line.
 - Build and test commands from your manifest are run as a list of arguments, not through a shell.
 - Suite reports are scrubbed of tokens and passwords before they are stored, both by field name and by value.
+- Every third-party action is pinned to a full commit SHA, and no checkout keeps the token in `.git/config`.
+
+How to report a vulnerability, and what the workflow does with your code and secrets: [SECURITY.md](SECURITY.md).
 
 ## What is not built yet
 
@@ -254,12 +257,15 @@ peer counts, for CEWP's scaling figures, are tracked in
 ## Development
 
 ```sh
-pip install -e . pytest
+pip install -e . pytest ruff==0.17.7
 python -m pytest tests
+ruff check src tests
 ```
 
 The package may import only the standard library and PyYAML, and nothing from any consumer. A test
 (`tests/test_layering.py`) fails otherwise.
+
+Setup, the rules the code keeps, and how to send a change: [CONTRIBUTING.md](CONTRIBUTING.md). Changes by release: [CHANGELOG.md](CHANGELOG.md).
 
 ## Licence
 

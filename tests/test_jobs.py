@@ -56,6 +56,17 @@ def test_a_provider_that_raises_is_an_error_not_a_pass(tmp_path):
     assert doc["verdict"] == "error" and "ZeroDivisionError" in doc["failure"]
 
 
+@pytest.mark.parametrize("returns", [None, {}, {"failure": None}], ids=["none", "empty", "no-verdict"])
+def test_a_provider_that_states_no_verdict_is_an_error_not_a_pass(tmp_path, returns):
+    """Four verdicts and no default: a provider that says nothing about what it did has not passed."""
+    mesh.register("mesh", lambda chunk, clock, work: returns)
+    try:
+        doc = mesh.hold("mesh", {}, capped.MeshClock(capped.clamp(20)), tmp_path)
+    finally:
+        mesh.PROVIDERS.clear()
+    assert doc["verdict"] == "error" and "no verdict" in doc["failure"]
+
+
 def test_a_gate_with_no_cards_writes_nothing(tmp_path, monkeypatch):
     from ciris_harness import harness_config as hc
     (tmp_path / "ciris-harness.json").write_text('{"harness": 2, "host": "e"}', encoding="utf-8")

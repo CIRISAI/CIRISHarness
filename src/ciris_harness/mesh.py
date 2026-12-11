@@ -373,8 +373,10 @@ def hold(kind: str, chunk: dict, clock: capped.MeshClock, work: Path) -> dict:
                        {"chunk": chunk, "mesh": clock.as_record()})
     try:
         fields = fn(chunk, clock, work) or {}
-        verdict = fields.pop("verdict", "pass")
+        verdict = fields.pop("verdict", None)
         why = fields.pop("failure", None)
+        if verdict is None:          # four verdicts and no default: saying nothing is not passing
+            verdict, why = "error", f"the {kind} provider returned no verdict" + (f" ({why})" if why else "")
     except (run_spec.SpecError, su.SuiteError, rl.RollError, hc.HarnessError, comp.ResolveError) as e:
         verdict, why, fields = "error", f"{type(e).__name__}: {e}", {}
     except Exception as e:  # noqa: BLE001 — the record says what broke, then the job is red

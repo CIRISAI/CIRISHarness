@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import stat
 import sys
 import time
@@ -157,7 +156,7 @@ def test_the_port_plan_never_meets_a_suite_or_card_reach_and_skips_a_pair_in_use
     assert native.port_problems({"x": (5200, 5400)}) == ["ports: the native provider 5100-5299 meets suite x 5200-5400"]
     with pytest.raises(native.TopologyError, match="meets card_reach"):
         native.PortPlan(4950, 5000)
-    plan = native.PortPlan(free=lambda p: p != 5100)
+    plan = native.PortPlan(*native.PROVIDER_PORTS, free=lambda p: p != 5100)
     assert plan.take() == 5102 and plan.take() == 5104
 
 
@@ -252,3 +251,22 @@ def test_a_dial_of_api_devices_runs_on_the_nodes_with_each_owner_session(binary,
     assert len(seen["steps"]) > 0
     bad = mj.run_dial(spec, {"z": {"platform": "api", "api": "zed"}}, m, REPO, "t1", coordinator=Coordinator)
     assert bad["verdict"] == "error" and "name no node" in bad["failure"]
+
+
+def test_each_test_session_takes_its_own_slice_of_the_provider_range(own_port_slice):
+    """conftest.py: two suites on one machine scan different ports, so neither takes a pair the other just found."""
+    import conftest
+    slices = [conftest.slice_range(i) for i in range(conftest.SLICES)]
+    assert slices[0][0] == native.PROVIDER_PORTS[0] and slices[-1][1] == native.PROVIDER_PORTS[1]
+    assert all(a[1] + 1 == b[0] for a, b in zip(slices, slices[1:]))          # they tile the range, no overlap
+    if own_port_slice is not None:
+        lo, hi = own_port_slice
+        assert (lo, hi) in slices and lo <= native.PortPlan().take() <= hi
+
+
+def test_the_port_range_is_read_when_the_plan_is_made_and_a_bad_one_is_refused():
+    assert native.provider_ports({}) == native.PROVIDER_PORTS
+    assert native.provider_ports({native.PORTS_ENV: "5250-5299"}) == (5250, 5299)
+    for bad in ("5299-5250", "5100", "80-90", "a-b"):
+        with pytest.raises(native.TopologyError, match="CIRIS_HARNESS_PORTS is <lo>-<hi>"):
+            native.provider_ports({native.PORTS_ENV: bad})
