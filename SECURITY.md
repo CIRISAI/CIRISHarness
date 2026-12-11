@@ -1,0 +1,49 @@
+# Security
+
+## Reporting a problem
+
+Please report a vulnerability privately. Do not open a public issue with the details.
+
+- Use GitHub's private reporting: the repository's **Security** tab, then **Report a vulnerability**.
+- If that button is not there, open an issue that says only "security contact requested". A maintainer will reply
+  with a private channel.
+
+Say which version or commit you looked at, what an attacker can do, and how to reproduce it. We aim to reply
+within a week.
+
+Supported versions: the latest `vX.Y.Z` tag. Fixes are not backported.
+
+## What the reusable workflow does with your repository
+
+A consumer calls `.github/workflows/harness.yml` from its own workflow. The called workflow runs in the caller's
+repository, on the caller's runners, with the caller's token. This section says what it touches.
+
+**Your code.** Each job checks out your repository at the commit being tested and runs the engine in it. The
+engine then runs commands *you* declared in your `ciris-harness.json` and run spec: your build command, your suites,
+your setup actions (`.github/actions/harness-build-setup`, `.github/actions/harness-platform`). It runs what your
+repository says, so a pull request that changes those files changes what runs. Decide which events may call the
+harness with that in mind. In particular, do not call it from `pull_request_target` with a fork's code checked out.
+
+**If your repository carries the engine.** When the checkout has `harness/pyproject.toml` naming `ciris-harness`,
+the jobs install that copy instead of the released one. That is how CIRISClient tests its own engine. It also
+means the engine code that runs is whatever that commit contains.
+
+**Secrets.** The workflow never uses `secrets: inherit`. It declares four optional secrets by name
+(`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPINFRA_API_KEY`, `MEDIA_TOKEN`) and receives only the ones your
+caller passes. The model provider keys are set in the environment of the `platform` job only, for your app and your
+node to use. Nothing in the workflow or the engine sends a secret anywhere else.
+
+**The token.** Jobs get `contents: read` (the workflow sets it at the top level). `GH_TOKEN` is set from
+`github.token` in the jobs that read release assets or artifacts. Checkouts do not persist the token in `.git/config`.
+
+**Inputs.** No input is pasted into a shell line. Each reaches a step through `env:`, and `resolve` checks every
+input it knows the form of (mode, platforms, model, lanes, components, ...) before the other jobs start. A test fails if any `run:` block contains `${{ }}`.
+
+**Records and artifacts.** Run records, logs and builds are uploaded as artifacts and kept 14 days. Anyone who can
+read your repository's Actions runs can download them. Before a record or log is written, the engine redacts
+secrets by key (`token`, `secret`, `password`, `authorization`, `api_key`, ...), by value (every string found under
+such a key, and every secret-named environment variable), and by pattern (`Bearer ...`, `Authorization: Basic ...`,
+cookies, passwords in URLs). Redaction is a safety net, not a guarantee: a secret shorter than six characters inside
+a longer line, or written in a shape the patterns do not know, can get through. Do not print secrets.
+
+**Third-party actions.** Every action the workflow uses is pinned to a full commit SHA.
