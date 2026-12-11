@@ -401,8 +401,18 @@ def cmd_run(args) -> int:
     from ciris_harness import card_drive as dr  # noqa: PLC0415
     j = cp.Journey()
     texts = _texts(args)
+    # LOOK BEFORE PLANNING, ON A LIVE APP. The overlay's `observe:` rows say what the request cannot know (does this
+    # node offer this platform's provider): establish() did this, the `run` command the platform leg calls did not,
+    # and CIRISClient's first harness run planned "no provider" on an iOS simulator that drew Apple's button.
+    # The request's own --answers win over what was observed.
+    observed = None
+    if args.test_url and not args.dry:
+        observed = observe(j, _screen(args.test_url))
+        if observed["drawn"]:
+            print(f"first run: the app drew {observed['drawn']}: {observed['says']}")
+    answers = {**((observed or {}).get("answers") or {}), **cp.parse_answers(args.answers)}
     try:
-        t = cp.plan(j, args.destination, answers=cp.parse_answers(args.answers), texts=texts, origin=args.origin,
+        t = cp.plan(j, args.destination, answers=answers or None, texts=texts, origin=args.origin,
                     context=_ctx(args))
     except cp.PlanError as e:
         print(f"FAIL {e}")
@@ -418,6 +428,7 @@ def cmd_run(args) -> int:
     rec = _recorder(args, "run")
     rec.provenance(j)
     rec.doc["plan"] = t.as_dict()
+    rec.doc["observed"] = observed
     _spec_record(rec, spec, args)
     sink: dict = {}
     camera = None

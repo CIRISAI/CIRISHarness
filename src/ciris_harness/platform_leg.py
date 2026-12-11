@@ -503,7 +503,10 @@ class LegRun:
                 self.mode.append({"name": "first run", "verdict": "error", "seconds": 0,
                                   "detail": "mode `run` on a platform leg needs `target`: the destination to reach"})
                 return
-            argv = [sys.executable, "-m", "ciris_harness", "run", r.target, "--mode", "node",
+            # The card context's `mode` is a fact of the BUILD the host launched (an iOS app that embeds the agent's
+            # runtime shows the "Your agent" step even on a node-only leg): the host says so in HARNESS_CARD_MODE.
+            card_mode = os.environ.get("HARNESS_CARD_MODE", "").strip() or "node"
+            argv = [sys.executable, "-m", "ciris_harness", "run", r.target, "--mode", card_mode,
                     "--test-url", self.leg.test_url,
                     "--record", str(self.records / f"first_run-{self.leg.platform}.json")]
             if self.leg.node_url:
