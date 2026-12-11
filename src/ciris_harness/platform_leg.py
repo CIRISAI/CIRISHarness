@@ -790,6 +790,12 @@ def _declaration(cfg: hc.HarnessConfig) -> Optional[dict]:
 def _write(records: Path, platform: str, verdict: str, why: str, extra: Optional[dict] = None) -> dict:
     doc = {"command": "platform", "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "verdict": verdict,
            "ok": verdict == "pass", "failure": why, "platform": platform, **(extra or {})}
+    try:                                     # an A/B arm's record names its leg, so the verdict can account for it
+        leg = json.loads(os.environ.get("HARNESS_LEG") or "{}")
+    except ValueError:
+        leg = {}
+    if isinstance(leg, dict) and leg.get("arm") and leg.get("platform") == platform:
+        doc.update(arm=leg["arm"], leg=leg.get("name") or f"{platform}-{leg['arm']}")
     comps = comp.from_env()
     if comps is not None:
         doc["components"] = comps

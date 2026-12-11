@@ -8,6 +8,8 @@ is `error` (nothing ran, or nothing said what it did). A record states `verdict`
 A job that ended `failure` or `cancelled` without a red record of its own (`--job-result build=failure`: a runner
 that died, a job timeout) is an `error` row by name, so a build that never wrote its record cannot read as a pass.
 The same holds for gate, mesh and platform: a matrix leg whose runner was lost leaves its job `failure` and no record.
+Each platform LEG resolve planned must have a record (named by its leg, so an A/B run's two legs on one platform are
+two), and an A/B run (`--planned ab=<resolve's ab>`) its comparison record; a missing one is an `error` by name.
 A job resolve planned (`--planned mesh=<its matrix>`) that was skipped although every job it needs ended as it should
 is an `error` too. A legitimate skip is not: `platforms: none`, a mode that holds no mesh, no build asked for (each an
 empty matrix), and a mesh or platform job after a failed build (the build's row already says so).
@@ -87,6 +89,34 @@ def _unexpected_skip(job: str, results: dict, planned: dict) -> bool:
     return all(results.get(dep, "success") in ok for dep, ok in RUNS_WHEN.get(job, {}).items())
 
 
+def _legs(value) -> list:
+    """The leg names in resolve's platform matrix: `name` (an A/B arm's `android-b`), else the platform."""
+    try:
+        doc = json.loads(str(value or "").strip() or "[]")
+    except ValueError:
+        return []
+    return [str(e.get("name") or e.get("platform")) for e in doc if isinstance(e, dict)] if isinstance(doc, list) else []
+
+
+def _unaccounted(docs: dict, results: dict, planned: dict) -> list:
+    """Each platform leg resolve planned has a record, and an A/B run its comparison. A leg whose runner was lost
+    leaves the job `failure`, and another leg's red record would otherwise stand in for it; in an A/B run two legs
+    share a platform, so a leg is known by its name. A platform job skipped for a reason already on the record (a
+    failed build) is not asked for its legs."""
+    out = []
+    if results.get("platform") not in (None, "skipped"):
+        seen = {str(d.get("leg") or d.get("platform")) for d in docs.values() if d.get("command") == "platform"}
+        for leg in _legs(planned.get("platform")):
+            if leg not in seen:
+                out.append({"file": f"(leg {leg})", "command": "platform", "verdict": "error",
+                            "why": f"resolve planned the leg {leg} and no record of it came back"})
+    if is_planned(planned.get("ab", "false")) and results.get("platform") not in (None, "skipped") and not any(
+            d.get("command") == "ab" for d in docs.values()):
+        out.append({"file": "(ab comparison)", "command": "ab", "verdict": "error",
+                    "why": "resolve planned an A/B run and no comparison record came back (`ab compare`)"})
+    return out
+
+
 def merge(records: Path, job_results: Optional[dict] = None, planned: Optional[dict] = None) -> dict:
     rows, docs = [], {}
     for p in sorted(Path(records).rglob("*.json")):
@@ -111,6 +141,7 @@ def merge(records: Path, job_results: Optional[dict] = None, planned: Optional[d
                 r.get("command") == job for r in rows):
             rows.append({"file": f"(job {job})", "command": job, "verdict": "error",
                          "why": f"resolve planned the {job} job and it was skipped, with every job it needs done"})
+    rows += _unaccounted(docs, job_results or {}, planned or {})
     verdict = worst(r["verdict"] for r in rows)
     comps = next((d.get("components") for d in docs.values() if d.get("components")), None)
     meshes = {k: d["mesh"] for k, d in docs.items() if isinstance(d.get("mesh"), dict)}

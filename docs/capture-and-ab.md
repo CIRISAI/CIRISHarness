@@ -137,6 +137,9 @@ Per moment it gives:
 - A failed arm does not hide the other. Both are in the record and on the page.
 - An arm with no record, or no stills manifest when stills were asked for, is an `error`, by name.
 - Two arms that look different is never a failure. Telling them apart is the point.
+- Every leg resolve planned is accounted for by name. If `android-b` leaves no record (a lost runner), the verdict
+  has an `error` row for that leg, even when `android-a` left a red one. A planned A/B run with no comparison record
+  is an `error` too. Legs skipped after a failed build are not asked for: the build's row already says why.
 
 A sample, trimmed:
 
