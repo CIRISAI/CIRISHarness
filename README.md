@@ -1,7 +1,7 @@
 # CIRISHarness
 
 One test harness for every CIRIS repository. It starts real nodes and real apps, drives them the way a person
-would, and reports one honest verdict.
+would, and reports one verdict.
 
 It ships as a Python package (`ciris-harness`) and a reusable GitHub workflow. CIRISClient and CIRISServer run on
 it today. CIRISAgent, CIRISEdge and RATCHET are next.
@@ -39,7 +39,7 @@ Every run ends in exactly one of these:
 | `error` | The run itself broke: a build failed, a node never started, a report was missing. |
 
 `unimplemented` is never counted as a pass. If you ask for something the harness cannot do, it tells you by name.
-It does not quietly skip it.
+It does not skip it.
 
 ## Quick start
 
@@ -191,24 +191,36 @@ These inputs are accepted, and a run that uses one ends `unimplemented` and name
 Also not built: the with-AI first run on a platform leg, a droppable link in a topology, and building CIRISEdge
 on its own.
 
-## How it compares
+## The harness and the status quo
 
-Other projects solve parts of this problem well, and the harness is behind them in places.
+How most projects test an app with a network behind it, and what the harness does instead.
 
-| approach | examples | what it does best | the harness today |
-|---|---|---|---|
-| Fault injection with a history checker | Jepsen | Proves consistency claims under partitions and clock skew. | Kills and restarts nodes. No partitions, no history checker. |
-| Deterministic simulation | FoundationDB's simulator, Antithesis | Replays any failure exactly, from a seed. | Runs real processes. A seed fixes the plan, not the timing. |
-| Large test networks | Testground, Shadow | Thousands of nodes with shaped links. | A run spans several runners, one per platform, and their nodes reach each other over the real network. A mesh of bare nodes runs on one runner, so it is limited to hundreds of nodes. |
-| Client conformance | Ethereum's Hive | Many implementations against one suite. | One implementation today. The suite port would take a second. |
-| Mobile UI automation | Appium, Maestro | Mature device drivers and device farms. | Its own driver, through the app's test hooks. Emulators and simulators only. |
-| Tests derived from a model | TLA+ trace checking, model-based testing | Tests that cannot drift from the specification. | This is its strength: plans come from the same cards the formal models are generated from. |
+| | the status quo | the harness |
+|---|---|---|
+| What the test talks to | Mocks, or a staging server. | Real nodes and the shipped app, on a mesh that reaches the production network. |
+| Where test steps come from | Scripts written by hand, which drift from the product. | The screen's card. The same card generates the formal model and the test plan. |
+| Platforms | One, or one script per platform. | One plan on Linux, Windows, macOS, Android and iOS. |
+| Versions under test | "Latest", or whatever the branch pulls in. | Each component resolved to an exact identity and written in the record. |
+| A pull request's own code | Tested by unit tests; the integration run uses a release. | Built in the run and tested as the server the mesh uses. |
+| A skipped or unsupported test | Shows green. | `unimplemented`, with the reason. Never a pass. |
+| Upgrades | Tested by hand before a release. | An old version's data booted by the new version, on every run that asks. |
+| The result | A log on a CI page. | A record with versions, seed and hashes, which can be replayed and compared. |
+| Per repository | Each repository keeps its own runner. | One engine and one workflow. A repository keeps only its definitions. |
+| Time on shared infrastructure | A job timeout. | A limit on the mesh itself, identities that expire, teardown that always runs. |
 
-What is unusual here is the combination. The same card defines the screen, generates its formal model and
-produces the test plan. The same workflow runs that plan on five platforms against a mesh that reaches the
-production network. And the record is public.
+### Specialist tools
 
-The largest gaps, in the order they matter:
+Some tools go further than the harness at one job:
+
+| job | tools | the harness today |
+|---|---|---|
+| Faults with a consistency checker | Jepsen | Kills and restarts nodes. No partitions, no history checker. |
+| Exact replay of a failure | FoundationDB's simulator, Antithesis | Runs real processes. A seed fixes the plan, not the timing. |
+| Very large test networks | Testground, Shadow | A run spans several runners, one per platform, and their nodes reach each other over the real network. A mesh of bare nodes runs on one runner, so it is limited to hundreds of nodes. |
+| Many implementations, one suite | Ethereum's Hive | One implementation today. The suite port would take a second. |
+| Mobile device farms | Appium, Maestro | Its own driver, through the app's test hooks. Emulators and simulators only. |
+
+### Not built yet, in order
 
 1. Fault schedules.
 2. Signed provenance for records.
@@ -220,7 +232,7 @@ The largest gaps, in the order they matter:
 ## Where it fits in CEWP
 
 [CEWP](https://github.com/CIRISAI/CEWP) is the platform these repositories build together. It labels every number
-it publishes as `MEASURED`, `DERIVED` or `MODEL`, and it says plainly what remains: measurement on real nodes.
+it publishes as `MEASURED`, `DERIVED` or `MODEL`, and it names what remains: measurement on real nodes.
 
 The harness is how a number becomes `MEASURED`. A run pins exact versions, holds a real mesh, and writes a record
 anyone can check. The first such case is built in: [`seat_peer_memory`](docs/seat-peer-memory.md) measures whether
