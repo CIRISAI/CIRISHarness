@@ -645,7 +645,7 @@ def cmd_declare(args) -> int:
            "build": "true" if body is not None and body.get("build") else "false"}
     env = {"HARNESS_PLATFORM": args.platform, "HARNESS_LEG_KIND": KIND[args.platform], **_server_vars()}
     if body is None:
-        why = (f"the consumer's manifest names no `platform_legs` declaration" if decl is None else
+        why = ("the consumer's manifest names no `platform_legs` declaration" if decl is None else
                f"the consumer's platform declaration has no `{args.platform}` leg")
         _write(Path(args.records), args.platform, "unimplemented", why)
         print(f"{args.platform}: unimplemented ({why})")

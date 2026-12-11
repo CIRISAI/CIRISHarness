@@ -6,3 +6,4 @@ dist/
 build/
 harness-records/
 .pytest_cache/
+.coverage

@@ -23,7 +23,6 @@ returning {component: (label, commit)}. CIRISClient's returns its VENDORING.md Â
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import os
 import re

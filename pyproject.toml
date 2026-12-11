@@ -23,3 +23,23 @@ where = ["src"]
 # The one place the version is written is ciris_harness/__init__.py; a run record reads it back through
 # importlib.metadata (run_record.engine_version), and the reusable workflow's HARNESS_VERSION is held to it by a test.
 version = { attr = "ciris_harness.__version__" }
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# The rules the code passes today; the lint job in tests.yml holds them. No formatter: it would rewrite every file.
+#   E4, E7, E9, F   pyflakes and the pycodestyle errors (ruff's defaults)
+#   B               bugbear: likely bugs
+#   S...            the security rules worth a hard stop here: exec/eval, pickle, unsafe yaml.load, tarfile
+#                   extractall, shell=True, weak hashes. (S603/S607, "subprocess with argv", are this tool's job.)
+select = ["E4", "E7", "E9", "F", "B",
+          "S102", "S103", "S202", "S301", "S307", "S324", "S506", "S602", "S604", "S605", "S606", "S608", "S612"]
+ignore = [
+    "B007",  # an unused loop variable in `for k, v in d.items()` reads better than renaming it
+    "B023",  # closures here are called inside the same loop iteration (explore's visitor, a wait_for probe)
+    "B905",  # zip(strict=True) would raise where the code compares lists of different length on purpose
+    "E731",  # a one-line lambda bound to a name is used for small local helpers
+]

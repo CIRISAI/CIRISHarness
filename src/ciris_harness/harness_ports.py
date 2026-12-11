@@ -22,7 +22,6 @@ so a consumer that never runs a UI device never needs a UI adapter, and a missin
 
 from __future__ import annotations
 
-import importlib
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional, Protocol, runtime_checkable
 
