@@ -365,6 +365,13 @@ class Request:
     spec: str = ""
     #: the run spec's device this leg's app is (capture.leg_device)
     device: str = ""
+    #: an A/B run's arm (`a` or `b`, ab.py), the leg's name (`android-b`), and what the arm is: its client
+    #: identity, its CIRIS_VARIANT_* environment and the run's seed (the same in both arms)
+    arm: str = ""
+    name: str = ""
+    client: dict = field(default_factory=dict)
+    variant: dict = field(default_factory=dict)
+    seed: str = ""
 
 
 class LegRun:
@@ -419,6 +426,9 @@ class LegRun:
         comps = comp.from_env()
         if comps is not None:
             doc["components"] = comps
+        if self.req.arm:
+            doc.update(arm=self.req.arm, leg=self.req.name or f"{self.leg.platform}-{self.req.arm}",
+                       client=self.req.client, variant=self.req.variant, seed=self.req.seed)
         doc["board"] = board_line(doc)
         return doc
 
@@ -611,7 +621,7 @@ class LegRun:
 def board_line(doc: dict) -> str:
     """`android: FAIL · boot 212s · install 40s · node 6s · launch TIMEOUT at 600s · server v0.6.7 · mesh 640/3600 s`
     — the one line a reader scans five of."""
-    parts = [f"{doc['platform']}: {str(doc['verdict']).upper()}"]
+    parts = [f"{doc.get('leg') or doc['platform']}: {str(doc['verdict']).upper()}"]
     for s in doc.get("steps") or []:
         parts.append(f"{s['name']} {s['seconds']:.0f}s" if s["outcome"] == PASS else
                      f"{s['name']} {s['outcome'].upper()}" + (f" at {s['limit_s']:.0f}s" if s["outcome"] == TIMEOUT
@@ -675,7 +685,10 @@ def cmd_declare(args) -> int:
     out = {"declared": "true" if body is not None else "false", "kind": KIND[args.platform],
            "java": (decl or {}).get("java", "") if body is not None else "",
            "build": "true" if body is not None and body.get("build") else "false"}
-    env = {"HARNESS_PLATFORM": args.platform, "HARNESS_LEG_KIND": KIND[args.platform], **_server_vars()}
+    from ciris_harness import ab  # noqa: PLC0415
+    leg = json.loads(args.leg or "{}")
+    env = {"HARNESS_PLATFORM": args.platform, "HARNESS_LEG_KIND": KIND[args.platform], **_server_vars(),
+           **ab.leg_env(leg, os.environ.get("GITHUB_WORKSPACE", ""))}
     if body is None:
         why = ("the consumer's manifest names no `platform_legs` declaration" if decl is None else
                f"the consumer's platform declaration has no `{args.platform}` leg")
@@ -750,7 +763,9 @@ def cmd_run(args) -> int:
         req = Request(mode=chunk.get("mode", "run"), target=chunk.get("target", ""), strictness=args.strictness,
                       model=args.model, suites=platform_suites(spec, platform), capture=cap,
                       spec=str(spec_path.relative_to(Path.cwd())) if spec_path and spec_path.is_relative_to(
-                          Path.cwd()) else str(spec_path or ""), device=device or "")
+                          Path.cwd()) else str(spec_path or ""), device=device or "",
+                      arm=chunk.get("arm", ""), name=chunk.get("name", ""), client=chunk.get("client") or {},
+                      variant=chunk.get("variant") or {}, seed=str(chunk.get("seed", "")))
         host = _host(platform)
         run = LegRun(host, _leg(args, platform), req, records, capped.MeshClock.from_env(),
                      limits=limits_for(platform, decl), capture_dir=Path(args.capture_dir))
@@ -798,6 +813,8 @@ def main(argv: Optional[list] = None) -> int:
     d.add_argument("--records", default="records")
     d.add_argument("--github-output")
     d.add_argument("--github-env")
+    d.add_argument("--leg", default=os.environ.get("HARNESS_LEG", ""),
+                   help="the matrix leg, as JSON: an A/B arm's client, seed and variant are exported from it")
     b = sub.add_parser("build")
     b.add_argument("--platform", choices=PLATFORMS, required=True)
     b.add_argument("--records", default="records")

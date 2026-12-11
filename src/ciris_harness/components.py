@@ -537,15 +537,31 @@ def identities(components: dict) -> dict:
 ENV = "HARNESS_COMPONENTS"
 
 
+#: An A/B arm's own client (ab.py), as JSON: in that arm's job it replaces the run's `client`, so every record the
+#: job writes names the client that arm ran.
+ARM_CLIENT_ENV = "HARNESS_ARM_CLIENT"
+
+
 def from_env(env: Optional[dict] = None) -> Optional[dict]:
-    raw = (os.environ if env is None else env).get(ENV, "").strip()
+    e = os.environ if env is None else env
+    raw = e.get(ENV, "").strip()
     if not raw:
         return None
     try:
         doc = json.loads(raw)
     except ValueError:
         return {"error": f"${ENV} is not JSON"}
-    return doc if isinstance(doc, dict) else {"error": f"${ENV} is not a JSON object"}
+    if not isinstance(doc, dict):
+        return {"error": f"${ENV} is not a JSON object"}
+    arm = e.get(ARM_CLIENT_ENV, "").strip()
+    if arm:
+        try:
+            client = json.loads(arm)
+        except ValueError:
+            client = None
+        doc = {**doc, "client": client if isinstance(client, dict) else {"error": f"${ARM_CLIENT_ENV} is not a "
+                                                                                    "JSON object"}}
+    return doc
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

@@ -1,0 +1,388 @@
+"""A/B (#4 item 2): two arms of one spec, same server and seed, each its own platform leg; the two together held to
+the cap; arm B's client and variant handed to the consumer's host through the job's environment; the comparison
+record (per moment, per arm, the plans) and its page; the verdict the worse arm. Fakes: component reads, the
+legs' records and stills (written as the real leg and camera write them), and an image library."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import subprocess
+import urllib.request
+from pathlib import Path
+
+import pytest
+import yaml
+
+from ciris_harness import ab
+from ciris_harness import capped
+from ciris_harness import components as c
+from ciris_harness import platform_leg as pl
+from ciris_harness import resolve as r
+from ciris_harness import run_spec
+
+from test_platform_leg import FakeCommand, FakeHost
+
+ROOT = Path(__file__).resolve().parents[1]
+WF = ROOT / ".github" / "workflows" / "harness.yml"
+READS = c.Reads(tags=lambda repo: [("v0.6.7", "bbbb0067")], is_release=lambda repo, t: t in ("v0.6.7", "v0.6.9"),
+                latest=lambda repo: "v0.6.7", commit=lambda repo, ref: (ref * 40)[:40] if len(ref) < 40 else ref,
+                pypi=lambda n, v: None, fetch=lambda u: b"")
+PINS = {"server": ("v0.6.7", "bbbb0067"), "client": ("0.6.9", "c" * 40)}
+SPEC = {"harness_run": 1, "run": "ux", "devices": {"app": {"destination": "new_id"}},
+        "stills": [{"name": "welcome", "device": "app", "after": 1}, {"name": "done", "device": "app"}]}
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    def refuse(*a, **k):
+        raise AssertionError("a test reached the network")
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(subprocess, "run", refuse)
+
+
+@pytest.fixture()
+def consumer(tmp_path):
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "ciris-harness.json").write_text(json.dumps({"harness": 2, "host": "CIRISClient", "runs": "runs"}),
+                                                 encoding="utf-8")
+    (tmp_path / "runs" / "ux.yaml").write_text(yaml.safe_dump(SPEC), encoding="utf-8")
+    return tmp_path
+
+
+def go(consumer, **inputs):
+    base = {"spec": "ux", "platforms": "android ios", "target": "new_id"}
+    return r.resolve(r.inputs_from(json.dumps({**base, **inputs})), consumer, env={"GITHUB_SHA": "1" * 40},
+                     reads=READS, pins=PINS)
+
+
+# ─── the variant ─────────────────────────────────────────────────────────────
+
+def test_a_variant_is_name_value_pairs_or_a_mapping():
+    assert ab.parse_variant("CIRIS_VARIANT_LAYOUT=cards CIRIS_VARIANT_N=2") == {"CIRIS_VARIANT_LAYOUT": "cards",
+                                                                                 "CIRIS_VARIANT_N": "2"}
+    assert ab.parse_variant({"CIRIS_VARIANT_X": "a/b"}) == {"CIRIS_VARIANT_X": "a/b"}
+    assert ab.parse_variant("") == {}
+
+
+@pytest.mark.parametrize("text, want", [
+    ("LAYOUT=cards", "is not CIRIS_VARIANT_<NAME>=<value>"),
+    ("CIRIS_VARIANT_layout=cards", "is not CIRIS_VARIANT_<NAME>=<value>"),
+    ("CIRIS_VARIANT_X=$(id)", "is not CIRIS_VARIANT_<NAME>=<value>"),
+    ("CIRIS_VARIANT_X=a;b", "is not CIRIS_VARIANT_<NAME>=<value>"),
+    ("CIRIS_VARIANT_X", "is not CIRIS_VARIANT_<NAME>=<value>"),
+    ("CIRIS_VARIANT_X=1 CIRIS_VARIANT_X=2", "names CIRIS_VARIANT_X twice"),
+    (" ".join(f"CIRIS_VARIANT_V{i}=1" for i in range(17)), "at most 16"),
+    (7, "ab_variant is `CIRIS_VARIANT_<NAME>=<value> ...`"),
+])
+def test_a_malformed_variant_is_refused_by_name(text, want):
+    with pytest.raises(ab.AbError, match=re.escape(want)):
+        ab.parse_variant(text)
+
+
+@pytest.mark.parametrize("value, want", [
+    ({"client": "v0.6.9", "colour": "red"}, "`ab` is a client spec, or {client, variant}"),
+    ({"client": 7}, "ab.client is a client spec"),
+    ({"variant": "X=1"}, "is not CIRIS_VARIANT_<NAME>=<value>"),
+    (["v0.6.9"], "`ab` is a client spec"),
+])
+def test_the_spec_s_ab_is_checked(value, want):
+    with pytest.raises(run_spec.SpecError, match=re.escape(want)):
+        run_spec.validate({**SPEC, "ab": value})
+    assert ab.from_spec({"client": "v0.6.9", "variant": "CIRIS_VARIANT_A=1"}) == ("v0.6.9", {"CIRIS_VARIANT_A": "1"})
+
+
+# ─── resolve ─────────────────────────────────────────────────────────────────
+
+def test_each_leg_runs_twice_with_the_same_seed_and_arm_b_s_own_client(consumer):
+    out = go(consumer, ab="v0.6.9", seed="42", ab_variant="CIRIS_VARIANT_LAYOUT=cards")
+    names = [p["name"] for p in out["platform"]]
+    assert names == ["android-a", "android-b", "ios-a", "ios-b"]
+    a, b = out["platform"][0], out["platform"][1]
+    assert a["seed"] == b["seed"] == "42" and a["mode"] == b["mode"] == "run" and a["target"] == b["target"]
+    assert (a["client"]["version"], b["client"]["version"]) == ("0.6.9", "v0.6.9")
+    assert a["variant"] == {} and b["variant"] == {"CIRIS_VARIANT_LAYOUT": "cards"}
+    assert out["ab"]["minutes_per_arm"] == 20 and out["ab"]["mesh_minutes"] == 80
+    assert out["components"]["server"] and not out["unimplemented"]
+    s = r.summary(out)
+    assert "- arm B: client `v0.6.9` -> v0.6.9, CIRIS_VARIANT_LAYOUT=cards" in s and "seed 42" in s
+
+
+def test_a_variant_alone_keeps_arm_a_s_client_and_a_seed_is_drawn_once(consumer):
+    out = go(consumer, ab_variant="CIRIS_VARIANT_ONBOARDING=short", platforms="linux")
+    a, b = out["platform"]
+    assert a["client"] == b["client"] and a["seed"] == b["seed"] and a["seed"].isdigit()
+
+
+def test_a_commit_arm_is_checked_out_beside_the_consumer(consumer):
+    out = go(consumer, ab="sha:abcdef1", platforms="linux")
+    b = out["platform"][1]
+    assert b["client_checkout"] == {"repository": "CIRISAI/CIRISClient", "ref": ("abcdef1" * 40)[:40]}
+    assert "client_checkout" not in out["platform"][0]
+
+
+def test_the_spec_may_name_arm_b(consumer):
+    (consumer / "runs" / "ab.yaml").write_text(yaml.safe_dump({**SPEC, "run": "ab", "ab": {
+        "client": "v0.6.9", "variant": "CIRIS_VARIANT_X=1"}}), encoding="utf-8")
+    out = go(consumer, spec="ab", platforms="linux")
+    assert out["platform"][1]["variant"] == {"CIRIS_VARIANT_X": "1"}
+
+
+@pytest.mark.parametrize("inputs, want", [
+    ({"ab": "v0.6.9", "platforms": "none"}, "this run has no `platforms`"),
+    ({"ab": "v0.6.9", "mode": "suite"}, "ab compares card runs"),
+    ({"ab": "v0.6.9", "duration_minutes": 40}, "two arms of 40 min hold 80 min of mesh, more than the 60-minute cap; "
+                                                "at most 30 min per arm"),
+    ({"ab": "v0.6.9", "duration_minutes": 90}, "two arms of 60 min"),
+    ({"ab": "pin"}, "arm B is arm A"),
+    ({"ab": "nightly"}, "client 'nightly' is not a form client takes"),
+])
+def test_what_an_a_b_run_cannot_do_is_refused_by_name(consumer, inputs, want):
+    with pytest.raises((r.ResolveFailure, c.ResolveError), match=re.escape(want)):
+        go(consumer, **inputs)
+
+
+def test_thirty_minutes_per_arm_fits_the_cap(consumer):
+    assert go(consumer, ab="v0.6.9", duration_minutes=30)["ab"]["minutes_per_arm"] == 30
+    assert ab.fit_problems(30) == [] and ab.fit_problems(31)
+
+
+def test_the_resolve_output_names_the_plan_or_is_empty(consumer, tmp_path):
+    out = go(consumer, ab="v0.6.9")
+    f = tmp_path / "o"
+    r.write_outputs(f, out)
+    line = next(x for x in f.read_text(encoding="utf-8").splitlines() if x.startswith("ab="))
+    assert json.loads(line[3:])["arms"]["b"]["client"]["version"] == "v0.6.9"
+    r.write_outputs(tmp_path / "p", go(consumer))
+    assert "ab=\n" in (tmp_path / "p").read_text(encoding="utf-8")
+
+
+# ─── handing the arm to the host ─────────────────────────────────────────────
+
+def test_the_arm_s_environment_names_its_client_seed_and_variant(consumer):
+    b = go(consumer, ab="sha:abcdef1", ab_variant="CIRIS_VARIANT_X=1", seed="7", platforms="linux")["platform"][1]
+    env = ab.leg_env(b, "/w")
+    assert env["HARNESS_ARM"] == "b" and env["HARNESS_SEED"] == "7" and env["CIRIS_VARIANT_X"] == "1"
+    assert env["HARNESS_CLIENT_FORM"] == "sha" and env["HARNESS_CLIENT_TREE"] == "/w/harness-arm-client"
+    assert json.loads(env["HARNESS_ARM_CLIENT"])["commit"] == ("abcdef1" * 40)[:40]
+    assert ab.leg_env({"platform": "linux"}) == {}
+    with pytest.raises(ab.AbError, match="not one resolve would emit"):
+        ab.leg_env({**b, "variant": {"CIRIS_VARIANT_X": "a\nb"}})
+
+
+def test_every_record_in_an_arm_s_job_names_that_arm_s_client():
+    env = {c.ENV: json.dumps({"server": {"version": "v0.6.7"}, "client": {"version": "0.6.9"}}),
+           c.ARM_CLIENT_ENV: json.dumps({"version": "v0.6.9"})}
+    assert c.from_env(env)["client"] == {"version": "v0.6.9"} and c.from_env(env)["server"]["version"] == "v0.6.7"
+    assert "error" in c.from_env({**env, c.ARM_CLIENT_ENV: "[1]"})["client"]
+
+
+def test_platform_declare_exports_the_arm(tmp_path, monkeypatch):
+    (tmp_path / "ciris-harness.json").write_text(json.dumps({"harness": 2, "host": "X", "platform_legs": "legs.yaml"}),
+                                                 encoding="utf-8")
+    (tmp_path / "legs.yaml").write_text("harness_legs: 1\nlegs:\n  linux: {build: ./b, cwd: .}\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    leg = {"platform": "linux", "name": "linux-b", "arm": "b", "seed": "9", "client": {"spec": "v0.6.9"},
+           "variant": {"CIRIS_VARIANT_X": "1"}}
+    envf = tmp_path / "env"
+    assert pl.main(["declare", "--platform", "linux", "--records", str(tmp_path / "r"), "--github-env", str(envf),
+                    "--leg", json.dumps(leg)]) == 0
+    got = dict(x.split("=", 1) for x in envf.read_text(encoding="utf-8").splitlines())
+    assert got["HARNESS_ARM"] == "b" and got["CIRIS_VARIANT_X"] == "1" and got["HARNESS_LEG_NAME"] == "linux-b"
+
+
+def test_an_arm_s_leg_record_says_which_arm_it_is(tmp_path):
+    req = pl.Request(mode="run", target="new_id", arm="b", name="android-b", client={"version": "v0.6.9"},
+                     variant={"CIRIS_VARIANT_X": "1"}, seed="7")
+    run = pl.LegRun(FakeHost(), pl.Leg("android", tmp_path / "w", tmp_path / "e"), req, tmp_path / "records",
+                    capped.MeshClock(capped.clamp(20)), root=tmp_path, command=FakeCommand())
+    doc = run.run()
+    assert (doc["arm"], doc["leg"], doc["seed"], doc["variant"]) == ("b", "android-b", "7", {"CIRIS_VARIANT_X": "1"})
+    assert doc["board"].startswith("android-b: PASS")
+
+
+# ─── the comparison ──────────────────────────────────────────────────────────
+
+def png(tag: str) -> bytes:
+    return b"\x89PNG\r\n\x1a\n" + tag.encode("utf-8")
+
+
+def write_arm(root: Path, platform: str, arm: str, verdict="pass", stills=None, plan_values=("x",), steps=3,
+              manifest=True, first_run=True):
+    """An arm's artifacts as the workflow downloads them: records/<artifact>/{platform,first_run}-<p>.json and
+    capture/harness-capture-<leg>/stills/{manifest.json,<moment>/<device>.png}."""
+    leg = f"{platform}-{arm}"
+    rd = root / "records" / f"harness-records-platform-{leg}"
+    rd.mkdir(parents=True)
+    (rd / f"platform-{platform}.json").write_text(json.dumps({
+        "command": "platform", "platform": platform, "arm": arm, "leg": leg, "verdict": verdict,
+        "failure": None if verdict == "pass" else "first run new_id: exit 1: <script>alert(1)</script>",
+        "client": {"spec": "v0.6.9" if arm == "b" else "pin", "version": "v0.6.9" if arm == "b" else "0.6.9"},
+        "variant": {}, "seed": "7",
+        "mode": [{"name": "first run new_id", "verdict": verdict, "seconds": 12.5}]}), encoding="utf-8")
+    if first_run:
+        (rd / f"first_run-{platform}.json").write_text(json.dumps({
+            "command": "run", "ok": verdict == "pass", "request": {"destination": "new_id"},
+            "plan": {"exit": "new_id", "steps": [{"kind": "press", "card": "CSD-083", "inst": f"go_{v}", "value": None}
+                                                 for v in plan_values]},
+            "steps": [{"n": i + 1, "seconds": 1.5} for i in range(steps)]}), encoding="utf-8")
+    sd = root / "capture" / f"harness-capture-{leg}" / "stills"
+    rows = []
+    for name, content in (stills or {}).items():
+        if content is None:
+            rows.append({"name": name, "device": "app", "status": "error", "why": "step 4 never ran on device app",
+                         "path": None, "sha256": None, "step": None})
+            continue
+        f = sd / name / "app.png"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(png(content))
+        rows.append({"name": name, "device": "app", "status": "pass", "why": "", "path": f"{name}/app.png",
+                     "sha256": hashlib.sha256(png(content)).hexdigest(), "step": 1, "caption": f"the {name} screen"})
+    if manifest:
+        sd.mkdir(parents=True, exist_ok=True)
+        (sd / "manifest.json").write_text(json.dumps({"stills": rows}), encoding="utf-8")
+
+
+class FakeImage:
+    def __init__(self, data: bytes, size=(4, 1)):
+        self.data, self.size = data, size
+
+    def convert(self, mode):
+        return self
+
+
+class FakePil:
+    """Image.open / ImageChops.difference / .histogram, as Pillow answers them, over 4 'pixels' = the last 4 bytes."""
+
+    class Image:
+        @staticmethod
+        def open(p):
+            d = Path(p).read_bytes()
+            return FakeImage(d[-4:], (4, 1) if not d.endswith(b"wide") else (8, 1))
+
+    class ImageChops:
+        @staticmethod
+        def difference(a, b):
+            diff = [0 if x == y else 1 for x, y in zip(a.data, b.data)]
+            img = FakeImage(b"")
+            img.histogram = lambda: [diff.count(0)] + [diff.count(1)] + [0] * 254
+            return img
+
+    lib = (Image, ImageChops, "Pillow (fake)")
+
+
+def test_two_arms_that_drew_the_same_and_one_that_differs_are_told_apart(tmp_path):
+    write_arm(tmp_path, "android", "a", stills={"welcome": "same", "done": "AAAA"})
+    write_arm(tmp_path, "android", "b", stills={"welcome": "same", "done": "AAAB"})
+    doc = ab.compare(ab.discover(tmp_path / "records", tmp_path / "capture"), lib=FakePil.lib)
+    p = doc["platforms"]["android"]
+    welcome, done = p["moments"]
+    assert (welcome["differ"], welcome["pixel_diff"]) == (False, 0.0)
+    assert (done["differ"], done["pixel_diff"]) == (True, 0.25) and done["a"]["sha256"] != done["b"]["sha256"]
+    assert doc["verdict"] == "pass" and p["plan"]["same"] and doc["pixel_diff"]["library"] == "Pillow (fake)"
+    assert p["arms"]["a"]["destination"] == {"name": "new_id", "reached": True, "steps": 3, "seconds": 4.5,
+                                             "wall_seconds": 12.5}
+
+
+def test_without_an_image_library_the_figure_is_null_and_says_why(tmp_path):
+    write_arm(tmp_path, "linux", "a", stills={"done": "AAAA"})
+    write_arm(tmp_path, "linux", "b", stills={"done": "BBBB"})
+    doc = ab.compare(ab.discover(tmp_path / "records", tmp_path / "capture"), lib=())
+    (m,) = doc["platforms"]["linux"]["moments"]
+    assert m["differ"] is True and m["pixel_diff"] is None and "no image library (Pillow)" in m["why"]
+    assert doc["pixel_diff"]["library"] is None
+
+
+def test_stills_of_different_sizes_have_no_figure_and_say_so(tmp_path):
+    write_arm(tmp_path, "linux", "a", stills={"done": "AAAA"})
+    write_arm(tmp_path, "linux", "b", stills={"done": "wide"})
+    (m,) = ab.compare(ab.discover(tmp_path / "records", tmp_path / "capture"),
+                      lib=FakePil.lib)["platforms"]["linux"]["moments"]
+    assert m["pixel_diff"] is None and "different sizes (4x1 and 8x1)" in m["why"]
+
+
+def test_an_arm_that_failed_does_not_hide_the_other_and_the_verdict_is_the_worse(tmp_path):
+    write_arm(tmp_path, "ios", "a", stills={"welcome": "w", "done": "d"})
+    write_arm(tmp_path, "ios", "b", verdict="fail", stills={"welcome": "w2", "done": None}, steps=1)
+    doc = ab.compare(ab.discover(tmp_path / "records", tmp_path / "capture"), lib=())
+    p = doc["platforms"]["ios"]
+    assert doc["verdict"] == "fail" and p["arms"]["a"]["verdict"] == "pass" and p["arms"]["b"]["verdict"] == "fail"
+    done = p["moments"][1]
+    assert done["differ"] is None and "missing in arm b: b: error (step 4 never ran on device app)" in done["why"]
+    assert p["moments"][0]["differ"] is True, "the moment both arms reached is still compared"
+    assert "arm b: fail" in doc["failure"]
+
+
+def test_an_arm_with_no_record_or_no_manifest_is_an_error_by_name(tmp_path):
+    write_arm(tmp_path, "android", "a", stills={"done": "d"})
+    doc = ab.compare(ab.discover(tmp_path / "records", tmp_path / "capture"), lib=())
+    assert doc["verdict"] == "error" and "arm b on android left no record" in doc["failure"]
+    write_arm(tmp_path, "android", "b", manifest=False)
+    doc = ab.compare(ab.discover(tmp_path / "records", tmp_path / "capture"), lib=())
+    assert doc["verdict"] == "error" and "arm b on android: no stills manifest (harness-capture-android-b)" \
+        in doc["failure"]
+    assert ab.compare({}, lib=())["verdict"] == "error"
+
+
+def test_a_difference_in_the_plans_is_shown(tmp_path):
+    write_arm(tmp_path, "linux", "a", stills={"done": "d"}, plan_values=("x", "y"))
+    write_arm(tmp_path, "linux", "b", stills={"done": "d"}, plan_values=("x", "z"))
+    pl_ = ab.compare(ab.discover(tmp_path / "records", tmp_path / "capture"), lib=())["platforms"]["linux"]["plan"]
+    assert not pl_["same"] and "-press CSD-083 go_y" in pl_["diff"] and "+press CSD-083 go_z" in pl_["diff"]
+
+
+# ─── the page ────────────────────────────────────────────────────────────────
+
+def test_the_page_is_self_contained_phone_readable_light_and_dark_and_escapes_what_it_quotes(tmp_path):
+    write_arm(tmp_path, "android", "a", stills={"welcome": "w", "done": "d"})
+    write_arm(tmp_path, "android", "b", verdict="fail", stills={"welcome": "w2", "done": None})
+    doc = ab.compare(ab.discover(tmp_path / "records", tmp_path / "capture"), lib=())
+    rec, pg = ab.write(doc, tmp_path / "ab", into=tmp_path / "records" / "ab")
+    text = pg.read_text(encoding="utf-8")
+    assert not re.search(r"""(src|href)\s*=\s*["']?(https?:)?//""", text) and "<script" not in text
+    assert "<link" not in text and "@import" not in text
+    assert text.count("data:image/png;base64,") == 3, "both arms' welcome and arm A's done are embedded"
+    assert 'name=viewport content="width=device-width' in text and "prefers-color-scheme:dark" in text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in text and "missing in arm b" in text
+    assert json.loads((tmp_path / "records" / "ab" / ab.RECORD).read_text(encoding="utf-8"))["verdict"] == "fail"
+
+
+def test_stills_past_the_embedding_budget_are_linked_and_the_page_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(ab, "EMBED_MAX_BYTES", 12)
+    write_arm(tmp_path, "linux", "a", stills={"done": "aa"})
+    write_arm(tmp_path, "linux", "b", stills={"done": "bb"})
+    _, pg = ab.write(ab.compare(ab.discover(tmp_path / "records", tmp_path / "capture"), lib=()), tmp_path / "ab")
+    text = pg.read_text(encoding="utf-8")
+    assert text.count("data:image/png") == 1 and "linked beside it" in text
+    assert list((tmp_path / "ab" / "stills").rglob("app.png"))
+
+
+def test_the_command_reads_resolve_s_record_and_writes_into_the_records(tmp_path, consumer):
+    write_arm(tmp_path, "linux", "a", stills={"done": "d"})
+    write_arm(tmp_path, "linux", "b", stills={"done": "e"})
+    out = go(consumer, ab="v0.6.9", platforms="linux", capture="stills")
+    rd = tmp_path / "records" / "harness-records-resolve"
+    rd.mkdir()
+    (rd / "resolve.json").write_text(json.dumps(r.record(out, None, {})), encoding="utf-8")
+    assert ab.main(["compare", "--records", str(tmp_path / "records"), "--capture", str(tmp_path / "capture"),
+                    "--out", str(tmp_path / "ab"), "--into", str(tmp_path / "records" / "ab")]) == 0
+    doc = json.loads((tmp_path / "records" / "ab" / ab.RECORD).read_text(encoding="utf-8"))
+    assert doc["plan"]["arms"]["b"]["client"]["version"] == "v0.6.9" and doc["verdict"] == "pass"
+
+
+# ─── the workflow ────────────────────────────────────────────────────────────
+
+def test_the_workflow_checks_out_a_commit_arm_and_compares_before_the_merge():
+    wf = yaml.safe_load(WF.read_text(encoding="utf-8"))
+    assert wf["jobs"]["resolve"]["outputs"]["ab"] == "${{ steps.r.outputs.ab }}"
+    plat = wf["jobs"]["platform"]["steps"]
+    co = next(s for s in plat if s.get("name") == "Check out this arm's client")
+    assert co["if"] == "matrix.leg.client_checkout" and co["with"]["path"] == "harness-arm-client"
+    v = wf["jobs"]["verdict"]["steps"]
+    cmp_i = next(i for i, s in enumerate(v) if "ciris-harness ab compare" in str(s.get("run")))
+    merge_i = next(i for i, s in enumerate(v) if "ciris-harness verdict" in str(s.get("run")))
+    assert cmp_i < merge_i and v[cmp_i]["if"] == "needs.resolve.outputs.ab != ''"
+    assert "--into records/ab" in v[cmp_i]["run"] and "${{" not in v[cmp_i]["run"]
+    up = next(s for s in v if (s.get("with") or {}).get("name") == "harness-ab")
+    assert "always()" in up["if"] and up["with"]["retention-days"] == 14

@@ -26,11 +26,13 @@ import argparse
 import json
 import os
 import re
+import secrets
 import sys
 import time
 from pathlib import Path
 from typing import Optional
 
+from ciris_harness import ab
 from ciris_harness import capped
 from ciris_harness import capture as cap
 from ciris_harness import components as comp
@@ -155,8 +157,6 @@ NOT_YET = {
     "attest": (lambda v: v is True, "Sigstore provenance over the record is H12"),
     "capture": (lambda v: v in ("clips", "marketing"), "clips and scenes are H21-H25; stills are taken"),
     "faults": (lambda v: bool(v), "fault schedules are H8"),
-    "ab": (lambda v: bool(v), "A/B arms are H26"),
-    "ab_variant": (lambda v: bool(v), "A/B arms are H26"),
     "lanes": (lambda v: str(v) != "1", "lanes and the pool are H13"),
     "record": (lambda v: bool(v), "replay of a record by the workflow is not wired yet (first_run replay is)"),
 }
@@ -227,6 +227,17 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     mesh = [chunk] if holds_mesh and not legs and not engine["roll_blocked"] else []
     platform = [{"platform": p, "name": p, "runs_on": RUNS_ON[p], "mode": mode, "target": inputs["target"],
                  "capture": inputs["capture"]} for p in legs] if holds_mesh else []
+    ab_plan = None
+    if ab.asked(inputs, spec):
+        seed = str(inputs["seed"] or spec.get("seed") or secrets.randbelow(2 ** 31))
+        chunk["seed"] = seed
+        try:
+            ab_plan = ab.arms(inputs, spec, legs, cap.minutes, resolved["client"].as_dict(),
+                              lambda s: comp.resolve_component("client", s, reads or comp.Reads(), pins,
+                                                               consumer_commit).as_dict(), seed)
+        except ab.AbError as e:
+            raise ResolveFailure(str(e)) from None
+        platform = ab.leg_entries(platform, ab_plan)
     build = builds_of(resolved) if holds_mesh and not engine["roll_blocked"] else []
     reach = inputs["reach"] or spec.get("reach") or ("canonical" if len(legs) > 1 else "local")
     return {
@@ -236,7 +247,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         "components": comp.identities(resolved), "mesh": mesh, "platform": platform, "build": build,
         "unused_spec_keys": run_spec.unused(spec), "display_names": run_spec.display_names(spec),
         "strictness": inputs["strictness"], "capture": inputs["capture"], "evidence": inputs["evidence"],
-        "roll_from": roll_from, "case": case,
+        "roll_from": roll_from, "case": case, "ab": ab_plan,
         "unimplemented": not_yet(inputs) + shots + (engine["unimplemented"] if holds_mesh and not legs else [])
         + [f"component {c.name}: {c.note}" for c in resolved.values() if c.status == comp.UNIMPLEMENTED],
     }
@@ -361,6 +372,8 @@ def write_outputs(path: Path, out: dict) -> None:
             fh.write(f"{k}={out[k]}\n")
         for k in ("mesh", "platform", "components", "build"):
             fh.write(f"{k}={json.dumps(out[k], separators=(',', ':'), sort_keys=True)}\n")
+        # empty when the run is not an A/B run, so a job can test `!= ''`
+        fh.write(f"ab={json.dumps(out['ab'], separators=(',', ':'), sort_keys=True) if out.get('ab') else ''}\n")
 
 
 def summary(out: dict) -> str:
@@ -374,6 +387,14 @@ def summary(out: dict) -> str:
         lines.append(f"- build {b['component']} at `{b['ref'][:12]}` on {b['runs_on']}: `{b['cmd']}` -> "
                      f"`{b['output']}` (at most {b['timeout_minutes']} min"
                      + (f", after {b['setup_action']})" if b["setup_action"] else ")"))
+    if out.get("ab"):
+        a = out["ab"]
+        for arm in ab.ARMS:
+            c, v = a["arms"][arm]["client"], a["arms"][arm]["variant"]
+            lines.append(f"- arm {arm.upper()}: client `{c.get('spec')}` -> {c.get('version') or c.get('commit')}"
+                         + (f", {' '.join(f'{k}={x}' for k, x in v.items())}" if v else ""))
+        lines.append(f"- A/B: seed {a['seed']}; each arm holds its own mesh for {a['minutes_per_arm']} min "
+                     f"({a['mesh_minutes']} mesh-minutes across both arms and every leg)")
     for d, v in out["display_names"].items():
         lines.append(f"- device {d} display name {v['display_name']!r}: {v['status']} ({v['why']})")
     if out.get("case"):

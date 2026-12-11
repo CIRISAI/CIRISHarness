@@ -143,6 +143,7 @@ jobs:
       platform: ${{ steps.r.outputs.platform }}
       components: ${{ steps.r.outputs.components }}
       build: ${{ steps.r.outputs.build }}
+      ab: ${{ steps.r.outputs.ab }}
     env:
       INPUTS: ${{ toJSON(inputs) }}
       CALLER_INPUTS: ${{ toJSON(github.event.inputs) }}
@@ -337,6 +338,13 @@ jobs:
         if: needs.build.result == 'success'
         timeout-minutes: 5
         run: ciris-harness install --work "$HARNESS_WORK" --built-only --github-env "$GITHUB_ENV"
+      # AN A/B ARM WHOSE CLIENT IS A COMMIT (ab.py): that commit, beside the consumer's checkout, for the consumer's
+      # build line ($HARNESS_CLIENT_TREE, which `platform declare` exports). A tag or preview is downloaded instead.
+      - name: Check out this arm's client
+        if: matrix.leg.client_checkout
+        timeout-minutes: 10
+        uses: actions/checkout@v4
+        with: {repository: "${{ matrix.leg.client_checkout.repository }}", ref: "${{ matrix.leg.client_checkout.ref }}", path: harness-arm-client}
       - id: decl
         name: The consumer's declaration of this leg (manifest member platform_legs)
         timeout-minutes: 5
@@ -414,6 +422,25 @@ jobs:
         run: eval "$HARNESS_INSTALL"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: {pattern: "harness-records-*", path: records/}
+      # AN A/B RUN (ab.py): both arms side by side, before the merge so the verdict counts the comparison. Pillow,
+      # when it installs, gives each differing pair a pixel figure; without it the figure is null and says why.
+      - uses: actions/download-artifact@v4
+        if: needs.resolve.outputs.ab != ''
+        timeout-minutes: 10
+        with: {pattern: "harness-capture-*", path: capture/}
+      - name: Pillow, for the pixel figures (optional)
+        if: needs.resolve.outputs.ab != ''
+        timeout-minutes: 5
+        run: python3 -m pip install --quiet "pillow==11.0.0" || echo "Pillow did not install; pixel figures will be null"
+      - name: Compare the A/B arms
+        if: needs.resolve.outputs.ab != ''
+        timeout-minutes: 15
+        run: |
+          ciris-harness ab compare --records records --capture capture --out ab --into records/ab --summary "$GITHUB_STEP_SUMMARY"
+      - if: always() && needs.resolve.outputs.ab != ''
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 10
+        with: {name: harness-ab, path: ab/, retention-days: 14, if-no-files-found: warn}
       - id: v
         name: Merge the records into one verdict
         # Every job's result, and what resolve planned: a job that failed, was cancelled or was skipped when it should

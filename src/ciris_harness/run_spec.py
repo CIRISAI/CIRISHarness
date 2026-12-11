@@ -42,7 +42,7 @@ KEYS = {
     "log_gate": "admit", "budget": "admit", "known_red": "check", "scenario": "check",
     "duration_minutes": "check",
     "schedule": "check", "repeat": "admit", "seed": "admit", "content": "admit", "media": "admit",
-    "pace": "admit", "beats": "admit", "capture": "check", "ab": "admit", "outputs": "admit", "stills": "check",
+    "pace": "admit", "beats": "admit", "capture": "check", "ab": "check", "outputs": "admit", "stills": "check",
 }
 DEVICE_KEYS = {"platform", "destination", "answers", "of", "mode", "texts", "bindings", "media", "window", "person",
                "display_name", "api"}
@@ -125,6 +125,12 @@ def validate(doc, where: str = "run spec") -> dict:
         if "display_name" in body:
             _display_name(where, d, body["display_name"])
     _stills(where, doc.get("stills"), devices)
+    if "ab" in doc:
+        from ciris_harness import ab  # noqa: PLC0415
+        try:
+            ab.from_spec(doc["ab"])
+        except ab.AbError as e:
+            raise SpecError(f"{where}: {e}") from None
     if "capture" in doc and doc["capture"] not in CAPTURE_VALUES:
         raise SpecError(f"{where}: `capture` is one of {list(CAPTURE_VALUES)}, not {doc['capture']!r}")
     _engine_parts(where, doc)
