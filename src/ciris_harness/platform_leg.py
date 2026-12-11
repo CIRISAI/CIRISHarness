@@ -372,6 +372,8 @@ class Request:
     client: dict = field(default_factory=dict)
     variant: dict = field(default_factory=dict)
     seed: str = ""
+    #: a scene across runners (crossrun.py): {run, coordinator, devices, device, role}
+    cross: dict = field(default_factory=dict)
 
 
 class LegRun:
@@ -380,13 +382,17 @@ class LegRun:
     def __init__(self, host: PlatformHost, leg: Leg, req: Request, records: Path, clock: capped.MeshClock,
                  limits: Optional[dict] = None, root: Optional[Path] = None,
                  command: Optional[Callable] = None, now: Callable[[], float] = time.monotonic,
-                 capture_dir: Optional[Path] = None, media_fetch: Optional[Callable] = None):
+                 capture_dir: Optional[Path] = None, media_fetch: Optional[Callable] = None,
+                 rendezvous=None, address: Optional[dict] = None):
         self.host, self.leg, self.req, self.clock = host, leg, req, clock
         self.records, self.root = Path(records), Path(root) if root else Path.cwd()
         #: where the leg's stills (and clips) go; uploaded as its own artifact, never under the records
         self.capture_dir = Path(capture_dir) if capture_dir else self.records.parent / "capture"
         #: (url, limit) -> bytes: how a scene's media is fetched (scene._fetch; a fake in tests)
         self.media_fetch = media_fetch
+        #: a cross-runner scene's mailbox (crossrun.mailbox from HARNESS_RENDEZVOUS; a fake in tests) and its address
+        self.address = address if address is not None else json.loads(os.environ.get("HARNESS_RENDEZVOUS") or "{}")
+        self.rendezvous = rendezvous
         self.limits = {**LIMITS_S[leg.kind], **(limits or {})}
         self.command, self.now = command, now
         self.steps: list[StepResult] = []
@@ -617,10 +623,67 @@ class LegRun:
             argv += ["--node-url", self.leg.node_url]
         if r.strictness != "strict":
             argv.append("--lenient")
-        res = self._run("scene", argv, self._remaining(FIRST_RUN_LIMIT_S), self.leg.evidence / "scene.log")
+        name = "scene"
+        if r.cross:
+            try:
+                extra = self._cross_argv()
+            except Exception as e:  # noqa: BLE001 — a mailbox with no address is this leg's error, by name
+                self.mode.append({"name": "scene", "verdict": "error", "seconds": 0, "detail": str(e)})
+                return
+            if r.cross["role"] == "coordinator":
+                argv += extra
+                name = "scene (coordinator)"
+            else:
+                argv, name = extra, "scene (worker)"
+        res = self._run(name, argv, self._remaining(FIRST_RUN_LIMIT_S), self.leg.evidence / "scene.log")
         self.mode.append(res)
         self._capture_rows(res["verdict"])
         self.write()
+
+    def barrier(self) -> StepResult:
+        """A scene across runners: every device's leg ready before ANY mesh clock starts (crossrun.barrier). It
+        is bring-up, bounded by what is left of the bring-up budget."""
+        from ciris_harness import crossrun  # noqa: PLC0415
+        x = self.req.cross
+        spent = sum(st.seconds for st in self.steps if st.name in BEFORE_CLOCK)
+        limit = max(1.0, capped.BRINGUP_MINUTES * 60 - spent)
+        self.current = "barrier"
+        self.write()
+        t0 = self.now()
+
+        def wait(leg, timeout_s):
+            rv = self.rendezvous or crossrun.mailbox(self.address)
+            return crossrun.barrier(rv, x["run"], x["device"], sorted(x["devices"]), timeout_s)
+        try:
+            if self.rendezvous is None:
+                crossrun.address(self.address)
+            outcome, detail = bounded(wait, limit + 5, self.leg, limit)
+            if outcome == FAIL:                  # a peer that never came is the run not established, not the product
+                outcome = ERROR
+        except crossrun.CrossError as e:
+            outcome, detail = ERROR, str(e)
+        res = StepResult("barrier", outcome, detail, round(self.now() - t0, 1), limit)
+        self.current = ""
+        self.steps.append(res)
+        self.write()
+        return res
+
+    def _cross_argv(self) -> list:
+        """The coordinator's `scene run --remote`, or a worker's `worker`, for a scene across runners."""
+        from ciris_harness import crossrun  # noqa: PLC0415
+        x, r = self.req.cross, self.req
+        where = ["--rendezvous", crossrun.address(self.address), "--token-env", crossrun.TOKEN_ENV, "--run", x["run"]]
+        if x["role"] == "coordinator":
+            return ["--remote", ",".join(sorted(d for d in x["devices"] if d != x["device"]))] + where
+        argv = [sys.executable, "-m", "ciris_harness", "worker", "--device", r.device, "--platform",
+                self.leg.platform, "--test-url", self.leg.test_url, *where, "--spec", r.spec, "--capture", r.capture,
+                "--capture-dir", str(self.capture_dir), "--idle-timeout", f"{self._remaining(1e9):.0f}",
+                "--record", str(self.records / f"worker-{self.leg.platform}.json")]
+        if self.leg.node_url:
+            argv += ["--node-url", self.leg.node_url]
+        if r.strictness != "strict":
+            argv.append("--lenient")
+        return argv
 
     def _capture_rows(self, run_verdict: str) -> None:
         """The rows the capture adds to the leg record: stills (when this leg's device has moments), clips."""
@@ -666,6 +729,8 @@ class LegRun:
                 pass                                    # the media row says why; nothing is brought up
             else:
                 for name in STEPS:
+                    if name == CLOCK_STEP and self.req.cross and self.barrier().outcome != PASS:
+                        break
                     if self.step(name).outcome != PASS:
                         break
                 else:
@@ -828,7 +893,8 @@ def cmd_run(args) -> int:
                       spec=str(spec_path.relative_to(Path.cwd())) if spec_path and spec_path.is_relative_to(
                           Path.cwd()) else str(spec_path or ""), device=device or "",
                       arm=chunk.get("arm", ""), name=chunk.get("name", ""), client=chunk.get("client") or {},
-                      variant=chunk.get("variant") or {}, seed=str(chunk.get("seed", "")))
+                      variant=chunk.get("variant") or {}, seed=str(chunk.get("seed", "")),
+                      cross=chunk.get("cross") or {})
         host = _host(platform)
         run = LegRun(host, _leg(args, platform), req, records, capped.MeshClock.from_env(),
                      limits=limits_for(platform, decl), capture_dir=Path(args.capture_dir))

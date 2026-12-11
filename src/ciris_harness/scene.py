@@ -518,6 +518,10 @@ def main(argv: Optional[list] = None) -> int:
     ap.add_argument("--media-dir", default="")
     ap.add_argument("--lenient", action="store_true")
     ap.add_argument("--deadline-s", type=float, default=None, help="seconds left on the mesh clock")
+    ap.add_argument("--remote", default="", help="devices driven by workers on other runners (comma-separated)")
+    ap.add_argument("--rendezvous", help="the mailbox: github:<repo>#<issue>, an http relay, or a directory")
+    ap.add_argument("--token-env", help="the environment variable holding the mailbox's token")
+    ap.add_argument("--hello-timeout", type=float, default=600.0)
     args = ap.parse_args(argv)
     try:
         cfg = hc.current()
@@ -541,9 +545,14 @@ def main(argv: Optional[list] = None) -> int:
     else:
         print("FAIL scene run needs --devices, or --device with --test-url", file=sys.stderr)
         return 1
+    remote = [d for d in args.remote.split(",") if d]
+    if remote and not args.rendezvous:
+        print("FAIL --remote devices need --rendezvous (their workers' mailbox)", file=sys.stderr)
+        return 1
     driven = set(app_devices(spec))
-    if not driven <= set(devices):
-        print(f"FAIL the beats drive {sorted(driven)} and this process is given {sorted(devices)}", file=sys.stderr)
+    if not driven <= set(devices) | set(remote):
+        print(f"FAIL the beats drive {sorted(driven)} and this process is given {sorted(devices)}"
+              + (f" and remote {remote}" if remote else ""), file=sys.stderr)
         return 1
     ex, screens = {}, {}
     for d in sp.devices or devices:
@@ -555,6 +564,10 @@ def main(argv: Optional[list] = None) -> int:
         ex[d] = cc.LocalExecutor(dr.DeviceDriver(drv, name=d, strict=not args.lenient, texts=sp.texts.get(d, {}),
                                                  navigate=fr._navigator(), run=args.run, node_url=dv.get("node_url"),
                                                  node=fr._node_reader()))
+    if remote:
+        rv = fr._rendezvous(args)
+        for d in remote:
+            ex[d] = cc.RemoteExecutor(rv, args.run, d)
     deadline = time.monotonic() + args.deadline_s if args.deadline_s else None
     media = Path(args.media_dir) if args.media_dir else Path(args.capture_dir) / "media"
     recorder = None

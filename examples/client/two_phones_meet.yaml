@@ -5,8 +5,9 @@
 #   ciris-harness scene run two_phones_meet --devices devices.json --record out/scene.json --capture-dir out \
 #       --capture marketing
 #
-# In the workflow a leg drives one app, so this two-device scene is `unimplemented` on legs (lanes across runners);
-# run it locally with `scene run --devices`. A one-device scene runs on its device's leg (mode scene).
+# In the workflow it runs across runners: platforms "android ios", mode scene. The Android leg (a, the first beat's
+# device) coordinates and the iOS leg is its worker, through an issue mailbox. The caller passes the secret
+# HARNESS_RENDEZVOUS_TOKEN; without it the run ends `unimplemented`, naming it.
 harness_run: 1
 scene: two_phones_meet
 says: "a new CIRIS ID on one phone, then a second phone added to it"

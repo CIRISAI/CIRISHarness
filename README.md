@@ -154,7 +154,7 @@ version without telling you.
 | `roll` | The upgrade rehearsal: an old version's data, booted by the new version. | Works |
 | `cover`, `chaos` | Every case of a card; restarts and kills during a run. | Works from the command line |
 | `replay` | Runs a record again, and refuses if a card has changed the plan. | Works from the command line |
-| `scene` | A scripted scene for recordings: beats cut from the cards' plan, paced, with set texts and media. | Works on a leg when its beats drive that leg's one app; across runners, not built yet |
+| `scene` | A scripted scene for recordings: beats cut from the cards' plan, paced, with set texts and media. | Works on legs; a scene with two devices runs across runners and needs the secret `HARNESS_RENDEZVOUS_TOKEN` |
 
 ## Limits that protect shared infrastructure
 
@@ -192,7 +192,7 @@ These inputs are accepted, and a run that uses one ends `unimplemented` and name
 | `record` | Replaying a record through the workflow. |
 
 Also not built: the with-AI first run on a platform leg, a droppable link in a topology, building CIRISEdge
-on its own, and a scene whose beats drive devices on different runners (it ends `unimplemented`; run it locally).
+on its own. A scene across runners without the secret `HARNESS_RENDEZVOUS_TOKEN` ends `unimplemented`, naming it.
 Capture is taken on platform legs only: `capture` on a run with no legs, or in a mode with no card steps, ends
 `unimplemented`. A display name, a still or a clip needs the host's part for it; without the part it is
 `unimplemented`, by name.
@@ -230,10 +230,11 @@ Some tools go further than the harness at one job:
 
 1. Fault schedules.
 2. Signed provenance for records.
-3. One scenario driven across runners from the workflow. The engine can already drive devices on different
-   machines (a coordinator and one worker per machine); the workflow does not wire it yet, so each platform leg
-   drives its own app.
-4. Spreading one mesh of bare nodes over a pool of runners (`lanes`).
+3. Spreading one mesh of bare nodes over a pool of runners (`lanes`).
+
+A scene is driven across runners from the workflow (a coordinator leg, worker legs, an issue as their mailbox); see
+[docs/capture-and-ab.md](docs/capture-and-ab.md). A `dial` is not yet: each platform leg of a dial still drives only
+its own app.
 
 ## Where it fits in CEWP
 

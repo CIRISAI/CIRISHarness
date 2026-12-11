@@ -36,6 +36,7 @@ from ciris_harness import ab
 from ciris_harness import capped
 from ciris_harness import capture as cap
 from ciris_harness import components as comp
+from ciris_harness import crossrun as xr
 from ciris_harness import harness_config as hc
 from ciris_harness import native
 from ciris_harness import peer_churn as pc
@@ -198,7 +199,8 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     legs = platforms_of(inputs["platforms"])
     inputs = {**inputs, "capture": pick(inputs, spec, "capture", spec.get("capture"))}
     shots = capture_checks(inputs, spec, legs)
-    scene_out, scene_later = scene_checks(inputs, spec, legs, cap.minutes, scene_planner or sc.card_planner(cfg))
+    scene_out, scene_later = scene_checks(inputs, spec, legs, cap.minutes, scene_planner or sc.card_planner(cfg),
+                                          env)
     spec_comps = spec.get("components") or {}
     specs = {n: pick(inputs, spec, n, spec_comps.get(n)) for n in comp.COMPONENTS}
     used = [] if mode not in MESH_MODES else [n for n in comp.COMPONENTS if n != "client" or legs]
@@ -228,6 +230,9 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     mesh = [chunk] if holds_mesh and not legs and not engine["roll_blocked"] else []
     platform = [{"platform": p, "name": p, "runs_on": RUNS_ON[p], "mode": mode, "target": inputs["target"],
                  "capture": inputs["capture"]} for p in legs] if holds_mesh else []
+    cross = (scene_out or {}).get("cross")
+    if cross:
+        platform = [{**e, "cross": xr.leg_cross(cross, e["platform"])} for e in platform]
     ab_plan = None
     if ab.asked(inputs, spec):
         seed = str(inputs["seed"] or spec.get("seed") or secrets.randbelow(2 ** 31))
@@ -313,7 +318,8 @@ def capture_checks(inputs: dict, spec: dict, legs: list) -> list[str]:
     return []
 
 
-def scene_checks(inputs: dict, spec: dict, legs: list, minutes: int, planner) -> tuple[Optional[dict], list]:
+def scene_checks(inputs: dict, spec: dict, legs: list, minutes: int, planner,
+                 env: Optional[dict] = None) -> tuple[Optional[dict], list]:
     """Mode `scene` (scene.py): planned from the cards here, so a beat they cannot give is refused before any node
     starts; its holds checked against the cap; and where it can run said: a leg drives one app, so a scene whose
     beats drive more than one device is `unimplemented` on legs (lanes across runners), and a scene with no leg has
@@ -335,8 +341,16 @@ def scene_checks(inputs: dict, spec: dict, legs: list, minutes: int, planner) ->
         later.append("mode scene: unimplemented here (a scene drives apps, on platform legs; locally, "
                      "`ciris-harness scene run --devices`)")
     elif len(driven) > 1:
-        later.append(f"mode scene: unimplemented on legs (its beats drive {driven}; a leg drives one app, and a "
-                     "scene across runners needs the rendezvous in the workflow, lanes across runners, not built)")
+        # across runners (crossrun.py): a coordinator leg and a worker leg per other device, through a mailbox
+        if str((env or {}).get(xr.SET_ENV, "")).lower() != "true":
+            later.append(f"mode scene across runners (its beats drive {driven}): unimplemented: {xr.NO_SECRET}")
+        else:
+            try:
+                cross = xr.plan(spec, legs, driven, xr.run_id(env or {}))
+            except xr.CrossError as e:
+                raise ResolveFailure(f"mode scene across runners: {e}") from None
+            return ({"scene": sp.scene, "steps": len(sp.steps), "holds_s": sp.holds_s(), "beats": sp.lines(),
+                     "devices": driven, "cross": cross}, later)
     else:
         for p in legs:
             d, why = cap.leg_device(spec, p)
@@ -412,6 +426,8 @@ def write_outputs(path: Path, out: dict) -> None:
             fh.write(f"{k}={json.dumps(out[k], separators=(',', ':'), sort_keys=True)}\n")
         # empty when the run is not an A/B run, so a job can test `!= ''`
         fh.write(f"ab={json.dumps(out['ab'], separators=(',', ':'), sort_keys=True) if out.get('ab') else ''}\n")
+        cross = (out.get("scene") or {}).get("cross")
+        fh.write(f"cross={json.dumps(cross, separators=(',', ':'), sort_keys=True) if cross else ''}\n")
 
 
 def summary(out: dict) -> str:

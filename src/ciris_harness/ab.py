@@ -169,6 +169,8 @@ def leg_entries(base: list, plan: dict) -> list:
             c = a["client"]
             e = {**leg, "name": f"{leg['platform']}-{arm}", "arm": arm, "seed": plan["seed"], "client": c,
                  "variant": a["variant"]}
+            if leg.get("cross"):                   # each arm is its own group of legs on the mailbox
+                e["cross"] = {**leg["cross"], "run": f"{leg['cross']['run']}-{arm}"}
             if c.get("form") == "sha" and c.get("commit"):
                 e["client_checkout"] = {"repository": (c.get("detail") or {}).get("repo") or "CIRISAI/CIRISClient",
                                         "ref": c["commit"]}

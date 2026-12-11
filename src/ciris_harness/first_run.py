@@ -638,12 +638,46 @@ def cmd_worker(args) -> int:
     from ciris_harness import card_coordinator as cc  # noqa: PLC0415
     from ciris_harness import card_drive as dr  # noqa: PLC0415
     texts = _texts(args)
+    spec = _spec(args)
+    if spec is not None:                          # a scene's texts are the coordinator's plan's; the content wins
+        texts.update({k: str(v) for k, v in (spec.get("content") or {}).items()})
+    drv = _screen(args.test_url)
     w = cc.Worker(_rendezvous(args), args.run, args.device,
-                  dr.DeviceDriver(_screen(args.test_url), name=args.device,
+                  dr.DeviceDriver(drv, name=args.device,
                                   strict=not args.lenient, texts=texts, navigate=_navigator(), run=args.run,
                                   node_url=args.node_url, node=_node_reader()))
-    w.serve(platform=args.platform or "")
-    return 0
+    if spec is None:
+        w.serve(platform=args.platform or "")
+        return 0
+    # A worker leg of a scene across runners (crossrun.py): this device's display name, stills and clip are its own.
+    from ciris_harness import capture as cap  # noqa: PLC0415
+    rec = rr.Recorder("worker", {"device": args.device, "run": args.run, "spec": str(args.spec)})
+    rec.doc["display_names"] = cap.apply_display_names(spec, {args.device: drv})
+    out = Path(args.capture_dir or "capture")
+    camera = _camera(spec, args, "worker", {args.device: drv}, args.device, only=args.device)
+    timeline = cap.Timeline()
+    clips = None
+    if args.capture in ("clips", "marketing"):
+        clips = cap.Clips(out / cap.CLIPS_DIR, {args.device: drv}, spec, limit_s=args.idle_timeout)
+        clips.start(timeline)
+    hooks = [h for h in (camera.after_step if camera else None, clips.after_step if clips else None) if h]
+    stopped = w.serve(idle_timeout=args.idle_timeout, platform=args.platform or "",
+                      after_step=(lambda st: [h(st) for h in hooks]) if hooks else None)
+    statuses = ["pass" if stopped else "error"]
+    statuses += [v["status"] for v in rec.doc["display_names"].values()]
+    if clips is not None:
+        m = clips.stop()
+        rec.doc["clips"] = {"dir": str(clips.out), "status": m["status"]}
+        statuses.append(m["status"])
+    if camera is not None:
+        for s_ in camera.finish():
+            timeline.mark(s_["name"], "still", s_["device"], status=s_["status"], step=s_["step"])
+    timeline.write(out)
+    rec.doc["verdict"] = stills.worst(statuses)
+    rec.verdict(rec.doc["verdict"] == "pass", None if stopped else
+                f"the coordinator never said stop within {args.idle_timeout:.0f} s idle")
+    _write(rec, args, "worker", camera)
+    return 0 if rec.doc["verdict"] in ("pass", "unimplemented") else 1
 
 
 def cmd_reach(args) -> int:
@@ -813,6 +847,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--lenient", action="store_true")
     p.add_argument("--text", action="append")
     p.add_argument("--node-url", help="this device's node, for observations and the sign-out at the end")
+    p.add_argument("--spec", help="a scene's run spec: this device's display name, stills and clip are taken here")
+    p.add_argument("--idle-timeout", type=float, default=3600.0, help="stop when no step comes for this long")
+    capture_args(p)
+    recorded(p)
     p = sub.add_parser("reach", help="how each node of a dial is started under a reachability provider")
     p.add_argument("file")
     p.add_argument("--provider", help="default: the dial's `reach:` (card_reach.provider_names())")

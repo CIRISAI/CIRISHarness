@@ -27,7 +27,8 @@ from ciris_harness import __version__
 #: tool name -> the engine module whose main() it runs
 TOOLS = {"resolve": "resolve", "components": "components", "mesh": "mesh", "teardown": "teardown",
          "verdict": "verdict", "platform": "platform_leg", "retry-on-fetch": "fetch_retry", "install": "install",
-         "build": "build", "ab": "ab", "scene": "scene", "capture": "capture"}
+         "build": "build", "ab": "ab", "scene": "scene", "capture": "capture",
+         "rendezvous": "crossrun"}
 
 
 def main(argv: list[str] | None = None) -> int:

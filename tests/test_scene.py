@@ -187,7 +187,8 @@ def test_where_a_scene_cannot_run_is_unimplemented_by_name(consumer):
     steps = PLAN[:4] + steps_for(("b", "press", "join"))[0:1]
     steps[-1].n = 5
     out = go(consumer, spec="two", steps=steps, platforms="android ios")
-    assert any("its beats drive ['a', 'b']; a leg drives one app" in u for u in out["unimplemented"])
+    assert any("mode scene across runners (its beats drive ['a', 'b']): unimplemented: a scene across runners "
+               "needs the mailbox token" in u for u in out["unimplemented"])
 
 
 def test_a_scene_resolve_refuses_by_name(consumer):
