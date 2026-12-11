@@ -140,7 +140,7 @@ def host(cfg: Optional[hc.HarnessConfig] = None) -> Host:
             cfg = None
         if cfg is not None and cfg.adapters:
             _LOADED_FOR = cfg.adapters
-            mod = importlib.import_module(cfg.adapters)
+            mod = hc.import_adapters(cfg)
             fn = getattr(mod, "register_host", None)
             if fn is None:
                 raise hc.HarnessError(f"the adapters module {cfg.adapters} has no register_host()")

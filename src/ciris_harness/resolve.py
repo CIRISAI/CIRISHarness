@@ -161,7 +161,7 @@ def not_yet(inputs: dict) -> list[str]:
 def host_pins(cfg: hc.HarnessConfig) -> dict:
     if not cfg.adapters:
         return {}
-    mod = importlib.import_module(cfg.adapters)
+    mod = hc.import_adapters(cfg)
     fn = getattr(mod, "pins", None)
     return dict(fn()) if fn is not None else {}
 

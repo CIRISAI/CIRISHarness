@@ -312,3 +312,17 @@ def use(cfg: HarnessConfig | None) -> HarnessConfig | None:
     global _CURRENT
     old, _CURRENT = _CURRENT, cfg
     return old
+
+
+def import_adapters(cfg: "HarnessConfig"):
+    """The consumer's `adapters` module, imported from the consumer's tree. Installed as a console script, the
+    engine has no reason to find e.g. `testing.gate.host_adapters` on sys.path (CIRISClient's first real call
+    failed in resolve: "No module named 'testing'"). The manifest's directory is the consumer's root: it goes first
+    on sys.path, once, then the module is imported."""
+    import importlib
+    import sys
+    if cfg.manifest is not None:
+        root = str(Path(cfg.manifest).resolve().parent)
+        if root not in sys.path:
+            sys.path.insert(0, root)
+    return importlib.import_module(cfg.adapters)
