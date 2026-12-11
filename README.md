@@ -184,7 +184,7 @@ These inputs are accepted, and a run that uses one ends `unimplemented` and name
 | `faults` | Fault schedules: cutting, delaying and flapping links. Killing and restarting nodes works today. |
 | `capture: clips`, `marketing` | Video clips and scripted marketing scenes. Stills work. |
 | `ab`, `ab_variant` | Running two variants of the client side by side. |
-| `lanes` | Splitting one run across several runners. |
+| `lanes` | Spreading one mesh of bare nodes over a pool of runners. Platform legs already run on one runner each. |
 | `attest` | Signed provenance for the run record. |
 | `record` | Replaying a record through the workflow. |
 
@@ -199,7 +199,7 @@ Other projects solve parts of this problem well, and the harness is behind them 
 |---|---|---|---|
 | Fault injection with a history checker | Jepsen | Proves consistency claims under partitions and clock skew. | Kills and restarts nodes. No partitions, no history checker. |
 | Deterministic simulation | FoundationDB's simulator, Antithesis | Replays any failure exactly, from a seed. | Runs real processes. A seed fixes the plan, not the timing. |
-| Large test networks | Testground, Shadow | Thousands of nodes with shaped links. | Hundreds of nodes on one runner, over loopback or the real network. |
+| Large test networks | Testground, Shadow | Thousands of nodes with shaped links. | A run spans several runners, one per platform, and their nodes reach each other over the real network. A mesh of bare nodes runs on one runner, so it is limited to hundreds of nodes. |
 | Client conformance | Ethereum's Hive | Many implementations against one suite. | One implementation today. The suite port would take a second. |
 | Mobile UI automation | Appium, Maestro | Mature device drivers and device farms. | Its own driver, through the app's test hooks. Emulators and simulators only. |
 | Tests derived from a model | TLA+ trace checking, model-based testing | Tests that cannot drift from the specification. | This is its strength: plans come from the same cards the formal models are generated from. |
@@ -208,8 +208,14 @@ What is unusual here is the combination. The same card defines the screen, gener
 produces the test plan. The same workflow runs that plan on five platforms against a mesh that reaches the
 production network. And the record is public.
 
-The largest gaps, in the order they matter: fault schedules, signed provenance for records, and runs larger than
-one runner.
+The largest gaps, in the order they matter:
+
+1. Fault schedules.
+2. Signed provenance for records.
+3. One scenario driven across runners from the workflow. The engine can already drive devices on different
+   machines (a coordinator and one worker per machine); the workflow does not wire it yet, so each platform leg
+   drives its own app.
+4. Spreading one mesh of bare nodes over a pool of runners (`lanes`).
 
 ## Where it fits in CEWP
 
