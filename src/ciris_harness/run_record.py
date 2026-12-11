@@ -151,7 +151,17 @@ SECRET_TEXT_RES = (
     re.compile(r"(?i)(\bbearer\s+)([A-Za-z0-9._~+/=-]{8,})"),
     re.compile(r"(?i)((?:token|secret|password|api[_-]?key|authorization)[\"']?\s*[:=]\s*[\"']?)"
                r"([^\s\"',}{]{8,})"),
+    # `Authorization: Basic <b64>`, `Authorization: token <t>`: a scheme word before the credential
+    re.compile(r"(?i)(\bauthorization[\"']?\s*[:=]\s*[\"']?[A-Za-z]+\s+)([^\s\"',}{]{8,})"),
+    # `Cookie: sid=<v>`, `Set-Cookie: sid=<v>; Path=/`
+    re.compile(r"(?i)(\b(?:set-)?cookie[\"']?\s*[:=]\s*[\"']?)([^\s\"',}{;]{8,})"),
+    # a password in a URL: `scheme://user:<password>@host`
+    re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^\s/:@]+:)([^\s/@]+)(?=@)"),
 )
+#: An environment variable named like these holds a secret too (SIGNING_KEY, ADMIN_PASS, NPM_PAT), though its name
+#: does not match SECRET_KEY_RE. Kept apart from SECRET_KEY_RE, which also names record members: `public_key` and
+#: `key_id` there are not secrets.
+ENV_SECRET_SUFFIX_RE = re.compile(r"(?:^|_)(?:KEY|PASS|PASSPHRASE|PAT)$", re.I)
 
 
 def _secret_key(k, keys=()) -> bool:
@@ -218,7 +228,8 @@ def scrub_text(text: str, secrets=()) -> str:
 def env_secrets(env) -> tuple:
     """The values of the environment's secret-named variables (OPENROUTER_API_KEY, GH_TOKEN, ...): redacted by value
     wherever a suite's report or a log repeats one."""
-    return tuple(v for k, v in (env or {}).items() if SECRET_KEY_RE.search(k) and isinstance(v, str) and len(v) >= 6)
+    return tuple(v for k, v in (env or {}).items()
+                 if (SECRET_KEY_RE.search(k) or ENV_SECRET_SUFFIX_RE.search(k)) and isinstance(v, str) and len(v) >= 6)
 
 
 def secret_texts(texts: dict) -> tuple:
