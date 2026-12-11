@@ -46,7 +46,7 @@ on:
             "tools/release/check_longjump_state.py", ".github/workflows/upgrade-longjump.yml"]
 jobs:
   longjump:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.1.4
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.1.5
     permissions: {contents: read, actions: read}
     with:
       spec: harness/runs/longjump.yaml

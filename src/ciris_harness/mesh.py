@@ -100,8 +100,20 @@ def gate(target: str = "", cfg: Optional[hc.HarnessConfig] = None) -> Optional[d
 
 # ── the built-in mesh provider ───────────────────────────────────────────────
 
-def _local(env: dict) -> dict:
-    return {"server": env[LOCAL_SERVER_ENV]} if env.get(LOCAL_SERVER_ENV) else {}
+def _local(env: dict, work: Optional[Path] = None) -> dict:
+    """The local binaries this run uses: HARNESS_SERVER_BIN, else what a previous `ciris-harness install
+    --server-bin` recorded as `local` in <work>/installed.json (CIRISServer's first local use: install recorded
+    the binary and the mesh call ignored it, so every suite was `unimplemented`)."""
+    if env.get(LOCAL_SERVER_ENV):
+        return {"server": env[LOCAL_SERVER_ENV]}
+    if work is not None:
+        try:
+            state = json.loads((Path(work) / inst.STATE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return {name: row["bin"] for name, row in state.items()
+                if isinstance(row, dict) and row.get("status") == inst.LOCAL and row.get("bin")}
+    return {}
 
 
 def run_dial(spec: dict, devices: dict, mesh: native.NativeMesh, root: Path, run_id: str,
@@ -147,7 +159,7 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
     mode, target = chunk.get("mode", "run"), str(chunk.get("target") or "")
     strictness = chunk.get("strictness", "strict")
     idents = comp.from_env(env) or {}
-    local = _local(env)
+    local = _local(env, work)
     watchdog: list = []
 
     def arm() -> None:
@@ -178,6 +190,20 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
         return out
 
     suites = su.from_spec(spec)
+    # ONE SUITE BY NAME, for iteration: `suite` in the chunk (or HARNESS_SUITE) runs only that suite and what it
+    # `needs`. CIRISServer iterating one scenario ran its roll rehearsal every time, doubling the wall time.
+    only = str(chunk.get("suite") or env.get("HARNESS_SUITE") or "").strip()
+    if only:
+        by = {x.name: x for x in suites}
+        if only not in by:
+            return {"verdict": "error", "failure": f"suite {only!r} is not a mesh suite of the run spec ({sorted(by)})"}
+        keep, todo = set(), [only]
+        while todo:
+            n = todo.pop()
+            if n not in keep:
+                keep.add(n)
+                todo.extend(by[n].needs)
+        suites = [x for x in suites if x.name in keep]
     try:
         case = pc.from_spec(spec, target) if mode != "suite" else None
     except pc.ChurnError as e:

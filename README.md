@@ -171,3 +171,13 @@ on a leg, a Rust build for `edge:`) writes a record that says `unimplemented` an
 ## Licence
 
 AGPL-3.0-or-later, the same as CIRISClient (`LICENSE`).
+
+## Local iteration against your own build
+
+    ciris-harness install --work /tmp/h --server-bin target/debug/ciris-server     # recorded as `local`
+    ciris-harness mesh --kind mesh --work /tmp/h --records /tmp/h/records \
+        --chunk '{"mode": "suite", "spec": "harness/runs/native.yaml", "target": "add_device_away", "suite": "native"}'
+    ciris-harness verdict --merge /tmp/h/records
+
+`mesh` reads the `local` binary that `install` recorded in `<work>/installed.json` (or `HARNESS_SERVER_BIN`).
+`suite` (or `HARNESS_SUITE`) runs one mesh suite and the suites it `needs`, so one scenario does not also run a roll.
