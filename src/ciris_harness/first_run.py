@@ -441,6 +441,11 @@ def cmd_run(args) -> int:
         drv = _screen(args.test_url)
         device = args.device or next(iter((spec or {}).get("devices") or {}), "app")
         camera = _camera(spec, args, "run", {device: drv}, device, only=args.device or None)
+        if spec is not None:
+            from ciris_harness import capture as cap  # noqa: PLC0415
+            # applied through the host's `display_name` part and recorded; a scene judges them, a run does not
+            rec.doc["display_names"] = {**rec.doc.get("display_names", {}),
+                                        **cap.apply_display_names(spec, {device: drv})}
         rep = drive_trace(t, drv, texts, args.node_url, args.agent_url, args.control, strict=not args.lenient, j=j,
                           timeout=args.timeout, sink=sink, after_step=camera.after_step if camera else None)
         rec.verdict(True)

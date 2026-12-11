@@ -113,7 +113,7 @@ CEILING_S = {"boot": capped.BRINGUP_MINUTES * 60, "install": capped.BRINGUP_MINU
 #: The first run's limit, before the mesh deadline cuts it shorter.
 FIRST_RUN_LIMIT_S = 30 * 60
 #: Modes a platform leg runs; every other mode is `unimplemented` on a leg.
-LEG_MODES = ("run", "suite")
+LEG_MODES = ("run", "suite", "scene")
 DECLARATION_VERSION = 1
 DECLARATION_KEYS = {"harness_legs", "java", "legs"}
 LEG_KEYS = {"build", "cwd", "why", "limits"}
@@ -380,11 +380,13 @@ class LegRun:
     def __init__(self, host: PlatformHost, leg: Leg, req: Request, records: Path, clock: capped.MeshClock,
                  limits: Optional[dict] = None, root: Optional[Path] = None,
                  command: Optional[Callable] = None, now: Callable[[], float] = time.monotonic,
-                 capture_dir: Optional[Path] = None):
+                 capture_dir: Optional[Path] = None, media_fetch: Optional[Callable] = None):
         self.host, self.leg, self.req, self.clock = host, leg, req, clock
         self.records, self.root = Path(records), Path(root) if root else Path.cwd()
         #: where the leg's stills (and clips) go; uploaded as its own artifact, never under the records
         self.capture_dir = Path(capture_dir) if capture_dir else self.records.parent / "capture"
+        #: (url, limit) -> bytes: how a scene's media is fetched (scene._fetch; a fake in tests)
+        self.media_fetch = media_fetch
         self.limits = {**LIMITS_S[leg.kind], **(limits or {})}
         self.command, self.now = command, now
         self.steps: list[StepResult] = []
@@ -526,6 +528,9 @@ class LegRun:
                               "detail": f"mode `{r.mode}` on a platform leg is not wired; a leg runs "
                                         f"{list(LEG_MODES)}"})
             return
+        if r.mode == "scene":
+            self.run_scene()
+            return
         if r.mode == "run" and r.model != "mock":
             self.mode.append({"name": "model", "verdict": "unimplemented", "seconds": 0,
                               "detail": f"model {r.model!r}: the card first run drives the node-only wizard; a "
@@ -596,17 +601,63 @@ class LegRun:
                               "detail": "mode `suite`, and the run spec declares no suite for this leg "
                                         "(`suites.<name>.legs`)"})
 
+    def run_scene(self) -> None:
+        """Mode `scene` (scene.py): the run spec's scene on this leg's device, its stills and cut list in the
+        leg's capture directory, its media already fetched before the clock (`fetch_media` in `run`)."""
+        r = self.req
+        if not r.spec or not r.device:
+            self.mode.append({"name": "scene", "verdict": "error", "seconds": 0,
+                              "detail": "mode scene on a leg needs the run spec and this leg's device"})
+            return
+        argv = [sys.executable, "-m", "ciris_harness", "scene", "run", r.spec, "--device", r.device,
+                "--test-url", self.leg.test_url, "--record", str(self.records / f"scene-{self.leg.platform}.json"),
+                "--capture-dir", str(self.capture_dir), "--capture", r.capture,
+                "--media-dir", str(self.leg.work / "media"), "--deadline-s", f"{self._remaining(1e9):.0f}"]
+        if self.leg.node_url:
+            argv += ["--node-url", self.leg.node_url]
+        if r.strictness != "strict":
+            argv.append("--lenient")
+        res = self._run("scene", argv, self._remaining(FIRST_RUN_LIMIT_S), self.leg.evidence / "scene.log")
+        self.mode.append(res)
+        if "stills" in capture.parts(r.capture) and self._has_moments():
+            self.mode.append(capture.stills_row(self.capture_dir / capture.STILLS_DIR / stills.MANIFEST,
+                                                res["verdict"]))
+        self.write()
+
+    def fetch_media(self) -> bool:
+        """A scene's media, fetched and checked BEFORE the clock (and before bring-up). False stops the leg."""
+        from ciris_harness import run_spec  # noqa: PLC0415
+        from ciris_harness import scene  # noqa: PLC0415
+        try:
+            spec = run_spec.load(self.root / self.req.spec)
+        except run_spec.SpecError as e:
+            self.mode.append({"name": "media", "verdict": "error", "seconds": 0, "detail": str(e)})
+            return False
+        if not spec.get("media"):
+            return True
+        t0 = self.now()
+        rows = scene.fetch_media(spec, self.leg.work / "media", self.media_fetch)
+        bad = [x for x in rows if x["status"] != "pass"]
+        self.mode.append({"name": "media", "verdict": "error" if bad else "pass", "seconds": round(self.now() - t0, 1),
+                          "detail": "; ".join(f"{x['name']}: {x['why']}" for x in bad) or
+                          f"{len(rows)} file(s) fetched, sha256 checked", "media": rows})
+        self.write()
+        return not bad
+
     # ── all of it ────────────────────────────────────────────────────────────
 
     def run(self) -> dict:
         self.leg.work.mkdir(parents=True, exist_ok=True)
         self.leg.evidence.mkdir(parents=True, exist_ok=True)
         try:
-            for name in STEPS:
-                if self.step(name).outcome != PASS:
-                    break
+            if self.req.mode == "scene" and self.req.spec and not self.fetch_media():
+                pass                                    # the media row says why; nothing is brought up
             else:
-                self.run_mode()
+                for name in STEPS:
+                    if self.step(name).outcome != PASS:
+                        break
+                else:
+                    self.run_mode()
         except Exception as e:  # noqa: BLE001 — the engine's own failure is still a record, and still a teardown
             self.current = ""
             self.mode.append({"name": "engine", "verdict": "error", "seconds": 0, "detail": f"{type(e).__name__}: {e}"})
@@ -756,10 +807,10 @@ def cmd_run(args) -> int:
         cap = chunk.get("capture", "none") or "none"
         capture.parts(cap)
         device = ""
-        if cap != "none" and spec is not None:
+        if (cap != "none" or chunk.get("mode") == "scene") and spec is not None:
             device, why = capture.leg_device(spec, platform)
             if not device:
-                raise hc.HarnessError(f"capture {cap}: {why}")
+                raise hc.HarnessError(f"capture {cap} / mode {chunk.get('mode')}: {why}")
         req = Request(mode=chunk.get("mode", "run"), target=chunk.get("target", ""), strictness=args.strictness,
                       model=args.model, suites=platform_suites(spec, platform), capture=cap,
                       spec=str(spec_path.relative_to(Path.cwd())) if spec_path and spec_path.is_relative_to(

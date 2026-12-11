@@ -103,3 +103,69 @@ def stills_row(manifest_path: Path, first_run_verdict: str) -> dict:
         detail += f" (the first run ended {first_run_verdict}, so the moments after it stopped were never reached)"
     return {"name": "stills", "verdict": status, "seconds": 0, "detail": detail,
             "manifest": str(manifest_path), "taken": len(ok), "moments": len(taken)}
+
+
+# ─── the timeline: named moments with offsets (the cut list) ─────────────────
+
+CUTS = "cuts.json"
+
+
+class Timeline:
+    """Named moments of a run, each an offset in seconds from its start: a beat beginning or ending, a still taken,
+    a clip starting. The cut list is this, written beside the stills (`cuts.json`)."""
+
+    def __init__(self, now=None):
+        import time as _t  # noqa: PLC0415
+        self.now = now or _t.monotonic
+        self.t0 = self.now()
+        self.cuts: list[dict] = []
+
+    def offset(self) -> float:
+        return round(self.now() - self.t0, 3)
+
+    def mark(self, name: str, kind: str, device: Optional[str] = None, **extra) -> dict:
+        cut = {"name": name, "kind": kind, "device": device, "t": self.offset(), **extra}
+        self.cuts.append(cut)
+        return cut
+
+    def write(self, out_dir: Path) -> Path:
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        p = out_dir / CUTS
+        p.write_text(json.dumps({"cuts": self.cuts}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        return p
+
+
+# ─── display names, applied through the host ─────────────────────────────────
+
+DISPLAY_NAME_NO_PART = ("the host registers no `display_name` part (harness_ports.register(display_name=...)); the "
+                        "device keeps its test label")
+
+
+def apply_display_names(spec: Optional[dict], screens: dict, part=None) -> dict:
+    """device -> {display_name, status, why}, for each device of the spec that sets one and that this process drives.
+    The host's `display_name(device, screen, name) -> bool` part applies it in the app (test mode): True applied,
+    False an error (it declined), an exception an error. No part: `unimplemented`, by name. The CI label the network
+    sees (`qa-<run>-<platform>-<device>`) is not touched."""
+    from ciris_harness import harness_ports as ports  # noqa: PLC0415
+    if part is None:
+        try:
+            part = ports.host().display_name
+        except Exception:  # noqa: BLE001 — an adapter that does not import is a part that is not there
+            part = None
+    out = {}
+    for d, body in ((spec or {}).get("devices") or {}).items():
+        name = (body or {}).get("display_name") if isinstance(body, dict) else None
+        if not name or d not in screens:
+            continue
+        if part is None:
+            out[d] = {"display_name": name, "status": "unimplemented", "why": DISPLAY_NAME_NO_PART}
+            continue
+        try:
+            ok = part(d, screens[d], name)
+        except Exception as e:  # noqa: BLE001 — the record says what broke
+            out[d] = {"display_name": name, "status": "error", "why": f"{type(e).__name__}: {e}"}
+            continue
+        out[d] = {"display_name": name, "status": "pass" if ok else "error",
+                  "why": "" if ok else "the host's display_name part declined"}
+    return out

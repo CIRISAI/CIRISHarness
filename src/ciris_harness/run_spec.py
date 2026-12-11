@@ -41,8 +41,8 @@ KEYS = {
     "assert": "check", "texts": "check", "suites": "check", "roll": "check", "faults": "admit", "model": "admit",
     "log_gate": "admit", "budget": "admit", "known_red": "check", "scenario": "check",
     "duration_minutes": "check",
-    "schedule": "check", "repeat": "admit", "seed": "admit", "content": "admit", "media": "admit",
-    "pace": "admit", "beats": "admit", "capture": "check", "ab": "check", "outputs": "admit", "stills": "check",
+    "schedule": "check", "repeat": "admit", "seed": "admit", "content": "check", "media": "check",
+    "pace": "check", "beats": "check", "capture": "check", "ab": "check", "outputs": "admit", "stills": "check",
 }
 DEVICE_KEYS = {"platform", "destination", "answers", "of", "mode", "texts", "bindings", "media", "window", "person",
                "display_name", "api"}
@@ -125,6 +125,11 @@ def validate(doc, where: str = "run spec") -> dict:
         if "display_name" in body:
             _display_name(where, d, body["display_name"])
     _stills(where, doc.get("stills"), devices)
+    from ciris_harness import scene  # noqa: PLC0415
+    try:
+        scene.validate(doc, where)
+    except scene.SceneError as e:
+        raise SpecError(str(e)) from None
     if "ab" in doc:
         from ciris_harness import ab  # noqa: PLC0415
         try:

@@ -59,6 +59,7 @@ ENGINE_MODULES = (
     "stills",             # stills at named moments, through the Screen seam, with a manifest beside the record
     "capture",            # what `capture` asks for, which device a leg is, the leg's stills row
     "ab",                 # A/B: two client arms of one spec, the comparison record and the side-by-side page
+    "scene",              # mode scene: beats cut from the cards' plan, pace, content, media, display names
     "platform_leg",       # the platform port: one app up on one runner, in the engine's order and limits (H11)
     "fetch_retry",        # retry-on-fetch: a build retried only when it failed to fetch (packaging/gradle_retry.sh)
     "suite",              # the suite port: a consumer's command run against the pinned components, its report ingested

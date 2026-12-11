@@ -41,6 +41,7 @@ from ciris_harness import native
 from ciris_harness import peer_churn as pc
 from ciris_harness import roll as rl
 from ciris_harness import run_spec
+from ciris_harness import scene as sc
 from ciris_harness import suite as su
 
 #: The inputs of the reusable workflow and their defaults (requirements §2.2); `consumer` is dispatch-only.
@@ -177,7 +178,7 @@ def host_pins(cfg: hc.HarnessConfig) -> dict:
 
 
 def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optional[comp.Reads] = None,
-            pins: Optional[dict] = None) -> dict:
+            pins: Optional[dict] = None, scene_planner=None) -> dict:
     """Everything the later jobs read. Raises ResolveFailure (or a HarnessError / SpecError / CapError /
     ResolveError, each naming what it refuses)."""
     env = os.environ if env is None else env
@@ -198,6 +199,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     legs = platforms_of(inputs["platforms"])
     inputs = {**inputs, "capture": pick(inputs, spec, "capture", spec.get("capture"))}
     shots = capture_checks(inputs, spec, legs)
+    scene_out, scene_later = scene_checks(inputs, spec, legs, cap.minutes, scene_planner or sc.card_planner(cfg))
     spec_comps = spec.get("components") or {}
     specs = {n: pick(inputs, spec, n, spec_comps.get(n)) for n in comp.COMPONENTS}
     used = [] if mode not in MESH_MODES else [n for n in comp.COMPONENTS if n != "client" or legs]
@@ -247,8 +249,8 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         "components": comp.identities(resolved), "mesh": mesh, "platform": platform, "build": build,
         "unused_spec_keys": run_spec.unused(spec), "display_names": run_spec.display_names(spec),
         "strictness": inputs["strictness"], "capture": inputs["capture"], "evidence": inputs["evidence"],
-        "roll_from": roll_from, "case": case, "ab": ab_plan,
-        "unimplemented": not_yet(inputs) + shots + (engine["unimplemented"] if holds_mesh and not legs else [])
+        "roll_from": roll_from, "case": case, "ab": ab_plan, "scene": scene_out,
+        "unimplemented": not_yet(inputs) + shots + scene_later + (engine["unimplemented"] if holds_mesh and not legs else [])
         + [f"component {c.name}: {c.note}" for c in resolved.values() if c.status == comp.UNIMPLEMENTED],
     }
 
@@ -307,6 +309,40 @@ def capture_checks(inputs: dict, spec: dict, legs: list) -> list[str]:
     if bad:
         raise ResolveFailure(f"capture={value!r}: " + "; ".join(bad))
     return []
+
+
+def scene_checks(inputs: dict, spec: dict, legs: list, minutes: int, planner) -> tuple[Optional[dict], list]:
+    """Mode `scene` (scene.py): planned from the cards here, so a beat they cannot give is refused before any node
+    starts; its holds checked against the cap; and where it can run said: a leg drives one app, so a scene whose
+    beats drive more than one device is `unimplemented` on legs (lanes across runners), and a scene with no leg has
+    no app to drive."""
+    if inputs["mode"] != "scene":
+        return None, []
+    if not spec.get("scene"):
+        raise ResolveFailure("mode scene needs a run spec named with `scene:` (scene.py)")
+    try:
+        sp = sc.plan(spec, planner)
+    except sc.SceneError as e:
+        raise ResolveFailure(str(e)) from None
+    bad = sc.fit_problems(sp, minutes)
+    if bad:
+        raise ResolveFailure("; ".join(bad))
+    later = []
+    driven = sc.app_devices(spec)
+    if not legs:
+        later.append(f"mode scene: unimplemented here (a scene drives apps, on platform legs; locally, "
+                     f"`ciris-harness scene run --devices`)")
+    elif len(driven) > 1:
+        later.append(f"mode scene: unimplemented on legs (its beats drive {driven}; a leg drives one app, and a "
+                     "scene across runners needs the rendezvous in the workflow, lanes across runners, not built)")
+    else:
+        for p in legs:
+            d, why = cap.leg_device(spec, p)
+            if d is None or d not in driven:
+                raise ResolveFailure(f"mode scene: leg {p}: " + (why or f"its device {d} is not the one the beats "
+                                                                        f"drive ({driven})"))
+    return {"scene": sp.scene, "steps": len(sp.steps), "holds_s": sp.holds_s(), "beats": sp.lines(),
+            "devices": driven}, later
 
 
 def mesh_checks(inputs: dict, spec: dict, root: Path) -> dict:
@@ -397,6 +433,10 @@ def summary(out: dict) -> str:
                      f"({a['mesh_minutes']} mesh-minutes across both arms and every leg)")
     for d, v in out["display_names"].items():
         lines.append(f"- device {d} display name {v['display_name']!r}: {v['status']} ({v['why']})")
+    if out.get("scene"):
+        sc_ = out["scene"]
+        lines.append(f"- scene `{sc_['scene']}`: {sc_['steps']} steps, holds {sc_['holds_s']} s; "
+                     + "; ".join(sc_["beats"]))
     if out.get("case"):
         c = out["case"]
         lines.append(f"- case `{c['name']}`: {c['churn']} peers, {c['churn_wave']} at a time, about "

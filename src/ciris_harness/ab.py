@@ -215,7 +215,8 @@ def discover(records: Path, capture: Path) -> dict:
         plat, arm = doc.get("platform"), doc["arm"]
         name = doc.get("leg") or f"{plat}-{arm}"
         cap = Path(capture) / f"harness-capture-{name}"
-        out.setdefault(plat, {})[arm] = {"leg": doc, "first_run": _load(p.with_name(f"first_run-{plat}.json")),
+        run = _load(p.with_name(f"first_run-{plat}.json")) or _load(p.with_name(f"scene-{plat}.json"))
+        out.setdefault(plat, {})[arm] = {"leg": doc, "first_run": run,
                                          "capture": cap if cap.is_dir() else None, "dir": p.parent}
     return out
 
@@ -232,9 +233,15 @@ def _destination(arm: dict) -> dict:
     row = next((m for m in (arm["leg"].get("mode") or []) if str(m.get("name", "")).startswith("first run")), {})
     dest = ((fr.get("request") or {}).get("destination") or (fr.get("plan") or {}).get("exit")
             or str(row.get("name", "")).replace("first run ", "") or None)
-    return {"name": dest, "reached": bool(fr.get("ok")) if fr else row.get("verdict") == "pass",
-            "steps": len(steps), "seconds": round(sum(float(s.get("seconds") or 0) for s in steps), 2),
-            "wall_seconds": row.get("seconds")}
+    if fr.get("command") == "scene":
+        row = next((m for m in (arm["leg"].get("mode") or []) if m.get("name") == "scene"), {})
+        dest = (fr.get("plan") or {}).get("scene")
+    out = {"name": dest, "reached": bool(fr.get("ok")) if fr else row.get("verdict") == "pass",
+           "steps": len(steps), "seconds": round(sum(float(s.get("seconds") or 0) for s in steps), 2),
+           "wall_seconds": row.get("seconds")}
+    if fr.get("beats"):
+        out["beats"] = [{k: b.get(k) for k in ("name", "verdict", "steps", "seconds")} for b in fr["beats"]]
+    return out
 
 
 def _manifest(arm: dict) -> Optional[dict]:

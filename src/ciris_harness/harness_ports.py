@@ -105,6 +105,8 @@ class Host:
     still: Optional[Callable[[str, Any, str], bool]] = None
     #: platform name -> a platform_leg.PlatformHost (the platform job's bring-up, H11)
     platform: Optional[Callable[[str], Any]] = None
+    #: (device, Screen, name) -> bool: the app shows `name` for this device (test mode); capture.apply_display_names
+    display_name: Optional[Callable[[str, Any, str], bool]] = None
 
 
 _HOST: Optional[Host] = None
@@ -114,7 +116,7 @@ _LOADED_FOR: Optional[str] = None
 def register(name: str, **parts) -> Host:
     """A host's adapters module calls this once. Unknown parts are refused by name."""
     global _HOST
-    unknown = set(parts) - {"screen", "navigator", "failure", "node_reader", "still", "platform"}
+    unknown = set(parts) - {"screen", "navigator", "failure", "node_reader", "still", "platform", "display_name"}
     if unknown:
         raise hc.HarnessError(f"harness_ports.register: unknown part(s) {sorted(unknown)}")
     _HOST = Host(name=name, **parts)
