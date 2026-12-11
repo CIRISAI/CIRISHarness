@@ -386,3 +386,24 @@ def test_the_workflow_checks_out_a_commit_arm_and_compares_before_the_merge():
     assert "--into records/ab" in v[cmp_i]["run"] and "${{" not in v[cmp_i]["run"]
     up = next(s for s in v if (s.get("with") or {}).get("name") == "harness-ab")
     assert "always()" in up["if"] and up["with"]["retention-days"] == 14
+
+
+# ─── the examples ────────────────────────────────────────────────────────────
+
+def test_the_client_s_ux_ab_example_caller_and_spec_resolve_together(tmp_path):
+    wf = yaml.safe_load(WF.read_text(encoding="utf-8"))
+    caller = yaml.safe_load((ROOT / "examples" / "client" / "ux-ab-caller.yml").read_text(encoding="utf-8"))
+    (job,) = caller["jobs"].values()
+    assert set(job["with"]) <= set(wf[True]["workflow_call"]["inputs"]) and job["permissions"] == {"contents": "read"}
+    assert job["uses"].endswith(f"@v{__import__('ciris_harness').__version__}") and "secrets" not in job
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "ciris-harness.json").write_text(json.dumps({"harness": 2, "host": "CIRISClient", "runs": "runs"}),
+                                                 encoding="utf-8")
+    (tmp_path / "runs" / "ux_refactor_ab.yaml").write_text(
+        (ROOT / "examples" / "client" / "ux_refactor_ab.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    inputs = {k: v for k, v in job["with"].items() if "${{" not in str(v)}
+    out = r.resolve(r.inputs_from(json.dumps({**inputs, "platforms": "android ios linux", "ab": "sha:3f2a9c1"})),
+                    tmp_path, env={"GITHUB_SHA": "1" * 40}, reads=READS, pins=PINS)
+    assert [p["name"] for p in out["platform"]] == ["linux-a", "linux-b", "android-a", "android-b", "ios-a", "ios-b"]
+    assert out["ab"]["minutes_per_arm"] == 25 and out["platform"][1]["variant"] == {
+        "CIRIS_VARIANT_ONBOARDING": "refactor"} and not out["unimplemented"]

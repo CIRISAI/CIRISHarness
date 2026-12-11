@@ -13,16 +13,16 @@
 
 Validated strictly, like the manifest: an unknown key, a key of the wrong shape, or a still naming a device the spec
 does not have fails by name. Only what this engine USES is checked in depth (components, duration, schedule,
-devices, stills, and peer_churn.py's `scenario` and `known_red`); the rest of the schema (§2.3 and §7-8 of the
-requirements: suites, faults, model, log_gate, budget, scene, content, media, pace, beats, capture, ab) is admitted
-by name so a spec written for a later engine is refused only for what is wrong, and a key this engine does not act
-on is listed in `unused()`.
+devices, stills, capture, ab, the scene's beats/pace/content/media (scene.py), and peer_churn.py's `scenario` and
+`known_red`); the rest of the schema (§2.3 and §7-8 of the requirements: faults, model, log_gate, budget, nodes,
+repeat, seed, outputs) is admitted by name so a spec written for a later engine is refused only for what is wrong,
+and a key this engine does not act on is listed in `unused()`.
 
 DISPLAY NAMES (Eric, 2026-12-10). A device may set `display_name`: the name the app shows for a marketing clip. The
 label that marks a device as a CI device on the network (`qa-<run>-<platform>-<device>`, card_reach.test_name) is
-not changed by it. The name is validated here and written into the run record and the stills manifest; applying it
-in the app needs a test-mode switch the client does not have yet, so `display_names()` reports each one as
-`unimplemented` with that reason.
+not changed by it. The name is validated here and written into the run record and the stills manifest. A run that
+drives the device applies it through the host's optional `display_name` part (capture.apply_display_names); before
+the run, and without the part, `display_names()` reports it `unimplemented` with that reason.
 """
 
 from __future__ import annotations
@@ -54,8 +54,9 @@ IDENT = re.compile(r"^[a-z][a-z0-9_]*$")
 #: Printable, no control characters, at most 64 (the server's device-label bound).
 DISPLAY_NAME_MAX = 64
 TEST_LABEL_PREFIX = "qa-"
-DISPLAY_NAME_UNIMPLEMENTED = ("the app has no test-mode switch for a display name yet (client Kotlin, a sibling of "
-                              "H22's ground and locale switches); the device keeps its test label")
+DISPLAY_NAME_UNIMPLEMENTED = ("not applied by the spec: a run that drives the device applies it through the host's "
+                              "`display_name` part (capture.apply_display_names); without the part it stays "
+                              "unimplemented, and the device keeps its test label")
 
 
 class SpecError(ValueError):

@@ -1,0 +1,19 @@
+# CIRISClient: the UX refactor's A/B, as a caller of the harness. Dispatch it with arm B's client: the refactor
+# branch's commit (sha:<commit>), or a preview release. The comparison page is the artifact `harness-ab`.
+name: ux-refactor-ab (harness)
+on:
+  workflow_dispatch:
+    inputs:
+      arm_b:     {type: string, required: true, description: "arm B's client: sha:<commit>, preview-<tag> or vX.Y.Z"}
+      platforms: {type: string, default: "android ios linux", description: "the legs; each runs twice"}
+jobs:
+  ab:
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.2.1
+    permissions: {contents: read}
+    with:
+      spec: ux_refactor_ab
+      mode: run
+      target: new_id
+      platforms: ${{ inputs.platforms }}
+      capture: stills
+      ab: ${{ inputs.arm_b }}

@@ -24,6 +24,8 @@ scenarios, its topologies and its build commands. The harness holds only the eng
   report is read into the same record.
 - **Tests your own commit.** A pull request can build its own server and test that, not the last release.
 - **Rehearses upgrades.** It boots an old version's data with the new version and checks what survived.
+- **Photographs, films and compares.** Stills and clips of the real app on every platform, scripted scenes, and
+  two clients run side by side on one page. See [docs/capture-and-ab.md](docs/capture-and-ab.md).
 - **Records every run.** The record names the engine version, every component's exact identity and the seed, so a
   run can be replayed and two runs can be compared.
 
@@ -152,7 +154,7 @@ version without telling you.
 | `roll` | The upgrade rehearsal: an old version's data, booted by the new version. | Works |
 | `cover`, `chaos` | Every case of a card; restarts and kills during a run. | Works from the command line |
 | `replay` | Runs a record again, and refuses if a card has changed the plan. | Works from the command line |
-| `scene` | Scripted scenes for recordings. | Not built yet |
+| `scene` | A scripted scene for recordings: beats cut from the cards' plan, paced, with set texts and media. | Works on a leg when its beats drive that leg's one app; across runners, not built yet |
 
 ## Limits that protect shared infrastructure
 
@@ -185,14 +187,15 @@ These inputs are accepted, and a run that uses one ends `unimplemented` and name
 | input | what is missing |
 |---|---|
 | `faults` | Fault schedules: cutting, delaying and flapping links. Killing and restarting nodes works today. |
-| `capture: clips`, `marketing` | Video clips and scripted marketing scenes. Stills work. |
-| `ab`, `ab_variant` | Running two variants of the client side by side. |
 | `lanes` | Spreading one mesh of bare nodes over a pool of runners. Platform legs already run on one runner each. |
 | `attest` | Signed provenance for the run record. |
 | `record` | Replaying a record through the workflow. |
 
-Also not built: the with-AI first run on a platform leg, a droppable link in a topology, and building CIRISEdge
-on its own.
+Also not built: the with-AI first run on a platform leg, a droppable link in a topology, building CIRISEdge
+on its own, and a scene whose beats drive devices on different runners (it ends `unimplemented`; run it locally).
+Capture is taken on platform legs only: `capture` on a run with no legs, or in a mode with no card steps, ends
+`unimplemented`. A display name, a still or a clip needs the host's part for it; without the part it is
+`unimplemented`, by name.
 
 ## The harness and the status quo
 
@@ -250,6 +253,7 @@ peer counts, for CEWP's scaling figures, are tracked in
 | [docs/own-build.md](docs/own-build.md) | Testing your own commit: the `build` section of the manifest. |
 | [docs/mesh-job.md](docs/mesh-job.md) | Suites, the built-in node provider, schedules and the upgrade rehearsal. |
 | [docs/platform-legs.md](docs/platform-legs.md) | Bringing an app up on each platform, and what your adapter supplies. |
+| [docs/capture-and-ab.md](docs/capture-and-ab.md) | Stills, clips, scenes, the cut list and contact sheet, and A/B of two clients. |
 | [docs/seat-peer-memory.md](docs/seat-peer-memory.md) | The peer-memory case, its readings and its verdict. |
 | [docs/reference.md](docs/reference.md) | Every command and every module. |
 | [`examples/`](examples/) | A manifest, run specs and caller workflows for each repository. |
