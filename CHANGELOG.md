@@ -5,6 +5,12 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- The log gate's flood rule (`flood: {match, threshold, normalize, split, split_max}`), as CIRISAgent's incidents
+  gate has it: the same line at a named level (a regex, e.g. WARNING), its ids, hex runs and numbers normalized,
+  `threshold` times (default 50) among the lines the one `allow` list does not match, is `fail` "flood (Nx):
+  <signature>". Same baseline as the deny scan; refused at resolve when the threshold is under 2, a pattern does not
+  compile, or a member is unknown. examples/agent/log_gate.json uses it.
+
 - A suite's `homes:` (issue #13, A7 for a consumer whose suites start their own nodes). A suite names the homes
   it creates (`{name: "{work}/..."}`); each is registered with the run, so teardown removes it and `fixture_out`
   may pack it. A path outside the work directory is refused; a declared home missing after the suite is `error`.
