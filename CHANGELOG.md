@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.4.0 (2026-12-12)
 
 - The with-AI first run on a platform leg (issue #13, B9). Mode `run` with `model: <provider>:<model id>` drives
   the with-AI destination in card mode `agent`, after the host's new optional `ai` part, with the key read from the
