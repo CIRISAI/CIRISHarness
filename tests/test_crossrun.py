@@ -250,7 +250,7 @@ def test_the_workflow_opens_and_closes_the_mailbox_with_the_named_secret_only_wh
     holders = [s for j in wf["jobs"].values() for s in j.get("steps") or [] if xr.TOKEN_ENV in (s.get("env") or {})]
     assert sorted(s.get("name") or s.get("id") for s in holders) == [
         "Bring the leg up and run it (the clock starts at the first node)", "Close the rendezvous",
-        "Open the rendezvous for a scene across runners"]
+        "Hold the mesh (the clock starts at the first node)", "Open the rendezvous for a scene across runners"]
     close = next(s for s in wf["jobs"]["verdict"]["steps"] if s.get("name") == "Close the rendezvous")
     assert close["if"] == "always() && needs.resolve.outputs.rendezvous != ''"
     assert not any("${{" in str(s.get("run", "")) for s in holders)

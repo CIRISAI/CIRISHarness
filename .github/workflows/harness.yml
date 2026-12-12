@@ -273,6 +273,9 @@ jobs:
       # a candidate's release assets are read with this token (contents: read). A roll fixture that is another run's
       # artifact would need actions: read, which this workflow cannot ask for; resolve refuses it by name.
       GH_TOKEN: ${{ github.token }}
+      # a dial across runners' mailbox address (crossdial.py; repo and issue), empty otherwise; its token is the
+      # hold step's alone
+      HARNESS_RENDEZVOUS: ${{ needs.resolve.outputs.rendezvous }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: {repository: "${{ needs.resolve.outputs.repository }}", ref: "${{ needs.resolve.outputs.ref }}", persist-credentials: false}
@@ -298,6 +301,7 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
+          HARNESS_RENDEZVOUS_TOKEN: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN }}
         run: ciris-harness mesh --kind mesh --chunk "$CHUNK" --records records --work "$HARNESS_WORK"
       - name: Teardown
         if: always()

@@ -232,7 +232,11 @@ def mesh_problems(wf: dict) -> list[str]:
     for k in MODEL_KEYS:
         if str(named.get(k)).replace(" ", "") != f"${{{{secrets.{k}}}}}":
             out.append(f"the mesh step does not receive {k} as its own named secret")
-    extra = sorted(set(named) - set(MODEL_KEYS))
+    # the mailbox token of a dial across runners (crossdial.py), as its own named secret, is the one other allowed
+    if "HARNESS_RENDEZVOUS_TOKEN" in named and str(named["HARNESS_RENDEZVOUS_TOKEN"]).replace(" ", "") != \
+            "${{secrets.HARNESS_RENDEZVOUS_TOKEN}}":
+        out.append("the mesh step does not receive HARNESS_RENDEZVOUS_TOKEN as its own named secret")
+    extra = sorted(set(named) - set(MODEL_KEYS) - {"HARNESS_RENDEZVOUS_TOKEN"})
     if extra:
         out.append(f"the mesh step receives secrets other than the model keys: {extra}")
     if "steps.v.outputs.known_red" not in str((wf["jobs"]["verdict"].get("outputs") or {}).get("known_red")):
