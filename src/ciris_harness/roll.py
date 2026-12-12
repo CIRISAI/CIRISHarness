@@ -61,6 +61,12 @@ from ciris_harness import teardown as td
 
 ROLL_KEYS = {"component", "from", "fixture", "setup", "prepare", "boot", "from_boot", "to_boot", "baseline", "check",
              "deny"}
+#: The in-place form (roll_leg.py): a platform leg's host runs the from-version and the consumer's own `upgrade`
+#: replaces it, while it runs or after `stop`.
+IN_PLACE_KEYS = {"upgrade", "version", "while_running", "stop", "leftovers", "upgrade_timeout_s", "ready_timeout_s",
+                 "check_timeout_s"}
+#: The in-place form's bounds, seconds: (default, most).
+IN_PLACE_BOUNDS = {"upgrade_timeout_s": (600, 2700), "ready_timeout_s": (180, 1800), "check_timeout_s": (300, 1800)}
 SETUP_TIMEOUT_S = 1800
 BOOT_KEYS = {"cmd", "env", "ready", "ready_url", "timeout_s"}
 FIXTURE_KEYS = {"artifact", "run_id", "pick", "url", "sha256"}
@@ -75,9 +81,14 @@ def validate(doc, where: str = "run spec") -> dict:
     w = f"{where}: roll"
     if not isinstance(doc, dict):
         raise RollError(f"{w} is a mapping")
-    bad = sorted(set(doc) - ROLL_KEYS)
+    bad = sorted(set(doc) - ROLL_KEYS - IN_PLACE_KEYS)
     if bad:
-        raise RollError(f"{w}: unknown member(s) {bad}; a roll has {sorted(ROLL_KEYS)}")
+        raise RollError(f"{w}: unknown member(s) {bad}; a roll has {sorted(ROLL_KEYS | IN_PLACE_KEYS)}")
+    if in_place(doc):
+        return _validate_in_place(doc, w)
+    extra = sorted(set(doc) & IN_PLACE_KEYS)
+    if extra:
+        raise RollError(f"{w}: {extra} belong to the in-place form, which `upgrade` names")
     if doc.get("component", "server") not in ("server", "agent"):
         raise RollError(f"{w}: component is server or agent, not {doc.get('component')!r}")
     if ("from" in doc) == ("fixture" in doc):
@@ -119,6 +130,44 @@ def validate(doc, where: str = "run spec") -> dict:
     if not doc.get("check"):
         raise RollError(f"{w}: `check` is the oracle (the consumer's state check); a roll without one proves "
                         "liveness only")
+    return doc
+
+
+def in_place(doc) -> bool:
+    """The in-place form: the consumer's `upgrade` replaces the running from-version (roll_leg.py, a platform leg)."""
+    return isinstance(doc, dict) and "upgrade" in doc
+
+
+def _validate_in_place(doc: dict, w: str) -> dict:
+    if "from" not in doc:
+        raise RollError(f"{w}: the in-place form needs `from` (the version the host installs and runs first)")
+    comp.form_of(doc.get("component", "server"), str(doc["from"]))
+    for k in ("fixture", "boot", "from_boot", "to_boot", "deny"):
+        if k in doc:
+            raise RollError(f"{w}: `{k}` is the mesh form's; in place, the leg's host runs the from-version and "
+                            "`upgrade` replaces it")
+    for k in ("upgrade", "version", "check"):
+        if not (isinstance(doc.get(k), str) and doc[k].strip()):
+            raise RollError(f"{w}.{k} is a command line" + (" (the oracle: the consumer's state check)"
+                                                             if k == "check" else ""))
+    for k in ("stop", "baseline", "prepare"):
+        if k in doc and not (isinstance(doc[k], str) and doc[k].strip()):
+            raise RollError(f"{w}.{k} is a command line")
+    wr = doc.get("while_running", True)
+    if not isinstance(wr, bool):
+        raise RollError(f"{w}.while_running is true or false, not {wr!r}")
+    if not wr and not doc.get("stop"):
+        raise RollError(f"{w}: while_running is false, so `stop` says how the from-version is stopped first")
+    left = doc.get("leftovers") or []
+    if not isinstance(left, list) or not all(isinstance(x, str) and x.strip() for x in left):
+        raise RollError(f"{w}.leftovers is a list of globs that must match nothing after the upgrade")
+    for k, (_, most) in IN_PLACE_BOUNDS.items():
+        v = doc.get(k)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v <= most):
+            raise RollError(f"{w}.{k} is seconds above 0 and at most {most}, not {v!r}")
+    setup = doc.get("setup") or []
+    if not isinstance(setup, list) or not all(isinstance(x, str) and x.strip() for x in setup):
+        raise RollError(f"{w}.setup is a list of commands")
     return doc
 
 

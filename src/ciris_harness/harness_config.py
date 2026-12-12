@@ -72,6 +72,7 @@ ENGINE_MODULES = (
     "log_gate",           # the log gate (H6): named logs read for deny lines after a mesh, a roll or a leg
     "with_ai",            # the with-AI first run's model: its provider's named secret, present and taken, or why not
     "fixture",            # a roll's home from a URL fixture, and a run's home packed as a fixture
+    "roll_leg",           # mode roll on a platform leg: the host runs the from-version, the consumer's upgrade replaces it
 )
 #: The package the engine modules live in.
 ENGINE_PACKAGE = "ciris_harness"

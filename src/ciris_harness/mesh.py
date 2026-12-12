@@ -176,6 +176,9 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
         doc = spec.get("roll")
         if not doc:
             return {"verdict": "error", "failure": "mode roll needs `roll:` in the run spec"}
+        if rl.in_place(doc):
+            return {"verdict": "unimplemented", "failure": "an in-place roll (`roll.upgrade`) runs on a platform "
+                    "leg, whose host runs the from-version: name the leg with the `platforms` input"}
         name = doc.get("component", "server")
         installed = installer(idents, work, local=local)
         frm = None
