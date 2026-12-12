@@ -673,6 +673,8 @@ class Churn:
         self.lock = threading.Lock()
         self.peers: list = []
         self.kept: dict = {}
+        #: node key -> the throwaway that had it: a key seen twice is not a new identity (arrive)
+        self.keys_seen: dict = {}
         self.canonical = is_canonical(s)
         if self.canonical != (seat is None):
             raise native.NativeError(f"{NAME}: reach {s.get('reach')!r} with "
@@ -733,6 +735,13 @@ class Churn:
         if st not in (200, 201):
             raise native.NativeError(f"{n.name}: announce answered {st}")
         who = n.node_code().get("key_id") or ""
+        # A throwaway is a NEW identity. A key an earlier peer already had would read as arrived the moment it
+        # announced (the seat knows the key from before), whether or not this peer ever reached the seat.
+        with self.lock:
+            if who in self.keys_seen:
+                raise native.NativeError(f"{n.name}: node key {who!r} was an earlier peer's ({self.keys_seen[who]}); "
+                                         "its arrival at the seat cannot be told apart from that peer's")
+            self.keys_seen[who] = n.name
         native.wait_for(f"{n.name} known to the seat", lambda: self.http(
             "GET", f"{self.seat.url}/v1/federation/peers/{who}", timeout=10)[0] == 200,
             self.s["arrive_timeout_s"], every=2.0)

@@ -57,7 +57,7 @@ def test_a_pair_boots_canonical_first_claims_its_people_and_carries_the_ttl(bina
         assert boots(can)[0]["argv"][-2:] == ["--bootstrap", "none"]
         assert boots(alice)[0]["argv"][-1] == can.transport
         assert boots(bob)[0]["argv"][-1] == f"{can.transport},{alice.transport}"
-        assert boots(bob)[0]["forwarders"] == f"node-{can.port}"
+        assert boots(bob)[0]["forwarders"] == (can.home / "node_key_id").read_text(encoding="utf-8")   # its own key
         for n in m.nodes.values():
             assert native.PROVIDER_PORTS[0] <= n.port <= native.PROVIDER_PORTS[1]
             assert str(n.home).startswith(str(tmp_path / "w"))
