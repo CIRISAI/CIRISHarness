@@ -98,6 +98,15 @@ def _legs(value) -> list:
     return [str(e.get("name") or e.get("platform")) for e in doc if isinstance(e, dict)] if isinstance(doc, list) else []
 
 
+def _cross_chunks(value) -> list:
+    """The names of the mesh chunks that are nodes of a dial across runners (they carry `cross`)."""
+    try:
+        doc = json.loads(str(value or "").strip() or "[]")
+    except ValueError:
+        return []
+    return [str(e["chunk"]) for e in doc if isinstance(e, dict) and e.get("cross")] if isinstance(doc, list) else []
+
+
 def _unaccounted(docs: dict, results: dict, planned: dict) -> list:
     """Each platform leg resolve planned has a record, and an A/B run its comparison. A leg whose runner was lost
     leaves the job `failure`, and another leg's red record would otherwise stand in for it; in an A/B run two legs
@@ -110,6 +119,14 @@ def _unaccounted(docs: dict, results: dict, planned: dict) -> list:
             if leg not in seen:
                 out.append({"file": f"(leg {leg})", "command": "platform", "verdict": "error",
                             "why": f"resolve planned the leg {leg} and no record of it came back"})
+    if results.get("mesh") not in (None, "skipped"):
+        # a dial across runners' node chunks (crossdial.py): one runner each, known by the chunk's name
+        seen = {str((d.get("chunk") or {}).get("chunk")) for d in docs.values()
+                if d.get("command") == "mesh" and isinstance(d.get("chunk"), dict)}
+        for c in _cross_chunks(planned.get("mesh")):
+            if c not in seen:
+                out.append({"file": f"(chunk {c})", "command": "mesh", "verdict": "error",
+                            "why": f"resolve planned the node chunk {c} and no record of it came back"})
     if is_planned(planned.get("ab", "false")) and results.get("platform") not in (None, "skipped") and not any(
             d.get("command") == "ab" for d in docs.values()):
         out.append({"file": "(ab comparison)", "command": "ab", "verdict": "error",

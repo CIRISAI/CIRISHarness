@@ -396,8 +396,12 @@ class RemoteExecutor:
 class Worker:
     """Runs on the device's machine: performs the steps the coordinator writes for it, in order."""
 
-    def __init__(self, rv: Rendezvous, run: str, device: str, driver: dr.DeviceDriver, poll: float = 1.0):
+    def __init__(self, rv: Rendezvous, run: str, device: str, driver: dr.DeviceDriver | None, poll: float = 1.0,
+                 executor=None):
+        """`driver` is an app's DeviceDriver; `executor` (an api_device.ApiDevice: a bare node) takes its place for
+        a device that is not an app (crossdial.py)."""
         self.rv, self.run, self.device, self.driver, self.poll = rv, run, device, driver, poll
+        self.executor = executor
         self.done: dict[int, tuple[int, dict]] = {}
 
     def _k(self, *parts) -> str:
@@ -426,7 +430,7 @@ class Worker:
             if doc.get("op") == "stop":
                 return True
             step = step_of(doc["step"])
-            ex = LocalExecutor(self.driver)
+            ex = self.executor or LocalExecutor(self.driver)
             res = ex.execute(step, doc.get("values") or {}, doc.get("op", "do"))
             self.done[n] = (doc.get("attempt", 0), res)
             self.rv.put(self._k("result", n), res)

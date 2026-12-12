@@ -144,11 +144,12 @@ CEILING_S = {"boot": capped.BRINGUP_MINUTES * 60, "install": capped.BRINGUP_MINU
 #: The first run's limit, before the mesh deadline cuts it shorter.
 FIRST_RUN_LIMIT_S = 30 * 60
 #: Modes a platform leg runs; every other mode is `unimplemented` on a leg.
-LEG_MODES = ("run", "suite", "scene", "roll")
+LEG_MODES = ("run", "suite", "scene", "roll", "dial")
 DECLARATION_VERSION = 1
 DECLARATION_KEYS = {"harness_legs", "java", "legs"}
 LEG_KEYS = {"build", "cwd", "why", "limits"}
-SUITE_KEYS = {"cmd", "legs", "report", "timeout_minutes", "says", "format", "redact", "needs"}
+SUITE_KEYS = {"cmd", "legs", "report", "timeout_minutes", "says", "format", "redact", "needs", "outputs",
+              "inputs"}
 #: How a leg suite's verdict is read: its exit code, or its report by the mesh's formats (suite.FORMATS).
 EXIT_FORMAT = su.EXIT
 LEG_FORMATS = (EXIT_FORMAT, *su.FORMATS)
@@ -452,7 +453,8 @@ class LegRun:
                  limits: Optional[dict] = None, root: Optional[Path] = None,
                  command: Optional[Callable] = None, now: Callable[[], float] = time.monotonic,
                  capture_dir: Optional[Path] = None, media_fetch: Optional[Callable] = None,
-                 rendezvous=None, address: Optional[dict] = None, log_gate: Optional[lg.Gate] = None):
+                 rendezvous=None, address: Optional[dict] = None, log_gate: Optional[lg.Gate] = None,
+                 nat_reader: Optional[Callable] = None):
         self.host, self.leg, self.req, self.clock = host, leg, req, clock
         #: the consumer's log gate (log_gate.py); its `legs:` logs are measured at the node and read before teardown
         self.log_gate = log_gate
@@ -465,6 +467,8 @@ class LegRun:
         #: a cross-runner scene's mailbox (crossrun.mailbox from HARNESS_RENDEZVOUS; a fake in tests) and its address
         self.address = address if address is not None else json.loads(os.environ.get("HARNESS_RENDEZVOUS") or "{}")
         self.rendezvous = rendezvous
+        #: (node_url, token) -> the node's direct-link count (card_reach.direct_links; a fake in tests)
+        self.nat_reader = nat_reader
         self.limits = {**LIMITS_S[leg.kind], **(limits or {})}
         self.command, self.now = command, now
         self.steps: list[StepResult] = []
@@ -655,6 +659,8 @@ class LegRun:
             from ciris_harness import roll_leg  # noqa: PLC0415
             roll_leg.run(self)
             return
+        if r.mode == "dial" and not self.run_dial():
+            return
         if r.mode == "run":
             if not r.target:
                 self.mode.append({"name": "first run", "verdict": "error", "seconds": 0,
@@ -706,18 +712,27 @@ class LegRun:
                 self.mode.append({"name": f"suite {name}", "verdict": "fail", "seconds": 0,
                                   "detail": f"not run: it needs {unmet}, which did not pass"})
                 continue
+            vals, consumed, missing = self._inputs(name, s, values)
+            if missing:
+                self.mode.append({"name": f"suite {name}", "verdict": "error", "seconds": 0, "consumed": consumed,
+                                  "detail": f"not run: input(s) {missing} were never published by another device "
+                                            "(crossdial.collect)"})
+                continue
             try:
-                argv = expand(s["cmd"], values)
+                argv = expand(s["cmd"], vals)
             except DeclarationError as e:
                 self.mode.append({"name": f"suite {name}", "verdict": "error", "seconds": 0, "detail": str(e)})
                 continue
             cap = float(s.get("timeout_minutes") or capped.CAP_MINUTES) * 60
             res = self._run(f"suite {name}", argv, self._remaining(cap), self.leg.evidence / f"suite-{name}.log")
-            res = self._read_report(s, res, values)
+            res = self._read_report(s, res, vals)
+            self._outputs(name, s, vals, res, consumed)
             self.mode.append(res)
             if res["verdict"] == "pass":
                 passed.add(name)
             self.write()
+        if r.mode == "dial":
+            self._nat_row()
         if not r.suites and r.mode == "suite":
             self.mode.append({"name": "suites", "verdict": "error", "seconds": 0,
                               "detail": "mode `suite`, and the run spec declares no suite for this leg "
@@ -861,6 +876,112 @@ class LegRun:
         if r.strictness != "strict":
             argv.append("--lenient")
         return argv
+
+    # ── a dial across runners (crossdial.py) ────────────────────────────────
+
+    def _spec_doc(self) -> dict:
+        from ciris_harness import run_spec  # noqa: PLC0415
+        try:
+            return run_spec.load(self.root / self.req.spec) if self.req.spec else {}
+        except run_spec.SpecError:
+            return {}
+
+    def run_dial(self) -> bool:
+        """Mode `dial` on a leg: this leg's device of a dial across runners. With a card plan, the coordinator leg
+        walks it (`dial run`, the other devices through the mailbox) and a worker leg performs its own steps
+        (`worker`); then the leg's suites. False: the leg goes no further (the row says why)."""
+        from ciris_harness import crossdial  # noqa: PLC0415
+        from ciris_harness import crossrun  # noqa: PLC0415
+        r = self.req
+        if not r.cross:
+            self.mode.append({"name": "dial", "verdict": "unimplemented", "seconds": 0,
+                              "detail": "a dial on platform legs runs across runners, and this leg was given no "
+                                        f"place in one: {crossrun.NO_SECRET}"})
+            return False
+        if not r.cross.get("plan"):
+            return True                              # no destinations: the suites do the work, with their values
+        x = r.cross
+        try:
+            where = ["--rendezvous", crossrun.address(self.address), "--token-env", crossrun.TOKEN_ENV,
+                     "--run", x["run"]]
+        except crossrun.CrossError as e:
+            self.mode.append({"name": "dial", "verdict": "error", "seconds": 0, "detail": str(e)})
+            return False
+        if x["role"] == "coordinator":
+            self.leg.work.mkdir(parents=True, exist_ok=True)
+            dial_file = self.leg.work / "dial.json"
+            dial_file.write_text(json.dumps(crossdial.dial_doc(self._spec_doc())), encoding="utf-8")
+            devices = {d: ({"test_url": self.leg.test_url, "node_url": self.leg.node_url} if d == x["device"]
+                           else {"remote": True}) for d in x["devices"]}
+            dev_file = self.leg.work / "devices.json"
+            dev_file.write_text(json.dumps(devices), encoding="utf-8")
+            argv = [sys.executable, "-m", "ciris_harness", "dial", "run", str(dial_file), "--devices", str(dev_file),
+                    *where, "--record", str(self.records / f"dial-{self.leg.platform}.json")]
+            if r.spec:
+                argv += ["--spec", r.spec]
+            if r.strictness != "strict":
+                argv.append("--lenient")
+            name = "dial (coordinator)"
+        else:
+            argv, name = self._cross_argv(), "dial (worker)"
+        res = self._run(name, argv, self._remaining(FIRST_RUN_LIMIT_S), self.leg.evidence / "dial.log")
+        self.mode.append(res)
+        self.write()
+        if res["verdict"] != "pass":
+            for n in r.suites:
+                self.mode.append({"name": f"suite {n}", "verdict": "fail", "seconds": 0,
+                                  "detail": "not run: the dial did not get through, so there is no state to run it in"})
+            return False
+        return True
+
+    def _exchange(self):
+        from ciris_harness import crossrun  # noqa: PLC0415
+        return self.rendezvous or crossrun.mailbox(self.address)
+
+    def _inputs(self, name: str, s: dict, values: dict) -> tuple:
+        """The suite's slots, with `{device}`, `{inputs}` and `{outputs}`; its inputs waited for (crossdial.collect)."""
+        from ciris_harness import crossdial  # noqa: PLC0415
+        box = self.leg.work / "exchange" / name
+        vals = {**values, "device": self.req.device, "inputs": str(box / "in"), "outputs": str(box / "out")}
+        (box / "out").mkdir(parents=True, exist_ok=True)
+        names = list(s.get("inputs") or [])
+        if not names:
+            return vals, {}, []
+        if not self.req.cross:
+            return vals, {}, names
+        x = self.req.cross
+        got, missing = crossdial.collect(self._exchange(), x["run"], names, sorted(x["devices"]), x["device"],
+                                         box / "in", min(crossdial.INPUT_WAIT_S, self._remaining(1e9)))
+        return vals, got, missing
+
+    def _outputs(self, name: str, s: dict, vals: dict, res: dict, consumed: dict) -> None:
+        from ciris_harness import crossdial  # noqa: PLC0415
+        if consumed:
+            res["consumed"] = consumed
+        names = list(s.get("outputs") or [])
+        if not names:
+            return
+        if not self.req.cross:
+            res.update(verdict="error", detail=res.get("detail", "") + "; `outputs` need a dial across runners")
+            return
+        x = self.req.cross
+        done, bad = crossdial.publish(self._exchange(), x["run"], x["device"], Path(vals["outputs"]), names,
+                                      rr.env_secrets(os.environ))
+        res["published"] = done
+        if bad:
+            res.update(verdict=su.worst([res["verdict"], "error"]),
+                       detail=res.get("detail", "") + "; " + "; ".join(bad))
+
+    def _nat_row(self) -> None:
+        from ciris_harness import crossdial  # noqa: PLC0415
+        claim = (self._spec_doc().get("nat") or {}).get("claim")
+        if not claim:
+            return
+        log = self.leg.info.get("node_log") or self.leg.vars.get("node_log")
+        facts = [crossdial.nat_facts(self.req.device or self.leg.platform, self.leg.node_url,
+                                     log_path=Path(log) if log else None, reader=self.nat_reader)]
+        self.mode.append(crossdial.nat_row(facts, claim))
+        self.write()
 
     def _capture_rows(self, run_verdict: str) -> None:
         """The rows the capture adds to the leg record: stills (when this leg's device has moments), clips."""

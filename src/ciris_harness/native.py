@@ -444,7 +444,9 @@ class NativeMesh:
         base = {k: v for k, v in self.base_env.items() if k != "CIRIS_NODE_IDENTITY_TTL_S"}
         return self.clock.node_env({**base, "RUST_LOG": self.rust_log})
 
-    def add(self, spec: dict, claim: Optional[bool] = None) -> NativeNode:
+    def add(self, spec: dict, claim: Optional[bool] = None, shipped: bool = False) -> NativeNode:
+        """Boot one node of the topology. `shipped`: started as a shipped install starts, with no `--bootstrap`, so
+        it dials the canonical (a node of a dial across runners, crossdial.py; peer_churn's canonical mode)."""
         name = spec["id"]
         if name in self.nodes:
             raise NativeError(f"node {name} is already in the mesh")
@@ -456,7 +458,7 @@ class NativeMesh:
         n = NativeNode(name, self.binary, home, self.ports.take(), self.work / "nodes" / name / "node.log",
                        canonical=canonical, dial=list(dict.fromkeys(upstream + extra)),
                        claim=bool(spec.get("claim", not canonical)) if claim is None else claim,
-                       hidden=bool(spec.get("hidden")))
+                       hidden=bool(spec.get("hidden")), shipped=shipped)
         if not canonical:
             keys = [c.node_key_id or c.node_code().get("key_id") for c in self.canonicals]
             if any(keys):

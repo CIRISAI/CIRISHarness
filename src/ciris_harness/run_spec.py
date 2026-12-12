@@ -44,7 +44,7 @@ KEYS = {
     "duration_minutes": "check",
     "schedule": "check", "repeat": "admit", "seed": "admit", "content": "check", "media": "check",
     "pace": "check", "beats": "check", "capture": "check", "ab": "check", "outputs": "admit", "stills": "check",
-    "fixture_out": "check",
+    "fixture_out": "check", "nat": "check",
 }
 DEVICE_KEYS = {"platform", "destination", "answers", "of", "mode", "texts", "bindings", "media", "window", "person",
                "display_name", "api"}
@@ -132,6 +132,11 @@ def validate(doc, where: str = "run spec") -> dict:
     try:
         scene.validate(doc, where)
     except scene.SceneError as e:
+        raise SpecError(str(e)) from None
+    from ciris_harness import crossdial  # noqa: PLC0415
+    try:
+        crossdial.validate(doc, where)
+    except crossdial.DialAcross as e:
         raise SpecError(str(e)) from None
     if "ab" in doc:
         from ciris_harness import ab  # noqa: PLC0415
