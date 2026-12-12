@@ -377,7 +377,8 @@ def _fixture_into(out: dict, spec: dict, work: Path, env: dict) -> None:
     meta = {"home": want["home"], "components": comp.from_env(env), "commit": env.get("GITHUB_SHA") or None,
             "repository": env.get("GITHUB_REPOSITORY") or None, "run": env.get("GITHUB_RUN_ID") or None}
     try:
-        doc = fxm.pack(fxm.home_of(work, want["home"]), work / "fixture", want["name"],
+        named = {n: p for r in out.get("suites") or [] for n, p in (r.get("homes") or {}).items()}
+        doc = fxm.pack(fxm.home_of(work, want["home"], named), work / "fixture", want["name"],
                        created=td.registered_homes(work), work=work,
                        exclude=want.get("exclude", list(fxm.DEFAULT_EXCLUDE)), meta=meta)
         out["fixture_out"] = {"status": "packed", **doc}
