@@ -18,7 +18,7 @@ on:
   schedule: [{cron: "30 3 * * *"}]
 jobs:
   qa:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.5.0
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.5.1
     # contents: read is all the harness asks for. A scene across runners (crossrun.py) needs a mailbox issue in this
     # repository; its token is the secret HARNESS_RENDEZVOUS_TOKEN below (a fine-grained token: Issues read and write
     # on this repository only), handed only to the steps that open, use and close that issue. Leave it unset and a

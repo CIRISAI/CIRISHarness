@@ -8,7 +8,7 @@ on:
       platforms: {type: string, default: "android ios linux", description: "the legs; each runs twice"}
 jobs:
   ab:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.5.0
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.5.1
     permissions: {contents: read}
     with:
       spec: ux_refactor_ab
