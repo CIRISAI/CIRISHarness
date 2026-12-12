@@ -69,6 +69,19 @@ def test_a_seat_that_keeps_nothing_passes_with_every_reading_in_the_record(binar
     assert len(list((tmp_path / "w" / "churn").glob("*/node.log"))) == 6  # their logs stay for the record
 
 
+def test_every_throwaway_is_a_new_identity_and_a_repeated_key_is_refused(binary, tmp_path):
+    """The CI flake on PR #20 (53 bytes per peer, not 64): the stub's key was its port, a later peer took a port an
+    earlier one gave back, the seat already knew that key, and the peer "arrived" before its own session reached the
+    seat. Each home now has its own key; and a key seen twice is refused, never counted as an arrival."""
+    rec = go(binary, tmp_path / "w")
+    keys = [p["key_id"] for p in rec["peers"]]
+    assert len(set(keys)) == 6 and len({p["port"] for p in rec["peers"]}) < 6       # ports reused, keys never
+    assert rec["readings"][-2]["sessions"]["started"] == rec["arrived"] == 6         # the seat saw every arrival
+    rec = go(binary, tmp_path / "w2", extra_env={"STUB_KEY_ID": "node-same"})
+    assert rec["verdict"] == "error" and rec["arrived"] == 1
+    assert any("was an earlier peer's" in e and "cannot be told apart" in e for e in rec["errors"])
+
+
 def test_a_seat_that_keeps_each_session_fails_naming_kib_per_peer(binary, tmp_path):
     rec = go(binary, tmp_path / "w", mem="grow")
     assert rec["verdict"] == "fail"
