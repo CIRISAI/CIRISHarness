@@ -18,10 +18,11 @@ def spec(**kw):
 
 def test_a_spec_with_every_key_the_requirements_name_is_admitted():
     doc = spec(says="x", components={"server": "build:.", "client": "none"}, topology="pair", reach="local",
-               nodes={}, suites={}, faults={}, model={}, log_gate={}, budget={}, known_red="k.yaml",
+               nodes={}, suites={}, faults={}, model={}, log_gate="gates/log.yaml", budget={}, known_red="k.yaml",
                duration_minutes=20, schedule=[], repeat=2, content={}, media=[], pace={}, capture="none", ab={})
     assert rs.validate(doc) is doc
     assert "faults" in rs.unused(doc) and "components" not in rs.unused(doc) and "suites" not in rs.unused(doc)
+    assert "log_gate" not in rs.unused(doc)
 
 
 def test_display_names_are_recorded_and_unimplemented_with_their_reason():

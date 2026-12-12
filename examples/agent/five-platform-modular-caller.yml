@@ -41,7 +41,14 @@
 # What the harness does NOT replace here: the `ios-bundle` job (refresh-ios-substrate.yml, a reusable workflow of
 # the agent's own, called with `secrets: inherit`, which the harness never does); the iOS leg's hook fetches the
 # substrate itself instead (the workflow's own fallback). The gallery job stays the agent's (its chat-<platform>.json
-# shape), reading the harness's evidence artifacts. The incidents gate stays inside the qa_runner (H6 decides).
+# shape), reading the harness's evidence artifacts.
+#
+# COVERED by the engine on every leg: the modules' results from the qa_runner's JSON report (the suite's
+# `format: agent`: per-module PASS, FAIL, SKIP as unimplemented, CANNOT CERTIFY as an error), and the incidents gate
+# (the manifest's `log_gate`, examples/agent/log_gate.json): {incidents_log} measured when the node starts, read
+# before teardown, an ERROR or CRITICAL line outside the allow list a fail naming the line, a missing log an error.
+# The qa_runner keeps its own gate as well, and its result reaches the record through the report. NOT COVERED: the
+# qa_runner's WARNING-flood rule.
 #
 # Pairing: the agent ran linux+android and macos+ios on one runner each; the harness runs one leg per runner, so
 # five runners instead of three, and two macOS runners instead of one (resolve's matrix, requirements §2.4 item 5).

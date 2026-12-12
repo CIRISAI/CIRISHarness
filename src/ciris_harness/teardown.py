@@ -6,7 +6,9 @@ Whatever started something registered it in `<work>/harness-state.json` (`regist
   1. signs every registered session out (`POST <node>/v1/auth/logout`, as card_reach.sign_out does);
   2. SIGTERMs each registered process group and SIGKILLs what is left after the grace (30 s, as CIRISServer's
      harness/native/mesh.py does);
-  3. deletes the registered homes, and only those under the work directory or $RUNNER_TEMP (a home anywhere else
+  3. stops and removes the registered docker containers (`docker rm -f`), by name, or every container carrying a
+     label (`label=<key>[=<value>]`); with no `docker` on the runner each is named as an error;
+  4. deletes the registered homes, and only those under the work directory or $RUNNER_TEMP (a home anywhere else
      is named and left alone: teardown never deletes outside the run's own space).
 A cancelled job still runs `always()` steps; a lost runner takes its processes with it. Either way the network side
 is left to the identity TTL (capped.py). Every action and its outcome goes in `<work>/teardown.json`.
@@ -36,9 +38,10 @@ _LOCK = threading.RLock()
 def _state(work: Path) -> dict:
     p = Path(work) / STATE
     if not p.is_file():
-        return {"pgids": [], "homes": [], "sessions": []}
+        return {"pgids": [], "homes": [], "sessions": [], "containers": []}
     doc = json.loads(p.read_text(encoding="utf-8"))
-    return {"pgids": doc.get("pgids") or [], "homes": doc.get("homes") or [], "sessions": doc.get("sessions") or []}
+    return {"pgids": doc.get("pgids") or [], "homes": doc.get("homes") or [], "sessions": doc.get("sessions") or [],
+            "containers": doc.get("containers") or []}
 
 
 def _save(work: Path, doc: dict) -> None:
@@ -65,6 +68,59 @@ def register_session(work: Path, node_url: str, token: str) -> None:
         doc = _state(work)
         doc["sessions"].append({"node_url": node_url, "token": token})
         _save(work, doc)
+
+
+def register_containers(work: Path, selectors) -> None:
+    """Docker containers a suite starts: a name, or `label=<key>[=<value>]` for every container carrying it."""
+    with _LOCK:
+        doc = _state(work)
+        doc["containers"] += [str(s) for s in selectors if str(s) not in doc["containers"]]
+        _save(work, doc)
+
+
+def _docker(args: list, timeout: float = 60) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(["docker", *args], 124, "", f"docker {' '.join(args)} did not answer "
+                                                                       f"in {timeout:.0f} s")
+    except OSError as e:
+        return subprocess.CompletedProcess(["docker", *args], 127, "", f"docker did not run ({e})")
+
+
+def docker_present(path: Optional[str] = None) -> bool:
+    return shutil.which("docker", path=path) is not None
+
+
+def remove_containers(selectors, docker: Optional[Callable] = None) -> list:
+    """`docker rm -f` each container named, or carrying the label; one row per selector. Never raises."""
+    if not selectors:
+        return []
+    if docker is None:
+        if not docker_present():
+            return [{"container": s, "result": "error: containers were declared, and docker is not on this runner"}
+                    for s in selectors]
+        docker = _docker
+    out = []
+    for s in selectors:
+        if s.startswith("label="):
+            got = docker(["ps", "-aq", "--filter", s])
+            ids = (got.stdout or "").split()
+            if got.returncode != 0:
+                res = f"error: docker ps exited {got.returncode}: {(got.stderr or '').strip()[-200:]}"
+            elif not ids:
+                res = "none left"
+            else:
+                rm = docker(["rm", "-f", *ids])
+                res = (f"removed {len(ids)}" if rm.returncode == 0 else
+                       f"error: docker rm exited {rm.returncode}: {(rm.stderr or '').strip()[-200:]}")
+        else:
+            rm = docker(["rm", "-f", s])
+            err = (rm.stderr or "").strip()
+            res = "removed" if rm.returncode == 0 else "already gone" if "No such container" in err else \
+                f"error: docker rm exited {rm.returncode}: {err[-200:]}"
+        out.append({"container": s, "result": res})
+    return out
 
 
 def _logout(node_url: str, token: str) -> str:
@@ -153,12 +209,13 @@ def _alive(pgid: int) -> bool:
 
 
 def teardown(work: Path, grace: float = GRACE_S, logout: Callable[[str, str], str] = _logout,
-             roots: Optional[list] = None, sleep: Callable[[float], None] = time.sleep) -> dict:
+             roots: Optional[list] = None, sleep: Callable[[float], None] = time.sleep,
+             docker: Optional[Callable] = None) -> dict:
     work = Path(work)
     doc = _state(work)
     roots = [Path(r).resolve() for r in (roots if roots is not None else
                                          [work, *([os.environ["RUNNER_TEMP"]] if os.environ.get("RUNNER_TEMP") else [])])]
-    out: dict = {"sessions": [], "processes": [], "homes": []}
+    out: dict = {"sessions": [], "processes": [], "containers": [], "homes": []}
     for s in doc["sessions"]:
         out["sessions"].append({"node_url": s["node_url"], "result": logout(s["node_url"], s["token"])})
     if doc["pgids"] and not hasattr(os, "killpg"):
@@ -187,6 +244,7 @@ def teardown(work: Path, grace: float = GRACE_S, logout: Callable[[str, str], st
                     pass
                 except PermissionError as e:
                     x["result"] += f", SIGKILL refused ({e})"
+    out["containers"] = remove_containers(doc["containers"], docker)
     for h in doc["homes"]:
         hp = Path(h).resolve()
         if not any(r in hp.parents for r in roots):          # strictly inside the run's own space
@@ -206,7 +264,11 @@ def main(argv: Optional[list] = None) -> int:
     args = ap.parse_args(argv)
     out = teardown(Path(args.work), args.grace)
     print(f"teardown: {len(out['sessions'])} session(s) signed out, {len(out['processes'])} process group(s) "
-          f"stopped, {sum(1 for h in out['homes'] if h['result'] == 'deleted')} home(s) deleted")
+          f"stopped, {len(out['containers'])} container selector(s) removed, "
+          f"{sum(1 for h in out['homes'] if h['result'] == 'deleted')} home(s) deleted")
+    for c in out["containers"]:
+        if c["result"].startswith("error"):
+            print(f"teardown: container {c['container']}: {c['result']}")
     return 0
 
 

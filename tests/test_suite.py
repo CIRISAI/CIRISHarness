@@ -168,6 +168,8 @@ def test_setup_runs_before_the_clock_and_a_failing_setup_is_an_error(tmp_path):
     ({"cmd": "x", "report": "r", "format": "json", "ports": [5150, 5160]}, None),
     ({"cmd": "x", "report": "r", "format": "json", "ports": [80, 90]}, "`ports` is [lo, hi]"),
     ({"cmd": "x", "report": "r", "format": "json", "redact": "token"}, "`redact` is a list"),
+    ({"cmd": "x", "format": "json"}, "`report` is a non-empty string"),
+    ({"cmd": "x", "format": "exit", "report": ""}, "`report` is a non-empty string"),
 ])
 def test_each_refusal_of_a_suite_declaration_is_named(body, want):
     doc = {"harness_run": 1, "run": "x", "suites": {"s": body}}
@@ -213,3 +215,16 @@ def test_platform_suites_are_the_platform_legs_and_needs_name_earlier_mesh_suite
     spec["suites"]["b"]["needs"] = ["setup"]
     with pytest.raises(su.SuiteError, match=r"needs names \['setup'\], not mesh suites declared before it"):
         su.from_spec(spec)
+
+
+def test_format_exit_takes_the_exit_code_as_the_verdict_and_needs_no_report(tmp_path):
+    """Issue #13 B1, M1: a check that only exits 0 or 1 (pins agree; the staged tree equals the wheel) was an
+    `error` in the mesh, because a mesh suite had to name a report."""
+    def check(code: int) -> su.Suite:
+        return su.validate("pins", {"cmd": f"{sys.executable} -c \"print('pins differ'); raise SystemExit({code})\"",
+                                    "format": "exit"})
+    r, _ = go(check(0), tmp_path)
+    assert r["verdict"] == "pass" and r["exit"] == 0 and r["report_path"] is None
+    r, _ = go(check(1), tmp_path)
+    assert r["verdict"] == "fail" and r["why"].startswith("exit 1") and "pins differ" in r["why"]
+    assert run_spec.validate({"harness_run": 1, "run": "x", "suites": {"pins": {"cmd": "x", "format": "exit"}}})

@@ -50,7 +50,7 @@ def test_a_nodes_only_run_resolves_and_emits_one_mesh_chunk(consumer):
     out = go(consumer, spec="mesh", target="all")
     assert (out["host"], out["minutes"], out["ttl_s"]) == ("CIRISEdge", 30, (30 + 25) * 60)   # the spec's 30
     assert out["mesh"] == [{"chunk": "all", "mode": "run", "spec": "runs/mesh.yaml", "target": "all",
-                            "topology": "", "strictness": "strict", "include_known_red": False, "seed": ""}]
+                            "topology": "", "strictness": "strict", "include_known_red": False, "seed": "", "model": "mock"}]
     assert out["platform"] == []
     assert out["components"]["server"]["version"] == "v0.6.7"
     assert out["components"]["client"]["status"] == c.UNUSED                    # no platform: no client read

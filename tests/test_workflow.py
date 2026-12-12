@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 WF = ROOT / ".github" / "workflows" / "harness.yml"
 EXAMPLES = ROOT / "examples"
 MESH_JOBS = ("mesh", "platform")
+#: The model keys the mesh step's suites read (named one by one; the platform job has the same three).
+MODEL_KEYS = ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "DEEPINFRA_API_KEY")
 RETENTION_DAYS = 14
 
 
@@ -222,6 +224,17 @@ def mesh_problems(wf: dict) -> list[str]:
         out.append("the mesh job has no GH_TOKEN for release assets and fixtures")
     if any("secrets." in str(v) for v in (job.get("env") or {}).values()):
         out.append("the mesh job carries a secret")
+    for s in steps:
+        if s is not h and "secrets." in json.dumps(s):
+            out.append(f"a mesh step other than the suites' carries a secret: {s.get('name') or s.get('uses')}")
+    henv = h.get("env") or {}
+    named = {k: v for k, v in henv.items() if "secrets." in str(v)}
+    for k in MODEL_KEYS:
+        if str(named.get(k)).replace(" ", "") != f"${{{{secrets.{k}}}}}":
+            out.append(f"the mesh step does not receive {k} as its own named secret")
+    extra = sorted(set(named) - set(MODEL_KEYS))
+    if extra:
+        out.append(f"the mesh step receives secrets other than the model keys: {extra}")
     if "steps.v.outputs.known_red" not in str((wf["jobs"]["verdict"].get("outputs") or {}).get("known_red")):
         out.append("the verdict job does not publish known_red")
     return out
@@ -275,6 +288,14 @@ def test_each_mesh_job_rule_is_shown_red_once(wf):
     plant(lambda w: w["jobs"]["mesh"]["steps"].reverse(), "teardown runs before the mesh step")
     plant(lambda w: w["jobs"]["mesh"]["env"].pop("GH_TOKEN"), "no GH_TOKEN")
     plant(lambda w: w["jobs"]["mesh"]["env"].update(K="${{ secrets.OPENROUTER_API_KEY }}"), "carries a secret")
+    plant(lambda w: step(w, "teardown")["env"].update(K="${{ secrets.ANTHROPIC_API_KEY }}"),
+          "a mesh step other than the suites' carries a secret: Teardown")
+    plant(lambda w: step(w, "--kind mesh")["env"].pop("DEEPINFRA_API_KEY"),
+          "does not receive DEEPINFRA_API_KEY as its own named secret")
+    plant(lambda w: step(w, "--kind mesh")["env"].update(ANTHROPIC_API_KEY="${{ secrets.OPENROUTER_API_KEY }}"),
+          "does not receive ANTHROPIC_API_KEY as its own named secret")
+    plant(lambda w: step(w, "--kind mesh")["env"].update(MEDIA_TOKEN="${{ secrets.MEDIA_TOKEN }}"),
+          "receives secrets other than the model keys: ['MEDIA_TOKEN']")
     plant(lambda w: step(w, "--kind mesh")["env"].update(CHUNK="{}"), "not given its matrix chunk")
     plant(lambda w: w["jobs"]["verdict"]["outputs"].update(known_red="[]"), "does not publish known_red")
     plant(lambda w: w["jobs"]["mesh"]["steps"].pop(0), "does not run in the consumer's checkout")
@@ -296,3 +317,15 @@ def test_the_server_and_agent_examples_are_suite_and_roll_callers_whose_specs_th
         (job,) = load(p)["jobs"].values()
         # contents read only: the reusable workflow's token is contents read whatever a caller grants
         assert job["with"]["mode"] == "roll" and job["permissions"] == {"contents": "read"}
+
+
+def test_a_run_that_holds_no_mesh_does_not_queue_behind_the_repository_s_mesh(wf):
+    """Issue #13 decision 6: the modes outside MESH_MODES take a group of their own run; every mesh mode (and an
+    empty or unknown mode) keeps the one queued group per repository."""
+    group = str(wf["concurrency"]["group"])
+    m = re.search(r"contains\(fromJSON\('(\[[^']*\])'\), inputs\.mode\)", group)
+    assert m, group
+    assert set(json.loads(m.group(1))) == set(r.MODES) - set(r.MESH_MODES) == {"gate", "plan"}
+    assert "format('harness-mesh-{0}', github.repository)" in group and group.rstrip("} ").endswith(
+        "format('harness-mesh-{0}', github.repository)")
+    assert "github.run_id" in group.split("||")[0] and "github.run_id" not in group.split("||")[1]

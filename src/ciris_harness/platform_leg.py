@@ -40,9 +40,20 @@ THE MODE, after `entry`. `run`: the engine's own first run to the destination `t
 `cmd` is an argv (never a shell line) whose `{placeholders}` are this leg's: `{python}`, `{platform}`, `{kind}`,
 `{test_url}`, `{node_url}`, `{work}`, `{evidence}`, `{records}`, `{target}`, `{model}`, plus whatever the host put
 in `leg.vars`; a token that is exactly `{name*}` becomes the value's words, one argument each (a module list).
-`needs: [<suite>]` runs a suite only when those passed. Exit 0 is pass, anything else fail, its limit a TIMEOUT.
+`needs: [<suite>]` runs a suite only when those passed. Its limit is a TIMEOUT (an `error`).
+
+A LEG SUITE'S VERDICT is read as the mesh's suites read theirs (suite.read_report): `format:` is `native`, `agent`,
+`junit` or `json`, with `report:` naming the file (a glob; the newest match), and its per-case results go into the
+leg's record (`tests`, and the agent's `incidents`), redacted by key, by value and by the suite's `redact:` names.
+`format: exit` says the exit code is the verdict (exit 0 pass, anything else fail); it is the default when no
+`report:` is named. A `report:` with no `format:` is refused (say which), and a report format with no `report:` is
+refused. A named report that is not there after the suite is an `error`, with the suite's last lines.
 Any other mode is `unimplemented` by name, never a pass, and so is `run` with a model other than `mock`: the
 engine's card first run drives the node-only wizard, and the with-AI one needs the agent installed (the `ai` job).
+
+THE LOG GATE (log_gate.py). When the consumer declares one with `legs:` logs, each of those that exists as the
+mesh clock starts is measured, and before teardown what was written after that is read for deny lines (the
+record's `log gate` row: a deny line `fail`, a log it could not read `error`). Its slots are the leg suites'.
 
 THE RECORD is written after every step, so a leg killed mid-step (the job's limit, a lost runner) still leaves a
 record that names the step it was in, as an `error`. The board line is one line a reader scans five of.
@@ -83,7 +94,10 @@ from ciris_harness import components as comp
 from ciris_harness import fetch_retry
 from ciris_harness import harness_config as hc
 from ciris_harness import harness_ports as ports
+from ciris_harness import log_gate as lg
+from ciris_harness import run_record as rr
 from ciris_harness import stills
+from ciris_harness import suite as su
 
 PLATFORMS = ("linux", "windows", "macos", "android", "ios")
 #: The directory this engine is imported from, so a command the leg starts runs the same engine.
@@ -118,6 +132,9 @@ DECLARATION_VERSION = 1
 DECLARATION_KEYS = {"harness_legs", "java", "legs"}
 LEG_KEYS = {"build", "cwd", "why", "limits"}
 SUITE_KEYS = {"cmd", "legs", "report", "timeout_minutes", "says", "format", "redact", "needs"}
+#: How a leg suite's verdict is read: its exit code, or its report by the mesh's formats (suite.FORMATS).
+EXIT_FORMAT = su.EXIT
+LEG_FORMATS = (EXIT_FORMAT, *su.FORMATS)
 
 PASS, FAIL, TIMEOUT, UNIMPLEMENTED, ERROR = "pass", "fail", "timeout", "unimplemented", "error"
 #: A step's outcome as one of the four statuses: a timeout is the harness not getting an answer, an error.
@@ -282,6 +299,7 @@ def platform_suites(spec: Optional[dict], platform: str) -> dict:
             raise DeclarationError(f"suites.{name}.legs is `all` or a list of {list(PLATFORMS)}, not {legs!r}")
         if not isinstance(s.get("cmd"), str) or not s["cmd"].strip():
             raise DeclarationError(f"suites.{name}.cmd is a command line")
+        _check_report(name, s)
         needs = s.get("needs") or []
         known = list((spec or {}).get("suites") or {})
         if not isinstance(needs, list) or not set(needs) <= set(known[:known.index(name)]):
@@ -289,6 +307,27 @@ def platform_suites(spec: Optional[dict], platform: str) -> dict:
         if legs == "all" or platform in legs:
             out[name] = s
     return out
+
+
+def _check_report(name: str, s: dict) -> None:
+    """`format` and `report` of a leg suite: `exit` (the default without a report), or a report format with the
+    report it reads. A report named with no format is refused, so a report is never silently left unread."""
+    fmt, report = s.get("format"), s.get("report")
+    if report is not None and (not isinstance(report, str) or not report.strip()):
+        raise DeclarationError(f"suites.{name}.report is a path or a glob, not {report!r}")
+    if fmt is None:
+        if report is not None:
+            raise DeclarationError(f"suites.{name}: `report` is named and `format` is not; say how it is read "
+                                   f"({list(su.FORMATS)}), or `format: {EXIT_FORMAT}` to keep the exit code as "
+                                   "the verdict")
+        return
+    if fmt not in LEG_FORMATS:
+        raise DeclarationError(f"suites.{name}.format is one of {list(LEG_FORMATS)}, not {fmt!r}")
+    if fmt != EXIT_FORMAT and report is None:
+        raise DeclarationError(f"suites.{name}: format {fmt} reads a report, and no `report` is named")
+    red = s.get("redact") or []
+    if not isinstance(red, list) or not all(isinstance(x, str) and x for x in red):
+        raise DeclarationError(f"suites.{name}.redact is a list of member names")
 
 
 # ─── running a command the leg asked for (the first run, a suite) ────────────
@@ -383,8 +422,11 @@ class LegRun:
                  limits: Optional[dict] = None, root: Optional[Path] = None,
                  command: Optional[Callable] = None, now: Callable[[], float] = time.monotonic,
                  capture_dir: Optional[Path] = None, media_fetch: Optional[Callable] = None,
-                 rendezvous=None, address: Optional[dict] = None):
+                 rendezvous=None, address: Optional[dict] = None, log_gate: Optional[lg.Gate] = None):
         self.host, self.leg, self.req, self.clock = host, leg, req, clock
+        #: the consumer's log gate (log_gate.py); its `legs:` logs are measured at the node and read before teardown
+        self.log_gate = log_gate
+        self._gate_base: dict = {}
         self.records, self.root = Path(records), Path(root) if root else Path.cwd()
         #: where the leg's stills (and clips) go; uploaded as its own artifact, never under the records
         self.capture_dir = Path(capture_dir) if capture_dir else self.records.parent / "capture"
@@ -451,6 +493,7 @@ class LegRun:
     def step(self, name: str) -> StepResult:
         limit = float(self.limits[name])
         if name == CLOCK_STEP:
+            self._gate_base = lg.baseline(self.log_gate, "legs", self._values())
             self.clock.start()
             env = self.clock.node_env()
             self.leg.node_env = {capped.IDENTITY_TTL_ENV: env[capped.IDENTITY_TTL_ENV]}
@@ -509,6 +552,45 @@ class LegRun:
         return {"name": name, "verdict": "pass" if rc == 0 else ("error" if rc == 127 else "fail"),
                 "outcome": PASS if rc == 0 else FAIL, "seconds": secs, "log": str(log), "rc": rc,
                 "detail": "exit 0" if rc == 0 else f"exit {rc}: {tail[-600:]}"}
+
+    def _read_report(self, s: dict, res: dict, values: dict) -> dict:
+        """The suite's verdict from its report, when its format reads one (suite.read_report, as the mesh does);
+        else the exit code's, with the report located only. Redacted either way."""
+        fmt = s.get("format") or EXIT_FORMAT
+        res["format"] = fmt
+        pattern = None
+        if s.get("report"):
+            try:
+                pattern = expand(s["report"], values)[0]
+            except (DeclarationError, IndexError) as e:
+                if fmt != EXIT_FORMAT:
+                    res.update(verdict="error", detail=f"report: {e}")
+                    return res
+                res["detail"] += f"; report: {e}"
+        if fmt == EXIT_FORMAT:
+            if pattern is not None:
+                hit = su.find_report(pattern)
+                res["report"] = str(hit) if hit else None
+            return rr.scrub(res, rr.env_secrets(os.environ), s.get("redact") or ())  # type: ignore[return-value]
+        if res.get("rc") is None or res["rc"] == 127:          # a TIMEOUT, or a command that did not start
+            res["report"] = None
+            return rr.scrub(res, rr.env_secrets(os.environ), s.get("redact") or ())  # type: ignore[return-value]
+        try:
+            stdout = Path(res["log"]).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            stdout = ""
+        got = su.read_report(fmt, pattern or "", stdout, res["rc"], self.req.strictness)
+        if got["report_path"] is None:
+            tail = su.last_lines(stdout)
+            res.update(verdict="error", report=None,
+                       detail=f"the named report {pattern} is not there after the suite (exit {res['rc']})"
+                              + (f"; it said: {tail}" if tail else ""))
+        else:
+            tests = got.get("tests") or []
+            res.update({k: v for k, v in got.items() if k not in ("verdict", "why", "report_path", "report")})
+            res.update(verdict=got["verdict"], report=got["report_path"],
+                       detail=got["why"] or f"{fmt} report: {len(tests)} case(s), every one passing")
+        return rr.scrub(res, rr.env_secrets(os.environ), s.get("redact") or ())  # type: ignore[return-value]
 
     def _has_moments(self) -> bool:
         """The run spec names a still on this leg's device (else another leg takes them, and this one has none)."""
@@ -591,13 +673,7 @@ class LegRun:
                 continue
             cap = float(s.get("timeout_minutes") or capped.CAP_MINUTES) * 60
             res = self._run(f"suite {name}", argv, self._remaining(cap), self.leg.evidence / f"suite-{name}.log")
-            if s.get("report"):
-                try:
-                    rp = Path(expand(s["report"], values)[0])
-                    res["report"] = str(rp) if rp.is_file() else None
-                except DeclarationError as e:
-                    res["report"] = None
-                    res["detail"] += f"; report: {e}"
+            res = self._read_report(s, res, values)
             self.mode.append(res)
             if res["verdict"] == "pass":
                 passed.add(name)
@@ -639,6 +715,19 @@ class LegRun:
         self.mode.append(res)
         self._capture_rows(res["verdict"])
         self.write()
+
+    def gate(self) -> None:
+        """The log gate on this leg, before teardown (the host may move or delete the logs): only when the mesh
+        clock started, so a leg that never reached its node is not also told its logs are missing."""
+        if self.log_gate is None or self.clock.started is None:
+            return
+        try:
+            row = lg.scan(self.log_gate, "legs", self._values(), self._gate_base, rr.env_secrets(os.environ))
+        except Exception as e:  # noqa: BLE001 — the gate's own failure is the leg's error, by name
+            row = {"name": lg.NAME, "verdict": "error", "seconds": 0, "detail": f"{type(e).__name__}: {e}"}
+        if row is not None:
+            self.mode.append(row)
+            self.write()
 
     def barrier(self) -> StepResult:
         """A scene across runners: every device's leg ready before ANY mesh clock starts (crossrun.barrier). It
@@ -740,6 +829,7 @@ class LegRun:
             self.mode.append({"name": "engine", "verdict": "error", "seconds": 0, "detail": f"{type(e).__name__}: {e}"})
         finally:
             self.current = ""
+            self.gate()
             self.teardown()
             self.clock.end("deadline" if any(m["name"] == "deadline" for m in self.mode) else "done")
             doc = self.write()
@@ -901,9 +991,10 @@ def cmd_run(args) -> int:
                       arm=chunk.get("arm", ""), name=chunk.get("name", ""), client=chunk.get("client") or {},
                       variant=chunk.get("variant") or {}, seed=str(chunk.get("seed", "")),
                       cross=chunk.get("cross") or {})
+        gate = lg.for_run(cfg.log_gate, spec, Path.cwd())
         host = _host(platform)
         run = LegRun(host, _leg(args, platform), req, records, capped.MeshClock.from_env(),
-                     limits=limits_for(platform, decl), capture_dir=Path(args.capture_dir))
+                     limits=limits_for(platform, decl), capture_dir=Path(args.capture_dir), log_gate=gate)
     except (hc.HarnessError, run_spec.SpecError, capture.CaptureError, ValueError) as e:
         doc = _write(records, platform or "unknown", "error", f"{type(e).__name__}: {e}")
         print(doc["board"], file=sys.stderr)

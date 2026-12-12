@@ -19,6 +19,10 @@ consumer without cards has nothing to gate, and writes no gate record). The mesh
 
 What the chunk asks and the provider cannot do is `unimplemented` by name, never a pass.
 
+THE LOG GATE (log_gate.py). After the suites or the topology, and after a roll or the built-in case, the logs the
+consumer's gate names for that place (`mesh:` or `roll:`) are read for deny lines; the record's `log_gate` member
+is its row, and its verdict joins the job's (a deny line `fail`, a log it could not read `error`).
+
 THE CLOCK. The provider calls `MeshClock.start()` as its first node (or suite, or boot) starts, starts every node
 with the identity TTL derived at that moment, and then arms `clock.watchdog(teardown)`, which ends the mesh at the
 deadline. The record's `mesh` member is `clock.as_record()`; the job summary prints the seconds held against the cap.
@@ -42,6 +46,7 @@ from ciris_harness import capped
 from ciris_harness import components as comp
 from ciris_harness import harness_config as hc
 from ciris_harness import install as inst
+from ciris_harness import log_gate as lg
 from ciris_harness import native
 from ciris_harness import peer_churn as pc
 from ciris_harness import roll as rl
@@ -186,6 +191,9 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
         out["installed"] = {k: v.as_dict() for k, v in installed.items()}
         if frm is not None:
             out["installed"]["from"] = frm.as_dict()
+        rw = work / "roll"
+        _gate_into(out, gate_row(spec, root, env, "roll", {**gate_values(work, target, chunk), "roll": str(rw),
+                                                             "home": str(rw / "home")}, rr.env_secrets(env)))
         _evidence(work, [work / "roll"], ())
         return out
 
@@ -209,7 +217,9 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
     except pc.ChurnError as e:
         return {"verdict": "error", "failure": f"ChurnError: {e}"}
     if case is not None:
-        return run_case(case, spec, chunk, clock, work, root, env, installer(idents, work, local=local), arm)
+        out = run_case(case, spec, chunk, clock, work, root, env, installer(idents, work, local=local), arm)
+        _gate_into(out, gate_row(spec, root, env, "mesh", gate_values(work, target, chunk), rr.env_secrets(env)))
+        return out
     topo_src = chunk.get("topology") or spec.get("topology")
     boots = mode != "suite" and bool(topo_src)
     if not suites and not boots:
@@ -228,6 +238,7 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
               "topology": topo_src if isinstance(topo_src, str) else "",
               "known_red_flag": "--include-known-red" if chunk.get("include_known_red") else "",
               "seed": str(chunk.get("seed") or ""), "port_lo": "", "port_hi": "",
+              "model": str(chunk.get("model") or env.get("HARNESS_MODEL") or "mock"),
               "nodes": su.Unavailable("the native provider started no nodes in this run")}
     out: dict = {"installed": {k: v.as_dict() for k, v in installed.items()}, "suites": [], "unimplemented": []}
     verdicts: list = []
@@ -301,6 +312,10 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
             mesh.stop_all()
             secrets = [n.token for n in mesh.nodes.values() if n.token] or secrets
         _evidence(work, [work / "nodes", work / "suites"], secrets)
+    row = gate_row(spec, root, env, "mesh", gate_values(work, target, chunk), [*secrets, *rr.env_secrets(env)])
+    if row is not None:
+        out["log_gate"] = row
+        verdicts.append(row["verdict"])
     if out["unimplemented"]:
         verdicts.append("unimplemented")
     v = su.worst(verdicts) if verdicts else "pass"
@@ -308,8 +323,40 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
         out["failure"] = "; ".join([f"suite {r['suite']}: {r['verdict']} ({r['why']})" for r in out["suites"]
                                     if r["verdict"] != "pass" and r.get("why")]
                                    + ([f"dial: {out['dial'].get('failure')}"] if out.get("dial", {}).get("failure")
-                                      else []) + out["unimplemented"]) or None
+                                      else [])
+                                   + ([f"log gate: {row['detail']}"] if row and row["verdict"] != "pass" else [])
+                                   + out["unimplemented"]) or None
     return rr.scrub({**out, "verdict": v}, secrets)
+
+
+def gate_values(work: Path, target: str, chunk: dict) -> dict:
+    """The slots a mesh's log gate paths may name."""
+    return {"work": str(work), "target": target or "all", "seed": str(chunk.get("seed") or "")}
+
+
+def gate_row(spec: dict, root: Path, env: dict, place: str, values: dict, secrets=()) -> Optional[dict]:
+    """The log gate's row for this place (log_gate.scan), None when the run has no gate there; a gate that cannot
+    be loaded here is an `error` row, never a skipped gate."""
+    try:
+        try:
+            manifest_gate = hc.HarnessConfig.resolve(cwd=root, env=dict(env)).log_gate
+        except hc.HarnessError:
+            manifest_gate = None
+        gate = lg.for_run(manifest_gate, spec, root)
+    except lg.LogGateError as e:
+        return {"name": lg.NAME, "verdict": "error", "detail": f"the log gate cannot be read: {e}", "place": place}
+    return lg.scan(gate, place, values, secrets=secrets)
+
+
+def _gate_into(out: dict, row: Optional[dict]) -> None:
+    """A roll's or a case's record fields with the gate's row joined: its member, its verdict, its reason."""
+    if row is None:
+        return
+    out["log_gate"] = row
+    v = su.worst([out.get("verdict") or "error", row["verdict"]])
+    if row["verdict"] != "pass":
+        out["failure"] = "; ".join(x for x in (out.get("failure"), f"log gate: {row['detail']}") if x)
+    out["verdict"] = v
 
 
 def run_case(case: dict, spec: dict, chunk: dict, clock: capped.MeshClock, work: Path, root: Path, env: dict,

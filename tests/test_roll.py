@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -89,6 +90,24 @@ def test_a_deny_line_in_the_new_versions_log_is_a_fail_naming_it(consumer):
     s["roll"]["to_boot"] = {"env": {"STUB_LOG_LINE": "refinery: checksum mismatch for V070"}}
     out, _ = go(consumer, json.dumps(s))
     assert out["verdict"] == "fail" and "deny line: refinery: checksum mismatch for V070" in out["failure"]
+
+
+def test_the_log_gate_reads_the_roll_s_logs_with_the_consumer_s_allow_list(consumer):
+    """H6 on a roll: a line the roll's own `deny` does not name, which the consumer's gate does."""
+    s = json.loads(spec_text())
+    s["roll"]["to_boot"] = {"env": {"STUB_LOG_LINE": "storage: ERROR index rebuilt from scratch"}}
+    s["log_gate"] = {"deny": [r"\bERROR\b"], "roll": ["{roll}/to.log"]}
+    out, _ = go(consumer, json.dumps(s))
+    assert out["verdict"] == "fail" and out["log_gate"]["lines"][0]["file"].endswith("to.log")
+    assert "log gate: 1 deny line(s)" in out["failure"] and out["roll"]["phases"][-1]["exit"] == 0
+    s["log_gate"]["allow"] = ["index rebuilt"]
+    shutil.rmtree(consumer / "w")
+    out, _ = go(consumer, json.dumps(s))
+    assert out["verdict"] == "pass", out.get("failure")
+    s["log_gate"]["roll"] = ["{roll}/upgrade.log"]
+    shutil.rmtree(consumer / "w")
+    out, _ = go(consumer, json.dumps(s))
+    assert out["verdict"] == "error" and "upgrade.log: no such log" in out["failure"]
 
 
 def test_a_to_version_that_never_comes_up_is_a_fail(consumer):

@@ -5,6 +5,32 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- Leg suites read their reports (issue #13, B15 and C4). A suite on a platform leg names `report:` and `format:`
+  (`native`, `agent`, `junit`, `json`) and is read by the same function as a mesh suite: each case's result goes into
+  the leg's record, a SKIP is `unimplemented`, and the agent's CANNOT CERTIFY is `error`. A named report that is
+  missing is `error`, with the suite's last lines. `format: exit` means the exit code is the verdict. It is the
+  default on a leg with no report, so a spec without `report:` runs unchanged.
+- **BREAKING:** a leg suite with `report:` and no `format:` is refused (before, the report was located and never
+  read). Fix: add `format: exit` to keep the exit code as the verdict, or a format that reads the report.
+  CIRISClient's `five_platform.yaml` (`flows`, `report: "{evidence}/flows.json"`) needs `format: exit`: its report is
+  a JSON list, which `json` does not read.
+- `format: exit` in mesh suites too, with no report (B1, M1): a check that writes none was an `error`.
+- The log gate (H6, C5). The manifest's `log_gate` file, or a run spec's `log_gate:`, names `deny` and `allow`
+  regexes and the logs to read in each place (`mesh:`, `roll:`, `legs:`; paths or globs with `{work}`-style slots).
+  It runs after a mesh's suites, after a roll, after the built-in case, and on every platform leg before teardown
+  (a leg's logs measured when the node starts, so earlier lines are not read). A deny line is `fail`, naming the
+  file, the line number and the redacted line (`max_lines` 20 kept, `line_width` 300, the rest counted). A log it
+  could not read is `error`. `resolve` refuses a pattern that does not compile, an empty `deny` and a gate that
+  names no log.
+- Model keys in mesh suites (L1, J). The mesh step that runs the suites gets `OPENROUTER_API_KEY`,
+  `ANTHROPIC_API_KEY` and `DEEPINFRA_API_KEY`, named one by one; no other mesh step has a secret. `{model}` in a mesh
+  suite is the run's `model` input.
+- Containers a suite starts (D2, M2). `containers:` on a mesh suite lists docker names or `label=<key>[=<value>]`.
+  They are registered for teardown before the suite's setup, removed when the suite ends, and removed again by
+  teardown. Containers declared with no `docker` on the runner is `error` by name.
+- A run in mode `gate` or `plan` takes a concurrency group of its own run, so it does not wait behind the
+  repository's mesh (decision 6).
+
 - `seat_peer_memory`: `reach: canonical` (CIRISHarness#2). No private seat; each throwaway starts as a shipped
   install does (no `--bootstrap`), so it dials the production canonical. Its arrival is read from its own metrics:
   `mesh_node_repl_started` >= 1, then `mesh_row_admitted` > 0 and quiet (`sync_quiet_s` 15, `sync_every_s` 2,
