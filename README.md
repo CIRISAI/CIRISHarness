@@ -84,7 +84,7 @@ on:
 permissions: {contents: read}
 jobs:
   qa:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.4.0
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.5.0
     permissions: {contents: read}
     with:
       spec: nightly
@@ -97,7 +97,7 @@ Complete, working versions for each repository are in [`examples/`](examples/): 
 ### Run it on your own machine
 
 ```sh
-pip install "ciris-harness @ git+https://github.com/CIRISAI/CIRISHarness@v0.4.0"
+pip install "ciris-harness @ git+https://github.com/CIRISAI/CIRISHarness@v0.5.0"
 
 ciris-harness install --work /tmp/h --server-bin target/debug/ciris-server
 ciris-harness mesh --kind mesh --work /tmp/h --records /tmp/h/records \

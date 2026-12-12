@@ -10,7 +10,7 @@ on:
       from_version: {type: string, default: "2.19.1", description: "the release the upgrade starts from"}
 jobs:
   upgrade:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.4.0
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.5.0
     permissions: {contents: read}
     with:
       spec: windows_upgrade

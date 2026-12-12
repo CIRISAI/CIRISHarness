@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.5.0 (2026-12-12)
 
 - The log gate's flood rule (`flood: {match, threshold, normalize, split, split_max}`), as CIRISAgent's incidents
   gate has it: the same line at a named level (a regex, e.g. WARNING), its ids, hex runs and numbers normalized,
