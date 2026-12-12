@@ -173,7 +173,10 @@ A mesh started in CI reaches real networks, so every mesh has a time limit:
 
 - The reusable workflow asks for `contents: read` and nothing more.
 - Secrets are passed one by one, by name: three optional model API keys and one media token. It never uses
-  `secrets: inherit`. The model keys reach only the platform legs and the one mesh step that runs the suites.
+  `secrets: inherit`. The model keys reach only the step that runs a platform leg and the one mesh step that runs
+  the suites.
+- A fixture a run makes (`fixture_out`) is a node's home and is not redacted: make it only from a throwaway
+  identity.
 - Nothing a person types into an input is pasted into a shell line.
 - Build and test commands from your manifest are run as a list of arguments, not through a shell.
 - Suite reports, and the log lines the log gate keeps, are scrubbed of tokens and passwords before they are
@@ -193,7 +196,7 @@ These inputs are accepted, and a run that uses one ends `unimplemented` and name
 | `attest` | Signed provenance for the run record. |
 | `record` | Replaying a record through the workflow. |
 
-Also not built: the with-AI first run on a platform leg, a droppable link in a topology, building CIRISEdge
+Also not built: a droppable link in a topology, building CIRISEdge
 on its own. A scene across runners without the secret `HARNESS_RENDEZVOUS_TOKEN` ends `unimplemented`, naming it.
 Capture is taken on platform legs only: `capture` on a run with no legs, or in a mode with no card steps, ends
 `unimplemented`. A display name, a still or a clip needs the host's part for it; without the part it is

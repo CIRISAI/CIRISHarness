@@ -37,7 +37,44 @@ an undeclared `build` and `edge:` are `unimplemented` by name), then by mode:
   `unimplemented` through the reusable workflow, refused by `resolve` before any job starts. The workflow's token
   is `contents: read`. Downloading an artifact needs `actions: read`, and a called workflow that asks for it fails
   to start for every caller that grants only `contents: read`. The engine itself still has those forms, for a run
-  whose token has `actions: read`.
+  whose token has `actions: read`. A fixture by URL runs: see "Fixtures" below.
+
+## Fixtures
+
+A fixture is a node's home as a zip. A roll can start from one, and a run can make one.
+
+Taking one:
+
+- `roll.fixture: {url, sha256}`, or the `target` input in roll mode as `https://...zip#sha256=<64 hex>` (for a
+  spec whose roll names a fixture). The URL must be https.
+- It is fetched before the mesh clock starts, at most 512 MiB, and refused if its sha256 differs.
+- It is extracted only if every entry is a plain file or directory inside the home. An absolute path, a `..`, a
+  symlink, more than 100,000 entries or more than 2 GiB unpacked is refused by name, and nothing is written.
+- A fixture this harness made carries `harness-fixture.json`. The record keeps it under `roll.fixture.manifest`.
+
+Making one, with the run spec's `fixture_out`:
+
+```yaml
+fixture_out:
+  home: roll                     # `roll`, or a node of the topology by name
+  name: upgrade-fixture-agent    # <name>.zip, with <name>.json beside it
+  exclude: ["*.lock", "logs/*"]  # replaces the default: *.lock, LOCK, *.pid, *.sock, *.log, logs/*, */logs/*
+```
+
+- After a roll or a topology, and only when the job's verdict is `pass`, the home is packed into
+  `<work>/fixture/<name>.zip`. Entries are sorted and their timestamps fixed, so the same home packs to the same
+  bytes. Sockets, links and devices are always left out.
+- `<name>.json` holds the sha256, the size, the files packed and left out, the components, the commit
+  (`GITHUB_SHA`), the repository and the run. The record's `fixture_out` member holds the same.
+- The mesh job uploads `<work>/fixture/` as the artifact `harness-fixture-<job>`, kept 14 days. Publish the zip as
+  a release asset, and a later run names it by URL.
+- Only a home this run created is packed: one it registered for teardown, inside its work directory. A suite's own
+  nodes are the suite's, not the run's, so mode `suite` has no home to pack. A `fixture_out` that cannot be packed
+  makes the job `error`.
+
+**A fixture is not redacted.** It is data: it holds the node's keys, its owner's credentials and whatever the run
+wrote. Make it only from a throwaway identity made for the fixture, never from a home that was a person's, and
+publish it only where that is acceptable.
 
 ## The log gate
 

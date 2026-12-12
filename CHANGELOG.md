@@ -5,6 +5,23 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- The with-AI first run on a platform leg (issue #13, B9). Mode `run` with `model: <provider>:<model id>` drives
+  the with-AI destination in card mode `agent`, after the host's new optional `ai` part, with the key read from the
+  environment (`first_run --text-env`), never a command line. Decided before bring-up: a provider with no named
+  secret or a missing key is `unimplemented` naming the secret (`error` with the spec's `model.required`), a key
+  the provider refuses is `error`, a host with no `ai` part is `unimplemented`. It never falls back to mock. The
+  record's `model` member says which model answered, or that only the ask is recorded. Run spec `model:` is now
+  checked (`required`, `key_check`).
+- **BREAKING for a consumer's setup hook or build:** the model keys are set on the leg step only, no longer on the
+  whole platform job. A hook that read `OPENROUTER_API_KEY` must read it in its adapter instead.
+- URL fixtures for roll (A1). `{url, sha256}` is https only, fetched before the clock (at most 512 MiB), digest
+  checked, and extracted only inside the home (no absolute path, `..` or symlink; at most 100,000 entries and
+  2 GiB unpacked). The `target` input may name one as `https://...zip#sha256=<hex>`.
+- Fixture output (A7). The run spec's `fixture_out: {home, name, exclude}` packs a home the run created (`roll`
+  or a topology node), after a run that passed, into a reproducible zip with a manifest (sha256, components,
+  commit, run), uploaded as `harness-fixture-<job>`. Sockets always, and locks, pid files and logs by default, are
+  left out. A fixture is not redacted: make it only from a throwaway identity.
+
 - Leg suites read their reports (issue #13, B15 and C4). A suite on a platform leg names `report:` and `format:`
   (`native`, `agent`, `junit`, `json`) and is read by the same function as a mesh suite: each case's result goes into
   the leg's record, a SKIP is `unimplemented`, and the agent's CANNOT CERTIFY is `error`. A named report that is

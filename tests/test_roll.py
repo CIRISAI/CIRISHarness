@@ -300,3 +300,16 @@ def test_the_agent_example_is_unimplemented_through_the_workflow_and_says_why(tm
                                               "target": "123/upgrade-fixture-2.9.0-x"})), tmp_path, env={}, pins={})
     assert out["mesh"] == [] and {c["status"] for c in out["components"].values()} == {"unused"}
     assert len(out["unimplemented"]) == 1 and "roll.fixture: unimplemented" in out["unimplemented"][0]
+
+
+def test_the_agent_s_url_example_runs_through_the_workflow_and_a_url_target_overrides_its_fixture(tmp_path):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    (tmp_path / "ciris-harness.json").write_text('{"harness": 2, "host": "CIRISAgent"}', encoding="utf-8")
+    (tmp_path / "longjump_url.yaml").write_text((examples / "agent" / "longjump_url.yaml").read_text(encoding="utf-8"),
+                                                encoding="utf-8")
+    for target in ("", "https://example.org/upgrade-fixture-2.9.0.zip#sha256=" + "a" * 64):
+        out = r.resolve(r.inputs_from(json.dumps({"spec": "longjump_url.yaml", "mode": "roll", "agent": "none",
+                                                  "target": target})), tmp_path, env={}, pins={})
+        assert out["unimplemented"] == [] and out["mesh"][0]["mode"] == "roll", target
+    spec = run_spec.load(tmp_path / "longjump_url.yaml")
+    assert spec["fixture_out"] == {"home": "roll", "name": "upgrade-fixture-next"}

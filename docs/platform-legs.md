@@ -70,6 +70,40 @@ Limits:
 - A run in mode `gate` or `plan` takes a concurrency group keyed on the caller's run id and attempt, so two such
   calls in one caller run share a group and run one after the other.
 
+## The with-AI first run
+
+Mode `run` with `model: <provider>:<model id>` drives the consumer's with-AI destination (the `target` input, for
+example CIRISClient's `new_id_with_agent`). It is decided before bring-up, so nothing boots when it cannot run:
+
+| what is missing | verdict |
+|---|---|
+| the provider has no named secret (only `openrouter`, `anthropic`, `deepinfra` have one) | `unimplemented` |
+| the provider's secret is not set | `unimplemented`, naming the secret; `error` when the spec's `model.required` is true |
+| the provider's own key endpoint refuses the key (401 or 403) | `error`: the product did nothing wrong |
+| the host's adapter has no `ai` part | `unimplemented`, by name |
+
+A with-AI leg never falls back to mock. The key check asks OpenRouter's or Anthropic's key endpoint once. An answer
+that is neither yes nor no (a moved endpoint, a 5xx, no network) is recorded as `unchecked` and the run goes on.
+DeepInfra is not checked. The run spec can change this:
+
+```yaml
+model:
+  required: true              # a missing key is an error
+  key_check: provider         # provider (default) | none | a command line: exit 0 goes on, 1 is fail, else error
+```
+
+Then, after `entry`, the host's optional `ai(leg, timeout_s)` part readies the with-AI path. It reads `leg.model`
+(`asked`, `provider`, `id`, `secret`, `required`), never the key: the key is in the environment variable that
+`secret` names. It may set `leg.agent_url` and `leg.info["model_answered"]`. The first run is the card run in card
+mode `agent` (`HARNESS_CARD_MODE` overrides it), with the texts `api_key` (read from the environment with
+`--text-env`, never put on a command line), `provider` and `model`.
+
+The record's `model` member says what was asked, what the key check found, and which model answered. When the
+host's seam does not say, it says the record carries only what was asked.
+
+The three model keys are set on the leg step only. No other step of the platform job has them, and a test holds the
+workflow to that.
+
 Mode `scene` runs the run spec's scene on the leg's device, its media fetched and checked before `boot`. With
 `capture`, the leg also takes stills and clips and leaves a cut list and a contact sheet, uploaded as
 `harness-capture-<leg>` and `harness-clips-<leg>`. In an A/B run each platform has two legs, `<platform>-a` and
