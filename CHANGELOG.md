@@ -3,6 +3,18 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- A suite's `homes:` (issue #13, A7 for a consumer whose suites start their own nodes). A suite names the homes
+  it creates (`{name: "{work}/..."}`); each is registered with the run, so teardown removes it and `fixture_out`
+  may pack it. A path outside the work directory is refused; a declared home missing after the suite is `error`.
+- Roll on a platform leg, in place (F1-F5). A roll with `upgrade:` runs in mode `roll` on a leg: the host runs the
+  from-version, the consumer's `upgrade` replaces it while it serves (or after `stop`), `version` must print the
+  to-version within `ready_timeout_s`, no `leftovers` glob may match, and `check` is the oracle. Each bound ends in
+  a named `error`. The to-version may be the branch's own build; a leg on another runner than the build's is
+  `unimplemented`. Resolve now hands each roll leg its from-version (`roll_from`). See docs/roll.md. Proven
+  against fakes only.
+
 ## 0.4.0 (2026-12-12)
 
 - The with-AI first run on a platform leg (issue #13, B9). Mode `run` with `model: <provider>:<model id>` drives

@@ -1,0 +1,21 @@
+# CIRISAgent: .github/workflows/windows-upgrade-while-running.yml as a caller of the harness (spec:
+# examples/agent/windows_upgrade.yaml; docs/roll.md). The branch's agent is built by the build job; its manifest's
+# `build.agent` must say `runs_on: windows-latest`, or the Windows leg cannot run the build and says so by name.
+name: windows-upgrade-while-running (harness)
+on:
+  pull_request:
+    paths: ["ciris_engine/**", "tools/qa_runner/**", "requirements.txt"]
+  workflow_dispatch:
+    inputs:
+      from_version: {type: string, default: "2.19.1", description: "the release the upgrade starts from"}
+jobs:
+  upgrade:
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.4.0
+    permissions: {contents: read}
+    with:
+      spec: windows_upgrade
+      mode: roll
+      platforms: windows
+      target: ${{ format('pypi:{0}', inputs.from_version || '2.19.1') }}
+      agent: build:${{ github.sha }}
+      duration_minutes: 30

@@ -228,3 +228,13 @@ def test_resolve_hands_each_leg_the_from_version_and_runs_no_mesh(tmp_path):
                                               "agent": "pypi:2.20.0"})), tmp_path, env={}, reads=reads, pins={})
     assert out["mesh"] == [] and [e["platform"] for e in out["platform"]] == ["windows", "macos"]
     assert all(e["roll_from"]["version"] == "2.19.1" and e["mode"] == "roll" for e in out["platform"])
+
+
+def test_the_agent_s_windows_example_is_an_in_place_roll_the_engine_takes():
+    from pathlib import Path
+    ex = Path(__file__).resolve().parents[1] / "examples" / "agent"
+    spec = run_spec.load(ex / "windows_upgrade.yaml")
+    assert rl.in_place(spec["roll"]) and spec["roll"]["while_running"] is True and spec["roll"]["leftovers"]
+    staged = run_spec.load(ex / "staged_qa_fixture.yaml")
+    assert staged["suites"]["staged"]["homes"] == {"agent": "{work}/home"}
+    assert staged["fixture_out"]["home"] == "agent"

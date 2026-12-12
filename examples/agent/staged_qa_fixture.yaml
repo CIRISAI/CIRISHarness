@@ -1,0 +1,22 @@
+# CIRISAgent tools/qa_runner/harness_runs/staged_qa_fixture.yaml: the end of staged QA, where the agent captures an
+# upgrade fixture (actions/capture-upgrade-fixture, build.yml). The qa_runner starts its own server, so its home is
+# declared with `homes:`: the run registers it, `fixture_out` packs it after a passing run, and teardown removes it.
+# The packed zip (harness-fixture-<job>) is published as a release asset and named by URL in longjump_url.yaml.
+# A fixture holds the node's keys: the qa_runner's throwaway identity, never a person's.
+#
+# COVERED: A7 (the home packed with a manifest: sha256, components, commit). NOT COVERED: the agent's three-database
+# MANIFEST format; the harness's own harness-fixture.json takes its place.
+harness_run: 1
+run: staged_qa_fixture
+says: "staged QA against this branch's agent, its home kept as the next long jump's fixture"
+components: {agent: "build:.", server: pin, client: none}
+suites:
+  staged:
+    cmd: "python -m tools.qa_runner all_1 --json --report-dir {work}/qa"
+    report: "{work}/qa/qa_report_*.json"
+    format: agent
+    env: {CIRIS_HOME: "{work}/home"}
+    homes: {agent: "{work}/home"}
+    timeout_minutes: 45
+fixture_out: {home: agent, name: upgrade-fixture-staged}
+duration_minutes: 50
