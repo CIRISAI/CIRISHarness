@@ -44,6 +44,7 @@ from typing import Callable, Optional
 
 from ciris_harness import capped
 from ciris_harness import components as comp
+from ciris_harness import fixture as fxm
 from ciris_harness import harness_config as hc
 from ciris_harness import install as inst
 from ciris_harness import log_gate as lg
@@ -194,6 +195,7 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
         rw = work / "roll"
         _gate_into(out, gate_row(spec, root, env, "roll", {**gate_values(work, target, chunk), "roll": str(rw),
                                                              "home": str(rw / "home")}, rr.env_secrets(env)))
+        _fixture_into(out, spec, work, env)
         _evidence(work, [work / "roll"], ())
         return out
 
@@ -319,6 +321,9 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
     if out["unimplemented"]:
         verdicts.append("unimplemented")
     v = su.worst(verdicts) if verdicts else "pass"
+    out["verdict"] = v
+    _fixture_into(out, spec, work, env)
+    v = out.pop("verdict")
     if not out.get("failure"):
         out["failure"] = "; ".join([f"suite {r['suite']}: {r['verdict']} ({r['why']})" for r in out["suites"]
                                     if r["verdict"] != "pass" and r.get("why")]
@@ -357,6 +362,29 @@ def _gate_into(out: dict, row: Optional[dict]) -> None:
     if row["verdict"] != "pass":
         out["failure"] = "; ".join(x for x in (out.get("failure"), f"log gate: {row['detail']}") if x)
     out["verdict"] = v
+
+
+def _fixture_into(out: dict, spec: dict, work: Path, env: dict) -> None:
+    """The spec's `fixture_out` (fixture.py): the named home packed when the job so far is a pass; a home the run
+    did not create, or one that cannot be packed, is an `error` by name."""
+    want = spec.get("fixture_out")
+    if not want:
+        return
+    if out.get("verdict") != "pass":
+        out["fixture_out"] = {"status": "not packed", "why": f"the run is {out.get('verdict')}; a fixture is made "
+                                                            "only from a run that passed"}
+        return
+    meta = {"home": want["home"], "components": comp.from_env(env), "commit": env.get("GITHUB_SHA") or None,
+            "repository": env.get("GITHUB_REPOSITORY") or None, "run": env.get("GITHUB_RUN_ID") or None}
+    try:
+        doc = fxm.pack(fxm.home_of(work, want["home"]), work / "fixture", want["name"],
+                       created=td.registered_homes(work), work=work,
+                       exclude=want.get("exclude", list(fxm.DEFAULT_EXCLUDE)), meta=meta)
+        out["fixture_out"] = {"status": "packed", **doc}
+    except (fxm.FixtureError, OSError) as e:
+        out["fixture_out"] = {"status": "error", "why": str(e)}
+        out["verdict"] = "error"
+        out["failure"] = "; ".join(x for x in (out.get("failure"), f"fixture_out: {e}") if x)
 
 
 def run_case(case: dict, spec: dict, chunk: dict, clock: capped.MeshClock, work: Path, root: Path, env: dict,

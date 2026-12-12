@@ -110,6 +110,29 @@ def test_the_log_gate_reads_the_roll_s_logs_with_the_consumer_s_allow_list(consu
     assert out["verdict"] == "error" and "upgrade.log: no such log" in out["failure"]
 
 
+def test_a_passing_roll_packs_its_home_as_a_fixture_and_a_failing_one_does_not(consumer):
+    """A7: the run produces the fixture a later run names by URL; only from a pass, only its own home."""
+    s = json.loads(spec_text())
+    s["fixture_out"] = {"home": "roll", "name": "upgrade-fixture-server"}
+    out, _ = go(consumer, json.dumps(s), env_extra={"GITHUB_SHA": "a" * 40})
+    assert out["verdict"] == "pass", out.get("failure")
+    f = out["fixture_out"]
+    assert f["status"] == "packed" and f["commit"] == "a" * 40 and f["home"] == "roll"
+    assert (consumer / "w" / "fixture" / "upgrade-fixture-server.zip").is_file() and len(f["sha256"]) == 64
+    shutil.rmtree(consumer / "w")
+    s["roll"]["to_boot"] = {"env": {"STUB_LOG_LINE": "refinery: checksum mismatch"}}
+    out, _ = go(consumer, json.dumps(s))
+    assert out["verdict"] == "fail" and out["fixture_out"]["status"] == "not packed"
+    assert not (consumer / "w" / "fixture").exists()
+
+
+def test_a_fixture_out_naming_a_home_the_run_never_made_is_an_error(consumer):
+    s = json.loads(spec_text())
+    s["fixture_out"] = {"home": "seat", "name": "f"}
+    out, _ = go(consumer, json.dumps(s))
+    assert out["verdict"] == "error" and "is not a home this run created" in out["failure"]
+
+
 def test_a_to_version_that_never_comes_up_is_a_fail(consumer):
     s = json.loads(spec_text())
     s["roll"]["to_boot"] = {"env": {"STUB_NO_READY": "1"}, "ready": "never-printed", "timeout_s": 2}
@@ -158,10 +181,10 @@ def _zip(files: dict) -> bytes:
 def test_a_fixture_by_url_is_checked_by_sha256(tmp_path):
     data = _zip({"data/agent.db": "x"})
     fx = {"url": "https://h/f.zip", "sha256": hashlib.sha256(data).hexdigest()}
-    got = rl.fetch_fixture(fx, tmp_path / "home", tmp_path, fetch=lambda u: data)
+    got = rl.fetch_fixture(fx, tmp_path / "home", tmp_path, fetch=lambda u, n: data)
     assert got["kind"] == "url" and (tmp_path / "home" / "data" / "agent.db").is_file()
     with pytest.raises(rl.RollError, match="has sha256"):
-        rl.fetch_fixture(fx, tmp_path / "h2", tmp_path, fetch=lambda u: b"PK moved")
+        rl.fetch_fixture(fx, tmp_path / "h2", tmp_path, fetch=lambda u, n: b"PK moved")
 
 
 def test_a_fixture_is_picked_by_the_consumers_script_from_the_artifact_listing(tmp_path):

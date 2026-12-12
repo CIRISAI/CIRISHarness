@@ -71,6 +71,7 @@ ENGINE_MODULES = (
     "build",              # the `build` job: the consumer's own build of a component, checked, hashed and handed on
     "log_gate",           # the log gate (H6): named logs read for deny lines after a mesh, a roll or a leg
     "with_ai",            # the with-AI first run's model: its provider's named secret, present and taken, or why not
+    "fixture",            # a roll's home from a URL fixture, and a run's home packed as a fixture
 )
 #: The package the engine modules live in.
 ENGINE_PACKAGE = "ciris_harness"

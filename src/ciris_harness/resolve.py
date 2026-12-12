@@ -38,6 +38,7 @@ from ciris_harness import capture as cap
 from ciris_harness import components as comp
 from ciris_harness import crossrun as xr
 from ciris_harness import harness_config as hc
+from ciris_harness import fixture as fxm
 from ciris_harness import native
 from ciris_harness import peer_churn as pc
 from ciris_harness import roll as rl
@@ -289,7 +290,7 @@ ROLL_ARTIFACT_WHY = (
 def artifact_fixture(roll: dict, target: str) -> str:
     """Why a roll's fixture cannot be laid down by the reusable workflow, or "" when it can (`from:`, or a URL)."""
     fx = roll.get("fixture")
-    if not isinstance(fx, dict):
+    if not isinstance(fx, dict) or fxm.url_target(target):        # a URL named by the input needs no artifact
         return ""
     if fx.get("artifact"):
         return ROLL_ARTIFACT_WHY.format(what=f"the `artifact` form names {fx['artifact']!r}")

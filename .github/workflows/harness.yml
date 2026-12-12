@@ -306,6 +306,11 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: {name: "harness-records-mesh-${{ strategy.job-index }}", path: records/, retention-days: 14, if-no-files-found: ignore}
+      # A FIXTURE THE RUN MADE (fixture.py, the spec's `fixture_out`): the packed home and its manifest, its own
+      # artifact (never under records/, which the verdict job merges). It holds the node's keys: a throwaway identity.
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: {name: "harness-fixture-${{ strategy.job-index }}", path: "${{ runner.temp }}/harness/fixture/", retention-days: 14, if-no-files-found: ignore}
 
   platform:
     needs: [resolve, gate, build]

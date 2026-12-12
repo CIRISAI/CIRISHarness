@@ -70,6 +70,12 @@ def register_session(work: Path, node_url: str, token: str) -> None:
         _save(work, doc)
 
 
+def registered_homes(work: Path) -> list:
+    """The homes this run registered (fixture.pack packs only these)."""
+    with _LOCK:
+        return list(_state(work)["homes"])
+
+
 def register_containers(work: Path, selectors) -> None:
     """Docker containers a suite starts: a name, or `label=<key>[=<value>]` for every container carrying it."""
     with _LOCK:
