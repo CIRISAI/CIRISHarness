@@ -81,7 +81,7 @@ FORMATS = ("native", "junit", "json", "agent")
 EXIT = "exit"
 MESH_FORMATS = (*FORMATS, EXIT)
 SUITE_KEYS = {"cmd", "report", "format", "redact", "env", "setup", "cwd", "ports", "says", "timeout_minutes", "needs",
-              "containers", "homes"}
+              "containers", "homes", "outputs", "inputs"}
 HOME_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 #: A container a suite starts: a docker name, or every container carrying a label.
 CONTAINER_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}|label=[A-Za-z0-9][A-Za-z0-9_./-]*(?:=[^\s=]+)?)$")
@@ -123,6 +123,9 @@ class Suite:
     needs: tuple = ()
     containers: tuple = ()
     homes: dict = field(default_factory=dict)
+    #: names of values carried between runners (crossdial.py): published after the suite, waited for before it
+    outputs: tuple = ()
+    inputs: tuple = ()
 
     @property
     def port_range(self) -> Optional[tuple]:
@@ -175,7 +178,8 @@ def validate(name: str, body, where: str = "run spec") -> Suite:
                          f"not {homes!r}")
     return Suite(name, body["cmd"], body.get("report") or "", body["format"], tuple(red),
                  {k: str(v) for k, v in env.items()}, tuple(setup), str(body.get("cwd") or "."),
-                 tuple(ports) if ports else None, float(tm) if tm else None, tuple(needs), tuple(ctrs), dict(homes))
+                 tuple(ports) if ports else None, float(tm) if tm else None, tuple(needs), tuple(ctrs), dict(homes),
+                 tuple(body.get("outputs") or ()), tuple(body.get("inputs") or ()))
 
 
 def from_spec(spec: dict, where: str = "run spec") -> list[Suite]:

@@ -20,6 +20,26 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   a named `error`. The to-version may be the branch's own build; a leg on another runner than the build's is
   `unimplemented`. Resolve now hands each roll leg its from-version (`roll_from`). See docs/roll.md. Proven
   against fakes only.
+- A dial across runners (issue #13: D1-D3, D5, D8, and the engine side of B18 and B19; docs/cross-runner.md). Mode
+  `dial` with no `topology` puts each device on a runner of its own: an app device on its platform's leg, a
+  `platform: api` device on a mesh chunk of its own (`node-<device>`) that boots one node as a shipped install, so
+  it dials the canonical. Every place waits at the barrier before its mesh clock. With destinations the cards plan
+  it (the first device coordinates, the others are workers through the mailbox; refused in resolve when the cards
+  cannot plan it); without, the suites do the work. Without `HARNESS_RENDEZVOUS_TOKEN` it is `unimplemented`,
+  naming the secret. The mesh job's hold step gets that secret by name, and the mailbox address.
+- Values between runners: a suite's `outputs:` (files in `{outputs}`) are checked and published to the mailbox; its
+  `inputs:` are waited for and written into `{inputs}`. At most 4096 bytes, a lower-case name, never anything the
+  redaction rules call or would hide as a secret; recorded in both places' records; a missing input is `error`.
+- NAT facts: `nat: {claim: direct}` records each node's direct-link count (`GET /v1/federation/metrics`) and its
+  log's ESTABLISHED and stays-on-relay lines. `pass` only when the node itself reports a direct link, `fail` when
+  it reports none, `unimplemented` when it said nothing.
+- Joint checks: `joint:` runs the consumer's command over every place's records and evidence in the verdict job,
+  its report read like a suite's. A place that did not get far enough makes it `unimplemented` and it does not run;
+  a place with no record makes it `error`. The verdict job checks the consumer out when a joint check is planned,
+  and its limit is 45 minutes.
+- Verdict: each planned node chunk and joint check is accounted for by name, as legs are.
+- `card_coordinator.Worker` takes an `executor` (a bare node's `api_device`) in place of an app's driver.
+- Examples: `examples/agent/cross_nat_pair.yaml` with its caller, and `examples/agent/linux_android_chat.yaml`.
 
 ## 0.4.0 (2026-12-12)
 

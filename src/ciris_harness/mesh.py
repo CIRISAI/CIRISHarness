@@ -162,6 +162,9 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
     work = Path(work).resolve()
     work.mkdir(parents=True, exist_ok=True)
     spec = run_spec.load(root / chunk["spec"]) if chunk.get("spec") else {}
+    if chunk.get("cross"):                    # one node of a dial across runners (crossdial.py)
+        from ciris_harness import crossdial  # noqa: PLC0415
+        return crossdial.node_chunk(chunk, spec, clock, work, root, env, installer, coordinator=coordinator)
     mode, target = chunk.get("mode", "run"), str(chunk.get("target") or "")
     strictness = chunk.get("strictness", "strict")
     idents = comp.from_env(env) or {}

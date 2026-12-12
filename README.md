@@ -149,7 +149,7 @@ version without telling you.
 |---|---|---|
 | `gate`, `plan` | Checks the cards; prints the plan without starting anything. | Works |
 | `run` | Drives an app or a node to a destination, then runs the suites. | Works |
-| `dial` | Several devices and people, across platforms, to a shared state. | Works |
+| `dial` | Several devices and people, across platforms, to a shared state. With a `topology`, on one runner; without one, across runners: apps on their legs, nodes on runners of their own. | Works; across runners it needs the secret `HARNESS_RENDEZVOUS_TOKEN` |
 | `suite` | Your own test commands, against the pinned components. | Works |
 | `roll` | The upgrade rehearsal: an old version's data, booted by the new version; or, on a platform leg, the new version installed over the old one while it runs. | Works; on a leg proven against fakes only |
 | `cover`, `chaos` | Every case of a card; restarts and kills during a run. | Works from the command line |
@@ -197,7 +197,8 @@ These inputs are accepted, and a run that uses one ends `unimplemented` and name
 | `record` | Replaying a record through the workflow. |
 
 Also not built: a droppable link in a topology, building CIRISEdge
-on its own. A scene across runners without the secret `HARNESS_RENDEZVOUS_TOKEN` ends `unimplemented`, naming it.
+on its own. A scene or dial across runners without the secret `HARNESS_RENDEZVOUS_TOKEN` ends `unimplemented`, naming
+it.
 Capture is taken on platform legs only: `capture` on a run with no legs, or in a mode with no card steps, ends
 `unimplemented`. A display name, a still or a clip needs the host's part for it; without the part it is
 `unimplemented`, by name.
@@ -227,7 +228,7 @@ Some tools go further than the harness at one job:
 |---|---|---|
 | Faults with a consistency checker | Jepsen | Kills and restarts nodes. No partitions, no history checker. |
 | Exact replay of a failure | FoundationDB's simulator, Antithesis | Runs real processes. A seed fixes the plan, not the timing. |
-| Very large test networks | Testground, Shadow | A run spans several runners, one per platform, and their nodes reach each other over the real network. A mesh of bare nodes runs on one runner, so it is limited to hundreds of nodes. |
+| Very large test networks | Testground, Shadow | A run spans several runners, one per platform, and their nodes reach each other over the real network. A mesh of bare nodes runs on one runner, so it is limited to hundreds of nodes; a dial across runners puts a node on each of a few runners. |
 | Many implementations, one suite | Ethereum's Hive | One implementation today. The suite port would take a second. |
 | Mobile device farms | Appium, Maestro | Its own driver, through the app's test hooks. Emulators and simulators only. |
 
@@ -237,9 +238,9 @@ Some tools go further than the harness at one job:
 2. Signed provenance for records.
 3. Spreading one mesh of bare nodes over a pool of runners (`lanes`).
 
-A scene is driven across runners from the workflow (a coordinator leg, worker legs, an issue as their mailbox); see
-[docs/capture-and-ab.md](docs/capture-and-ab.md). A `dial` is not yet: each platform leg of a dial still drives only
-its own app.
+A scene or a dial is driven across runners from the workflow (each device on a runner of its own, an issue as their
+mailbox, values carried between them, a joint check over all their evidence); see
+[docs/cross-runner.md](docs/cross-runner.md).
 
 ## Where it fits in CEWP
 
@@ -261,6 +262,7 @@ peer counts, for CEWP's scaling figures, are tracked in
 | [docs/platform-legs.md](docs/platform-legs.md) | Bringing an app up on each platform, and what your adapter supplies. |
 | [docs/roll.md](docs/roll.md) | Upgrading in place on a platform leg, while the old version runs, to the branch's own build. |
 | [docs/capture-and-ab.md](docs/capture-and-ab.md) | Stills, clips, scenes, the cut list and contact sheet, and A/B of two clients. |
+| [docs/cross-runner.md](docs/cross-runner.md) | Devices on runners of their own: the mailbox, values between them, NAT facts, joint checks. |
 | [docs/seat-peer-memory.md](docs/seat-peer-memory.md) | The peer-memory case, its readings and its verdict, on a private seat or against the production canonical (`reach: canonical`). |
 | [docs/reference.md](docs/reference.md) | Every command and every module. |
 | [`examples/`](examples/) | A manifest, run specs and caller workflows for each repository. |

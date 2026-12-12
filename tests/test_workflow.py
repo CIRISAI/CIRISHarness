@@ -232,7 +232,11 @@ def mesh_problems(wf: dict) -> list[str]:
     for k in MODEL_KEYS:
         if str(named.get(k)).replace(" ", "") != f"${{{{secrets.{k}}}}}":
             out.append(f"the mesh step does not receive {k} as its own named secret")
-    extra = sorted(set(named) - set(MODEL_KEYS))
+    # the mailbox token of a dial across runners (crossdial.py), as its own named secret, is the one other allowed
+    if "HARNESS_RENDEZVOUS_TOKEN" in named and str(named["HARNESS_RENDEZVOUS_TOKEN"]).replace(" ", "") != \
+            "${{secrets.HARNESS_RENDEZVOUS_TOKEN}}":
+        out.append("the mesh step does not receive HARNESS_RENDEZVOUS_TOKEN as its own named secret")
+    extra = sorted(set(named) - set(MODEL_KEYS) - {"HARNESS_RENDEZVOUS_TOKEN"})
     if extra:
         out.append(f"the mesh step receives secrets other than the model keys: {extra}")
     if "steps.v.outputs.known_red" not in str((wf["jobs"]["verdict"].get("outputs") or {}).get("known_red")):
@@ -259,7 +263,7 @@ def install_problems(wf: dict) -> list[str]:
 def test_every_job_installs_the_engine_one_way(wf):
     assert install_problems(wf) == []
     w = copy.deepcopy(wf)
-    w["jobs"]["verdict"]["steps"][1]["run"] = 'python3 -m pip install "ciris-harness @ git+https://x@v1"'
+    next(x for x in w["jobs"]["verdict"]["steps"] if x.get("name") == "Install the harness")["run"] = 'python3 -m pip install "ciris-harness @ git+https://x@v1"'
     got = install_problems(w)
     assert "job verdict does not install through HARNESS_INSTALL" in got and \
         "job verdict installs the engine its own way" in got

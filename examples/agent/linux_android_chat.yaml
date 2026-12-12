@@ -1,0 +1,36 @@
+# CIRISAgent's five-platform cross-platform chat (issue #13 rows B18, B19) as a dial across runners: the Linux leg
+# and the Android leg each run their half of the agent's cross_platform_chat as a suite, trade contacts and the room
+# through the mailbox, and a joint check reads both halves' results. A leg that never reached trace confirmation
+# makes the joint check `unimplemented` by name; the agent's own step records `not_run` and exits 0 there.
+harness_run: 1
+dial: linux_android_chat
+says: "a linux client and an android client, on two runners, chat and call through the live canonical"
+components: {server: pin, agent: pin}
+duration_minutes: 30
+devices:
+  desk: {platform: linux}
+  phone: {platform: android}
+suites:
+  setup:
+    cmd: "{python} -m tools.qa_runner.web_ui desktop-setup --url {test_url} --run-without-ai"
+    legs: all
+    format: exit
+  announce:
+    cmd: "{python} -m tools.qa_runner.cross_platform_chat announce --url {test_url} --me {device} --out {outputs}"
+    legs: all
+    format: exit
+    outputs: [contact]
+    needs: [setup]
+  chat:
+    cmd: "{python} -m tools.qa_runner.cross_platform_chat half --url {test_url} --me {device} --peer-dir {inputs} --calls --report {evidence}/chat.json"
+    legs: all
+    format: json
+    report: "{evidence}/chat.json"
+    inputs: [contact]
+    needs: [announce]
+joint:
+  pair:
+    cmd: "python3 -m tools.qa_runner.cross_platform_chat judge --evidence {evidence} --report {work}/pair.json"
+    format: json
+    report: "{work}/pair.json"
+    needs: {desk: "suite chat", phone: "suite chat"}

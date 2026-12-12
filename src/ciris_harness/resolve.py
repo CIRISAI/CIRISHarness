@@ -36,8 +36,10 @@ from ciris_harness import ab
 from ciris_harness import capped
 from ciris_harness import capture as cap
 from ciris_harness import components as comp
+from ciris_harness import crossdial as xd
 from ciris_harness import crossrun as xr
 from ciris_harness import harness_config as hc
+from ciris_harness import joint as jt
 from ciris_harness import fixture as fxm
 from ciris_harness import native
 from ciris_harness import peer_churn as pc
@@ -180,7 +182,7 @@ def host_pins(cfg: hc.HarnessConfig) -> dict:
 
 
 def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optional[comp.Reads] = None,
-            pins: Optional[dict] = None, scene_planner=None) -> dict:
+            pins: Optional[dict] = None, scene_planner=None, dial_planner=None) -> dict:
     """Everything the later jobs read. Raises ResolveFailure (or a HarnessError / SpecError / CapError /
     ResolveError, each naming what it refuses)."""
     env = os.environ if env is None else env
@@ -207,6 +209,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     shots = capture_checks(inputs, spec, legs)
     scene_out, scene_later = scene_checks(inputs, spec, legs, cap.minutes, scene_planner or sc.card_planner(cfg),
                                           env)
+    dial_out, dial_later = dial_checks(inputs, spec, legs, dial_planner or xd.card_planner(cfg), env)
     spec_comps = spec.get("components") or {}
     specs = {n: pick(inputs, spec, n, spec_comps.get(n)) for n in comp.COMPONENTS}
     used = [] if mode not in MESH_MODES else [n for n in comp.COMPONENTS if n != "client" or legs]
@@ -237,9 +240,11 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     platform = [{"platform": p, "name": p, "runs_on": RUNS_ON[p], "mode": mode, "target": inputs["target"],
                  "capture": inputs["capture"], **({"roll_from": roll_from} if roll_from else {})}
                 for p in legs] if holds_mesh else []
-    cross = (scene_out or {}).get("cross")
+    cross = (scene_out or {}).get("cross") or (dial_out or {}).get("cross")
     if cross:
         platform = [{**e, "cross": xr.leg_cross(cross, e["platform"])} for e in platform]
+    if (dial_out or {}).get("cross"):                  # each node device on a runner of its own
+        mesh = xd.node_chunks(chunk, dial_out["cross"])
     ab_plan = None
     if ab.asked(inputs, spec):
         seed = str(inputs["seed"] or spec.get("seed") or secrets.randbelow(2 ** 31))
@@ -260,9 +265,11 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         "components": comp.identities(resolved), "mesh": mesh, "platform": platform, "build": build,
         "unused_spec_keys": run_spec.unused(spec), "display_names": run_spec.display_names(spec),
         "strictness": inputs["strictness"], "capture": inputs["capture"], "evidence": inputs["evidence"],
-        "roll_from": roll_from, "case": case, "ab": ab_plan, "scene": scene_out,
+        "roll_from": roll_from, "case": case, "ab": ab_plan, "scene": scene_out, "dial": dial_out,
+        "joint": jt.names(spec) if holds_mesh else [],
         "log_gate": gate.as_dict() if gate else None,
-        "unimplemented": not_yet(inputs) + shots + scene_later + (engine["unimplemented"] if holds_mesh and not legs else [])
+        "unimplemented": not_yet(inputs) + shots + scene_later + dial_later
+        + (engine["unimplemented"] if holds_mesh and not legs and not dial_out else [])
         + [f"component {c.name}: {c.note}" for c in resolved.values() if c.status == comp.UNIMPLEMENTED],
     }
 
@@ -369,6 +376,31 @@ def scene_checks(inputs: dict, spec: dict, legs: list, minutes: int, planner,
             "devices": driven}, later
 
 
+def dial_checks(inputs: dict, spec: dict, legs: list, planner, env: Optional[dict] = None) -> tuple:
+    """Mode `dial` with no `topology` is a dial across runners (crossdial.py): every device on a runner of its own,
+    apps on their legs and `platform: api` nodes on mesh chunks of their own, through the mailbox. Planned from the
+    cards here when its devices name destinations, so a dial the cards cannot give is refused before anything
+    starts. A dial with a `topology` is the one-runner native mesh, as before."""
+    if inputs["mode"] != "dial" or inputs["topology"] or spec.get("topology") or not spec.get("devices"):
+        return None, []
+    from ciris_harness import card_plan as cp  # noqa: PLC0415
+    try:
+        if xd.has_plan(spec):
+            planner(xd.dial_doc(spec))
+        places = xd.places(spec)
+    except xd.DialAcross as e:
+        raise ResolveFailure(f"mode dial across runners: {e}") from None
+    except cp.PlanError as e:
+        raise ResolveFailure(f"mode dial across runners: the cards cannot plan it: {e}") from None
+    if str((env or {}).get(xr.SET_ENV, "")).lower() != "true":
+        return None, [f"mode dial across runners (devices {places}): unimplemented: {xr.NO_SECRET}"]
+    try:
+        cross = xd.plan(spec, legs, env or {})
+    except xd.DialAcross as e:
+        raise ResolveFailure(f"mode dial across runners: {e}") from None
+    return {"cross": cross, "devices": places, "plan": cross["plan"]}, []
+
+
 def mesh_checks(inputs: dict, spec: dict, root: Path) -> dict:
     """What the mesh job will be asked, checked here so a run that cannot work never starts: the topology loads,
     the schedule names its nodes (an op this engine cannot do yet is `unimplemented` by name), a roll is declared
@@ -434,7 +466,8 @@ def write_outputs(path: Path, out: dict) -> None:
             fh.write(f"{k}={json.dumps(out[k], separators=(',', ':'), sort_keys=True)}\n")
         # empty when the run is not an A/B run, so a job can test `!= ''`
         fh.write(f"ab={json.dumps(out['ab'], separators=(',', ':'), sort_keys=True) if out.get('ab') else ''}\n")
-        cross = (out.get("scene") or {}).get("cross")
+        fh.write(f"joint={json.dumps(out['joint'], separators=(',', ':')) if out.get('joint') else ''}\n")
+        cross = (out.get("scene") or {}).get("cross") or (out.get("dial") or {}).get("cross")
         fh.write(f"cross={json.dumps(cross, separators=(',', ':'), sort_keys=True) if cross else ''}\n")
 
 
@@ -459,6 +492,10 @@ def summary(out: dict) -> str:
                      f"({a['mesh_minutes']} mesh-minutes across both arms and every leg)")
     for d, v in out["display_names"].items():
         lines.append(f"- device {d} display name {v['display_name']!r}: {v['status']} ({v['why']})")
+    if out.get("dial"):
+        x = out["dial"]["cross"]
+        lines.append(f"- dial across runners: {x['devices']} (coordinator {x['coordinator']}; "
+                     + ("the cards plan it" if x["plan"] else "no destinations: the suites do the work") + ")")
     if out.get("scene"):
         sc_ = out["scene"]
         lines.append(f"- scene `{sc_['scene']}`: {sc_['steps']} steps, holds {sc_['holds_s']} s; "
