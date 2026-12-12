@@ -336,14 +336,7 @@ class NativeNode:
         """Signal this node's process group; after SIGTERM, SIGKILL what is left after `grace`."""
         code = None
         if self.proc is not None and self.proc.poll() is None:
-            try:
-                os.killpg(self.proc.pid, sig)
-                code = self.proc.wait(timeout=grace if sig != signal.SIGKILL else 10)
-            except subprocess.TimeoutExpired:
-                os.killpg(self.proc.pid, signal.SIGKILL)
-                code = self.proc.wait(timeout=10)
-            except ProcessLookupError:
-                pass
+            code = td.stop_group(self.proc, sig, grace=grace if sig != signal.SIGKILL else 10)
         elif self.proc is not None:
             code = self.proc.returncode
         self.proc = None

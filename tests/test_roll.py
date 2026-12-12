@@ -218,13 +218,43 @@ def test_resolve_decides_the_from_version_once_and_the_target_overrides_it(tmp_p
         go()
 
 
-def test_the_agent_example_resolves_with_no_server_and_its_fixture_named_by_the_target(tmp_path):
+def resolve_roll(tmp_path, fixture: dict, target: str = "") -> dict:
+    (tmp_path / "ciris-harness.json").write_text('{"harness": 2, "host": "CIRISAgent"}', encoding="utf-8")
+    doc = run_spec.load(Path(__file__).resolve().parents[1] / "examples" / "agent" / "longjump.yaml")
+    doc["roll"]["fixture"] = fixture
+    (tmp_path / "longjump.yaml").write_text(json.dumps(doc), encoding="utf-8")
+    return r.resolve(r.inputs_from(json.dumps({"spec": "longjump.yaml", "mode": "roll", "agent": "none",
+                                              "target": target})), tmp_path, env={}, pins={})
+
+
+@pytest.mark.parametrize("fixture, target, what", [
+    ({"artifact": "upgrade-fixture-2.9.0-x", "run_id": "123"}, "", "the `artifact` form names"),
+    ({"pick": "python3 pick.py {artifacts}"}, "", "the `pick` form picks an artifact"),
+    ({"url": "https://example.org/f.zip", "sha256": "0" * 64}, "123/upgrade-fixture-2.9.0-x", "names an artifact"),
+], ids=["artifact", "pick", "url-but-target-names-an-artifact"])
+def test_a_fixture_from_another_runs_artifact_is_unimplemented_by_name_and_runs_nothing(tmp_path, fixture, target,
+                                                                                          what):
+    """The workflow's token is contents: read and cannot download an artifact, so resolve says so before any job
+    starts, rather than the mesh job failing at the download."""
+    out = resolve_roll(tmp_path, fixture, target)
+    assert out["mesh"] == [] and out["build"] == []
+    (why,) = out["unimplemented"]
+    assert what in why and "`actions: read`" in why and "`from:`" in why and "url, sha256" in why
+    assert r.record(out, None, {})["verdict"] == "unimplemented"
+
+
+def test_a_fixture_by_url_with_no_target_still_runs(tmp_path):
+    out = resolve_roll(tmp_path, {"url": "https://example.org/f.zip", "sha256": "0" * 64})
+    (chunk,) = out["mesh"]
+    assert chunk["mode"] == "roll" and out["unimplemented"] == []
+
+
+def test_the_agent_example_is_unimplemented_through_the_workflow_and_says_why(tmp_path):
     examples = Path(__file__).resolve().parents[1] / "examples"
     (tmp_path / "ciris-harness.json").write_text('{"harness": 2, "host": "CIRISAgent"}', encoding="utf-8")
     (tmp_path / "longjump.yaml").write_text((examples / "agent" / "longjump.yaml").read_text(encoding="utf-8"),
                                             encoding="utf-8")
     out = r.resolve(r.inputs_from(json.dumps({"spec": "longjump.yaml", "mode": "roll", "agent": "none",
                                               "target": "123/upgrade-fixture-2.9.0-x"})), tmp_path, env={}, pins={})
-    (chunk,) = out["mesh"]
-    assert chunk["target"] == "123/upgrade-fixture-2.9.0-x" and "roll_from" not in chunk
-    assert {c["status"] for c in out["components"].values()} == {"unused"} and out["unimplemented"] == []
+    assert out["mesh"] == [] and {c["status"] for c in out["components"].values()} == {"unused"}
+    assert len(out["unimplemented"]) == 1 and "roll.fixture: unimplemented" in out["unimplemented"][0]

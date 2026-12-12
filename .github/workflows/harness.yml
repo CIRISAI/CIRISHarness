@@ -252,7 +252,8 @@ jobs:
       HARNESS_MESH_MINUTES: ${{ needs.resolve.outputs.minutes }}
       CIRIS_NODE_IDENTITY_TTL_S: ${{ needs.resolve.outputs.ttl_s }}
       HARNESS_COMPONENTS: ${{ needs.resolve.outputs.components }}
-      # a candidate's release assets and a roll's fixture artifact are read with the caller's token (actions: read)
+      # a candidate's release assets are read with this token (contents: read). A roll fixture that is another run's
+      # artifact would need actions: read, which this workflow cannot ask for; resolve refuses it by name.
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

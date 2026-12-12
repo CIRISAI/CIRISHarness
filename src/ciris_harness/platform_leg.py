@@ -306,15 +306,9 @@ def run_command(argv: list, cwd: Optional[Path], timeout_s: float, log: Path, en
         try:
             rc: Optional[int] = p.wait(timeout=max(1.0, timeout_s))
         except subprocess.TimeoutExpired:
+            from ciris_harness import teardown as td  # noqa: PLC0415  (local: keeps the import block as it is)
             rc = None
-            try:
-                if os.name == "posix":
-                    os.killpg(p.pid, signal.SIGKILL)
-                else:
-                    p.kill()
-            except (ProcessLookupError, PermissionError):
-                pass
-            p.wait(timeout=30)
+            td.stop_group(p, td.KILL or signal.SIGTERM, grace=30, kill_wait=30)
     tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]
     return rc, "\n".join(tail)
 

@@ -10,6 +10,10 @@ from __future__ import annotations
 import json
 import os
 import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
 
 import pytest
 
@@ -46,3 +50,69 @@ def test_a_group_that_refuses_sigterm_does_not_stop_teardown_of_the_rest(tmp_pat
     assert first["pgid"] == 101 and "refused" in first["result"]
     assert not home.exists()
     assert json.loads((work / "teardown.json").read_text(encoding="utf-8"))["processes"][1]["result"] == "SIGTERM"
+
+
+# ── stop_group: the one place the engine stops a process group (build, platform_leg, native, roll, suite) ──────
+
+CHILD = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+
+
+def start(code: str) -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
+
+
+def gone(pgid: int, within: float = 5.0) -> bool:
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass
+        time.sleep(0.05)
+    return False
+
+
+def test_sigterm_stops_the_process_and_its_children():
+    p = start(CHILD + "time.sleep(60)")
+    time.sleep(0.3)
+    assert td.stop_group(p, signal.SIGTERM, grace=5) == -signal.SIGTERM
+    assert gone(p.pid)                                       # the child in the same group went too
+
+
+def test_a_process_that_ignores_sigterm_is_killed_after_the_grace():
+    p = start("import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)")
+    time.sleep(0.3)
+    t0 = time.monotonic()
+    assert td.stop_group(p, signal.SIGTERM, grace=0.5) == -signal.SIGKILL
+    assert time.monotonic() - t0 < 5
+
+
+def test_an_exited_process_returns_its_code_and_signals_nothing(monkeypatch):
+    p = start("raise SystemExit(3)")
+    p.wait(5)
+    monkeypatch.setattr(td.os, "killpg", lambda *a: pytest.fail("signalled an exited process"))
+    assert td.stop_group(p) == 3
+
+
+def test_a_group_that_refuses_the_signal_gets_it_on_the_process_itself(monkeypatch):
+    p = start("import time; time.sleep(60)")
+
+    def refuse(pgid, sig):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(td.os, "killpg", refuse)
+    assert td.stop_group(p, signal.SIGTERM, grace=5) == -signal.SIGTERM
+
+
+def test_grace_none_signals_and_does_not_wait():
+    p = start("import time; time.sleep(60)")
+    assert td.stop_group(p, signal.SIGKILL, grace=None) in (None, -signal.SIGKILL)
+    assert p.wait(5) == -signal.SIGKILL
+
+
+def test_no_module_stops_a_process_group_by_itself():
+    """The five copies are folded into stop_group: a new killpg outside teardown.py is a sixth."""
+    import ciris_harness
+    pkg = Path(ciris_harness.__file__).parent
+    assert [p.name for p in sorted(pkg.glob("*.py")) if "killpg" in p.read_text(encoding="utf-8")] == ["teardown.py"]

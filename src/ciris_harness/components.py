@@ -210,8 +210,19 @@ def resolve_agent(*, override: Optional[str], latest: Callable[[], str],
 
 # ─── the reads ───────────────────────────────────────────────────────────────
 
+#: A `gh` read that has not answered in this long is a failure by name, not a hang until the job's own limit.
+GH_TIMEOUT_S = 120
+
+
+def _run_gh(args: Sequence[str]) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8", timeout=GH_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise ResolveError(f"gh {' '.join(args)} did not answer in {GH_TIMEOUT_S} s") from None
+
+
 def _gh(*args: str) -> str:
-    p = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8")
+    p = _run_gh(args)
     if p.returncode != 0:
         raise ResolveError(f"gh {' '.join(args)} failed: {p.stderr.strip() or p.stdout.strip()}")
     return p.stdout
@@ -229,14 +240,12 @@ def gh_tags(repo: str) -> list[tuple[str, str]]:
 
 
 def gh_is_release(repo: str, tag: str) -> bool:
-    p = subprocess.run(["gh", "api", f"repos/{repo}/releases/tags/{tag}", "--jq", ".tag_name"],
-                       capture_output=True, text=True, encoding="utf-8")
+    p = _run_gh(["api", f"repos/{repo}/releases/tags/{tag}", "--jq", ".tag_name"])
     return p.returncode == 0 and p.stdout.strip() == tag
 
 
 def gh_latest(repo: str) -> str:
-    p = subprocess.run(["gh", "api", f"repos/{repo}/releases/latest", "--jq", ".tag_name"],
-                       capture_output=True, text=True, encoding="utf-8")
+    p = _run_gh(["api", f"repos/{repo}/releases/latest", "--jq", ".tag_name"])
     if p.returncode != 0:
         raise ResolveError(f"could not read {repo}'s latest release: {p.stderr.strip()}")
     return p.stdout.strip()

@@ -8,6 +8,8 @@ the to-version boots THE SAME home; the consumer's log deny patterns and its own
       fixture: {artifact: upgrade-fixture-2.9.0-x, run_id: "123"}       # an artifact of the consumer's repository
       fixture: {pick: "python3 tools/dev/pick_upgrade_fixture.py {artifacts}"}   # the consumer picks one from a listing
       fixture: {url: "https://...zip", sha256: "<64 hex>"}
+      # Through the reusable workflow only `url` runs: its token is contents: read, and an artifact download needs
+      # actions: read, so resolve refuses `artifact`, `pick` and a `target` naming an artifact (resolve.artifact_fixture).
       setup: ["python -m pip install -r requirements.txt"]   # before the clock (bring-up), in the checkout
       prepare: "..."                            # after the home is laid down, before the baseline (the agent's copy)
       boot:                                     # how a version boots; `from_boot` / `to_boot` override per side
@@ -130,7 +132,12 @@ def from_spec_value(doc: dict, target: str = "") -> Optional[str]:
 # ── fixtures ─────────────────────────────────────────────────────────────────
 
 def _gh(*args: str, timeout: float = 600) -> subprocess.CompletedProcess:
-    return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
+    """`gh`, bounded. A call that runs past `timeout` comes back as exit 124 with a message, like any failed call, so
+    the listing retries it and a download names it, instead of a TimeoutExpired escaping the roll."""
+    try:
+        return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(["gh", *args], 124, "", f"gh {' '.join(args)} did not answer in {timeout:.0f} s")
 
 
 def list_artifacts(repo: str, gh: Callable = _gh, pages: int = 4) -> list:
@@ -233,15 +240,7 @@ def boot(side: str, b: dict, values: dict, env: dict, root: Path, log: Path, sta
                 break
             time.sleep(0.5)
     finally:
-        if proc.poll() is None:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-                proc.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait(timeout=10)
-            except ProcessLookupError:
-                pass
+        td.stop_group(proc, signal.SIGTERM, grace=30)
     out["secs"] = round(time.monotonic() - t0, 1)
     out["exit"] = proc.returncode
     return out

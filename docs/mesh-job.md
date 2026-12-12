@@ -22,6 +22,11 @@ an undeclared `build` and `edge:` are `unimplemented` by name), then by mode:
   after the deadline is refused in `resolve`, and `flap`, `cut`, `upgrade`, `roll`, `wait` and `after:` timings are
   unimplemented by name. A dial whose devices are `platform: api` is planned from the consumer's cards and driven on
   the nodes (`api_device`, each with its node's owner session); then the suites run with `{nodes}`.
-- **`roll`**: the spec's `roll:` (a from-version from PyPI, or a fixture artifact picked by the consumer's script),
-  booted until ready and stopped; `baseline`; the to-version on the same home, a `deny` line in its log a fail; the
-  consumer's `check` is the oracle. The `target` input is the from-version (or the fixture's `<run id>/<name>`).
+- **`roll`**: the spec's `roll:` (a from-version from PyPI, or a fixture by `{url, sha256}`), booted until ready and
+  stopped; `baseline`; the to-version on the same home, a `deny` line in its log a fail; the consumer's `check` is
+  the oracle. The `target` input is the from-version.
+  A fixture that is an artifact of another run (the `artifact` and `pick` forms, or a `target` naming one) is
+  `unimplemented` through the reusable workflow, refused by `resolve` before any job starts. The workflow's token
+  is `contents: read`. Downloading an artifact needs `actions: read`, and a called workflow that asks for it fails
+  to start for every caller that grants only `contents: read`. The engine itself still has those forms, for a run
+  whose token has `actions: read`.

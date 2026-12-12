@@ -391,7 +391,7 @@ class Journey:
         return str(ho["card"]), dict(ho.get("context") or {}), list(ho.get("passes") or [])
 
     def chain_context(self, wizard: str, wizard_ctx: dict) -> dict:
-        _, ctx, _ = self.handoff(wizard)
+        _, ctx, _ = _handoff_of(self, wizard)
         return {k: (wizard_ctx[v] if isinstance(v, str) and v == k else v) for k, v in ctx.items()}
 
 
@@ -955,10 +955,21 @@ def path_to(r: Reach, s: tuple) -> list[tuple[tuple, Edge]]:
     return list(reversed(out))
 
 
+def _handoff_of(j, wizard: str) -> tuple[str, dict, list[str]]:
+    """The wizard's hand-off, or a PlanError naming it: asking for the chain of a card that has none is a bug in the
+    request, and it should say so rather than fail to unpack None."""
+    ho = j.handoff(wizard)
+    if ho is None:
+        raise PlanError(f"{wizard} hands off nothing (no `hands_off:` in its inputs), so it has no chain to plan")
+    return ho
+
+
 def handed_valuations(j: Journey, wizard: str, ctx: dict) -> dict[tuple, list[tuple[tuple, Edge]]]:
     """Every valuation the wizard can hand off in `ctx`, with one wizard path to it."""
     wg = j.graph(wizard)
-    _, _, passes = j.handoff(wizard)
+    _, _, passes = _handoff_of(j, wizard)
+    if wg.handoff is None:
+        raise PlanError(f"{wizard} declares `hands_off`, and its graph has no state that hands off")
     found: dict[tuple, tuple] = {}
 
     def visit(s, es):

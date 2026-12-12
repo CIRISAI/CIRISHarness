@@ -19,6 +19,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import threading
 import time
 import urllib.error
@@ -76,6 +77,55 @@ def _logout(node_url: str, token: str) -> str:
         return f"HTTP {e.code}"
     except (urllib.error.URLError, OSError) as e:
         return f"unreachable ({e})"
+
+
+KILL = getattr(signal, "SIGKILL", None)        # Windows has no SIGKILL (and no process groups to send it to)
+
+
+def _signal_group(proc: subprocess.Popen, sig: int) -> bool:
+    """Signal `proc`'s process group; False when the group is already gone. A group that refuses the signal (EPERM:
+    macOS answers it for a group whose leader exited during boot) gets the signal on `proc` itself instead."""
+    try:
+        os.killpg(proc.pid, sig)
+        return True
+    except ProcessLookupError:
+        return False
+    except OSError:
+        try:
+            proc.send_signal(sig)
+            return True
+        except OSError:
+            return False
+
+
+def _wait(proc: subprocess.Popen, seconds: Optional[float]) -> Optional[int]:
+    if seconds is None:
+        return proc.poll()
+    try:
+        return proc.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def stop_group(proc: subprocess.Popen, sig: int = signal.SIGTERM, grace: Optional[float] = 10.0,
+               kill_wait: float = 10.0) -> Optional[int]:
+    """Stop a process started in its own session (start_new_session) and everything in its group: `sig` to the
+    group, `grace` seconds to exit, then SIGKILL to the group and `kill_wait` more. `grace=None` signals and returns
+    without waiting (a timer thread whose caller is already waiting on the process). Without process groups (Windows)
+    the process itself is killed. Returns the exit code, or None while it has not been reaped. Never raises for a
+    group that is gone or refuses a signal: the one place the engine stops a process group."""
+    if proc.poll() is not None:
+        return proc.returncode
+    if not hasattr(os, "killpg"):
+        proc.kill()
+        return _wait(proc, None if grace is None else kill_wait)
+    if not _signal_group(proc, sig):
+        return proc.poll()
+    code = _wait(proc, grace)
+    if code is None and grace is not None and sig != KILL:
+        _signal_group(proc, KILL)
+        code = _wait(proc, kill_wait)
+    return code
 
 
 def _reap(pgid: int) -> None:

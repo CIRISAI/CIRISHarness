@@ -366,18 +366,7 @@ def ingest(fmt: str, report: Optional[Path], stdout: str, exit_code: Optional[in
 # ── run ───────────────────────────────────────────────────────────────────────
 
 def _stop_group(proc: subprocess.Popen, grace: float = 10.0) -> None:
-    if proc.poll() is not None or not hasattr(os, "killpg"):
-        if proc.poll() is None:
-            proc.kill()
-        return
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-        proc.wait(timeout=grace)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait(timeout=10)
-    except ProcessLookupError:
-        pass
+    td.stop_group(proc, signal.SIGTERM, grace=grace)
 
 
 def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[dict] = None,

@@ -221,10 +221,11 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
              "include_known_red": inputs["include_known_red"], "seed": inputs["seed"]}
     if roll_from:
         chunk["roll_from"] = roll_from
-    mesh = [chunk] if holds_mesh and not legs else []
+    # a roll the workflow cannot lay a home down for runs nothing: its `unimplemented` is the record's verdict
+    mesh = [chunk] if holds_mesh and not legs and not engine["roll_blocked"] else []
     platform = [{"platform": p, "runs_on": RUNS_ON[p], "mode": mode, "target": inputs["target"]} for p in legs] \
         if holds_mesh else []
-    build = builds_of(resolved) if holds_mesh else []
+    build = builds_of(resolved) if holds_mesh and not engine["roll_blocked"] else []
     reach = inputs["reach"] or spec.get("reach") or ("canonical" if len(legs) > 1 else "local")
     return {
         "host": cfg.host, "manifest_version": cfg.version, "mode": mode, "target": inputs["target"],
@@ -252,11 +253,34 @@ def builds_of(resolved: dict) -> list:
     return out
 
 
+ROLL_ARTIFACT_WHY = (
+    "roll.fixture: unimplemented in the reusable workflow ({what}). Laying that home down means downloading an "
+    "artifact of another run, and the workflow's token is `contents: read`: GitHub refuses an artifact download "
+    "without `actions: read`, and a called workflow that asks for `actions: read` fails to start for every caller "
+    "that grants only `contents: read`. What would work: a released from-version (`from:`), a fixture by "
+    "`{{url, sha256}}`, or a run outside the reusable workflow whose token has `actions: read` on the repository.")
+
+
+def artifact_fixture(roll: dict, target: str) -> str:
+    """Why a roll's fixture cannot be laid down by the reusable workflow, or "" when it can (`from:`, or a URL)."""
+    fx = roll.get("fixture")
+    if not isinstance(fx, dict):
+        return ""
+    if fx.get("artifact"):
+        return ROLL_ARTIFACT_WHY.format(what=f"the `artifact` form names {fx['artifact']!r}")
+    if fx.get("pick"):
+        return ROLL_ARTIFACT_WHY.format(what="the `pick` form picks an artifact from the repository's listing")
+    if target:
+        return ROLL_ARTIFACT_WHY.format(what=f"the `target` input {target!r} names an artifact")
+    return ""
+
+
 def mesh_checks(inputs: dict, spec: dict, root: Path) -> dict:
     """What the mesh job will be asked, checked here so a run that cannot work never starts: the topology loads,
     the schedule names its nodes (an op this engine cannot do yet is `unimplemented` by name), a roll is declared
     and its from-version is a form its component takes, and `include_known_red` has a suite to carry it."""
-    mode, out = inputs["mode"], {"unimplemented": [], "roll_from": None, "roll_component": "server"}
+    mode, out = inputs["mode"], {"unimplemented": [], "roll_from": None, "roll_component": "server",
+                                 "roll_blocked": False}
     suites = su.from_spec(spec)
     topo_src = inputs["topology"] or spec.get("topology")
     t = None
@@ -278,6 +302,10 @@ def mesh_checks(inputs: dict, spec: dict, root: Path) -> dict:
         except comp.ResolveError as e:
             raise ResolveFailure(f"roll: the `target` input in roll mode is the from-version: {e}") from None
         out["roll_component"] = spec["roll"].get("component", "server")
+        why = artifact_fixture(spec["roll"], inputs["target"])
+        if why:
+            out["unimplemented"].append(why)
+            out["roll_blocked"] = True
     if inputs["include_known_red"] and not any("{known_red_flag}" in s.cmd for s in suites):
         out["unimplemented"].append("include_known_red=True: unimplemented (no suite in the run spec takes "
                                     "{known_red_flag}; known-red steps are a suite's)")
