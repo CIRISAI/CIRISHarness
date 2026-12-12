@@ -67,6 +67,15 @@ def main():
     (home / "data.db").write_text("rows", encoding="utf-8")
     pin = home / "claim.pin"
     pin.write_text("123456", encoding="utf-8")
+    # THE NODE'S KEY belongs to its home, as a real node's identity does: made on the first boot, the same on every
+    # boot of that home. It was `node-<port>`, and a throwaway peer whose port an earlier peer had given back then
+    # carried that peer's key: the seat already "knew" it, so it arrived before its own session reached the seat,
+    # was SIGKILLed, and the seat counted one session fewer than the peers that arrived (CI, PR #20: 53 bytes per
+    # peer, 320 over 6).
+    key_file = home / "node_key_id"
+    if not key_file.is_file():                       # STUB_KEY_ID plants one key for every home (a test of the guard)
+        key_file.write_text(os.environ.get("STUB_KEY_ID") or f"node-{secrets.token_hex(6)}", encoding="utf-8")
+    key_id = key_file.read_text(encoding="utf-8").strip()
 
     sessions = {"n": 0, "keys": set()}
     mem = os.environ.get("STUB_MEM", "")
@@ -105,7 +114,7 @@ def main():
             if self.path == "/health":
                 return self.send(200, {"ok": True})
             if self.path == "/v1/federation/node-code":
-                return self.send(200, {"key_id": f"node-{port}", "code": f"code-{port}"})
+                return self.send(200, {"key_id": key_id, "code": f"code-{port}"})
             if self.path == "/v1/setup/status":
                 return self.send(200, {"data": {"claim_pin_file": str(pin)}})
             if self.path == "/v1/node/diagnostics/memory":
@@ -147,7 +156,7 @@ def main():
         for b in bootstrap:
             host, p = b.rsplit(":", 1)
             req = urllib.request.Request(f"http://{host}:{int(p) + 1}/stub/session", method="POST",
-                                         data=json.dumps({"key": f"node-{port}"}).encode("utf-8"),
+                                         data=json.dumps({"key": key_id}).encode("utf-8"),
                                          headers={"Content-Type": "application/json"})
             try:
                 urllib.request.urlopen(req, timeout=5).read()
