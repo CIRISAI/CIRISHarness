@@ -9,7 +9,11 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   (`native`, `agent`, `junit`, `json`) and is read by the same function as a mesh suite: each case's result goes into
   the leg's record, a SKIP is `unimplemented`, and the agent's CANNOT CERTIFY is `error`. A named report that is
   missing is `error`, with the suite's last lines. `format: exit` means the exit code is the verdict. It is the
-  default on a leg with no report, so existing specs run unchanged. A `report:` with no `format:` is refused.
+  default on a leg with no report, so a spec without `report:` runs unchanged.
+- **BREAKING:** a leg suite with `report:` and no `format:` is refused (before, the report was located and never
+  read). Fix: add `format: exit` to keep the exit code as the verdict, or a format that reads the report.
+  CIRISClient's `five_platform.yaml` (`flows`, `report: "{evidence}/flows.json"`) needs `format: exit`: its report is
+  a JSON list, which `json` does not read.
 - `format: exit` in mesh suites too, with no report (B1, M1): a check that writes none was an `error`.
 - The log gate (H6, C5). The manifest's `log_gate` file, or a run spec's `log_gate:`, names `deny` and `allow`
   regexes and the logs to read in each place (`mesh:`, `roll:`, `legs:`; paths or globs with `{work}`-style slots).
