@@ -166,7 +166,10 @@ def test_the_record_prints_each_phase_and_wave_in_utc(run_rec):
     churn = rec["phases"][1]
     assert [(w["wave"], w["peers"], w["departed"], w["departed_total"]) for w in churn["waves"]] == [
         (1, 3, 3, 3), (2, 3, 3, 6)]
-    assert rec["phases"][-1]["after_run"] is True
+    settled = rec["phases"][-1]                               # held before teardown, a whole reading window
+    assert pc.parse_utc(settled["end"]) - pc.parse_utc(settled["start"]) >= SMALL["reading_window_s"] - 0.01
+    assert rec["durations_s"]["settled"] >= SMALL["reading_window_s"] - 0.05
+    assert "each throwaway binds 0.0.0.0" in rec["seat"]["listen"] and "read_api_addr" in rec["seat"]["listen"]
     text = pc.summary(rec)
     assert "seat readings external" in text and "phase settle:" in text and "wave 2:" in text
 
@@ -367,12 +370,12 @@ def test_the_canonical_defaults_and_estimate():
     p = pc.settings({})
     assert p["reach"] == "private" and p["returning"] == 3 and p["churn"] == 200 and p["per_peer_s"] == 1.0
     # no seat boot, no legs, no seat tools; a baseline and a last window
-    assert pc.estimate_s(s) == 2 * 60 + 8 * 30 + 120
+    assert pc.estimate_s(s) == 3 * 60 + 8 * 30 + 120
     assert pc.estimate_s({**s, "returning": 3, "seat_tools": "a.b:c"}) == pc.estimate_s(s)
     # the guard holds a wave at its worst: a session wait and then a first sync to the cap
-    assert pc.guard_need_s(s) == (60 + 600) + 60 + 120 + pc.TEARDOWN_S
-    assert pc.guard_need_s({**s, "churn_wave": 32}) == 32 * 30 + 60 + 120 + pc.TEARDOWN_S
-    assert pc.fit_problems(s, 20) == [] and pc.max_churn(s, 20) == 32
+    assert pc.guard_need_s(s) == (60 + 600) + 2 * 60 + 120 + pc.TEARDOWN_S
+    assert pc.guard_need_s({**s, "churn_wave": 32}) == 32 * 30 + 2 * 60 + 120 + pc.TEARDOWN_S
+    assert pc.fit_problems(s, 20) == [] and pc.max_churn(s, 20) == 30
 
 
 # ── attach ───────────────────────────────────────────────────────────────────
@@ -382,8 +385,8 @@ def test_attach_judges_a_flat_seat_pass_and_never_edits_the_original(run_rec, tm
     before = sha(rp)
     f = write(tmp_path / "seat.jsonl", readings(rec, extra=[line(t_of(rec, "baseline") - 3600, 1, 1),
                                                               line(t_of(rec, "settled") + 3600, 1, 1)]))
-    judged, out = pc.attach(rp, f)
-    assert sha(rp) == before and out == rp.with_name("record.judged.json") and out.is_file()
+    judged, out = pc.attach(rp, f, tmp_path / "record.judged.json")
+    assert sha(rp) == before and out.is_file()
     assert judged["verdict"] == "pass", judged["why"]
     m = judged["memory"]
     assert m["kept_bytes_per_peer"] == 64 and m["seat_sessions"] == 6 and m["departed_peers"] == 6
@@ -416,6 +419,23 @@ def test_attach_fails_a_seat_that_keeps_each_peer_and_applies_the_known_red_mark
     assert judged["verdict"] == "fail" and judged["fixed"] and "take the known_red mark off" in judged["why"]
 
 
+def test_an_existing_judged_record_is_refused_unless_forced(run_rec, tmp_path, capsys):
+    rec, rp, _ = run_rec
+    flat = write(tmp_path / "flat.jsonl", readings(rec))
+    grow = write(tmp_path / "grow.jsonl", readings(rec, per_peer=2_000_000))
+    out = tmp_path / "j.json"
+    assert pc.attach(rp, flat, out)[0]["verdict"] == "pass"
+    first = sha(out)
+    with pytest.raises(pc.AttachError, match="exists: refused to overwrite a judged record; pass --force"):
+        pc.attach(rp, grow, out)
+    assert sha(out) == first                                  # untouched by the refusal
+    assert cli.main(["churn", "attach", "--record", str(rp), "--readings", str(grow), "--out", str(out)]) == 2
+    assert "--force" in capsys.readouterr().err and sha(out) == first
+    assert cli.main(["churn", "attach", "--record", str(rp), "--readings", str(grow), "--out", str(out),
+                     "--force"]) == 1                          # replaced: the grown seat fails
+    assert json.loads(out.read_text(encoding="utf-8"))["verdict"] == "fail"
+
+
 def test_a_seat_carrying_other_sessions_is_not_judged_and_says_every_number(run_rec, tmp_path):
     rec, rp, _ = run_rec
     for sessions in (40, 0, 5):                              # 6 departed: 40 and 0 are out of 10%, 5 is out too
@@ -436,7 +456,7 @@ def test_a_seat_carrying_other_sessions_is_not_judged_and_says_every_number(run_
 def test_a_negative_heap_delta_is_never_a_pass(run_rec, tmp_path):
     rec, rp, _ = run_rec
     f = write(tmp_path / "neg.jsonl", readings(rec, per_peer=-1000))
-    judged, _ = pc.attach(rp, f)
+    judged, _ = pc.attach(rp, f, tmp_path / "j.json")
     assert judged["verdict"] == "unimplemented" and judged["memory"]["kept_bytes"] < 0
     assert "a negative delta is never a pass" in judged["why"]
 
@@ -454,7 +474,7 @@ def test_a_phase_with_no_reading_is_named(run_rec, tmp_path):
 def test_a_label_wins_over_the_time(run_rec, tmp_path):
     rec, rp, _ = run_rec
     rows = readings(rec, skip=("settled",)) + [line(t_of(rec, "settle"), 10_000_000 + 64 * 6, 1006, label="settled")]
-    judged, _ = pc.attach(rp, write(tmp_path / "l.jsonl", rows))
+    judged, _ = pc.attach(rp, write(tmp_path / "l.jsonl", rows), tmp_path / "l.json")
     r = next(x for x in judged["readings"] if x["phase_by"] == "label")
     assert r["phase"] == "settled" and r["time_says"] == "settle" and judged["verdict"] == "pass"
 
@@ -464,7 +484,7 @@ def test_the_peak_rss_and_the_kept_blocks_are_reported(run_rec, tmp_path):
     rows = readings(rec)
     rows[1] = line(t_of(rec, "churn"), 10_000_000, 1003, rss_kb=99_999,
                    replication_sessions={"kept": 3, "by_peer": {"a": 1}}, persist_ask={"open": 2})
-    judged, _ = pc.attach(rp, write(tmp_path / "p.jsonl", rows))
+    judged, _ = pc.attach(rp, write(tmp_path / "p.jsonl", rows), tmp_path / "p.json")
     assert judged["memory"]["peak_rss_anon"]["kb"] == 99_999 and judged["memory"]["peak_rss_anon"]["phase"] == "churn"
     churn = next(x for x in judged["readings"] if x["phase"] == "churn")
     assert churn["replication_sessions"] == {"kept": 3, "by_peer": {"a": 1}} and churn["persist_ask"] == {"open": 2}
@@ -475,7 +495,7 @@ def test_a_seat_without_mallinfo2_is_unimplemented(run_rec, tmp_path):
     rec, rp, _ = run_rec
     rows = readings(rec)
     rows[0]["memory"] = {"mallinfo2": None, "note": "mallinfo2 is glibc-only"}
-    judged, _ = pc.attach(rp, write(tmp_path / "n.jsonl", rows))
+    judged, _ = pc.attach(rp, write(tmp_path / "n.jsonl", rows), tmp_path / "n.json")
     assert judged["verdict"] == "unimplemented" and "no mallinfo2.uordblks on the external seat" in judged["why"]
 
 
@@ -592,8 +612,8 @@ def test_resolve_states_the_reach_and_the_peer_count_and_refuses_what_cannot_fit
     from ciris_harness import resolve as r
     inputs = {"mode": "run", "target": "", "topology": ""}
     c = r.case_checks(inputs, {"scenario": {"reach": "canonical"}}, 20)
-    assert c["reach"] == "canonical" and c["churn"] == 8 and c["max_churn_in_cap"] == 32
-    with pytest.raises(r.ResolveFailure, match="at most 32 peers fit"):
-        r.case_checks(inputs, {"scenario": {"reach": "canonical", "churn": 33}}, 20)
+    assert c["reach"] == "canonical" and c["churn"] == 8 and c["max_churn_in_cap"] == 30
+    with pytest.raises(r.ResolveFailure, match="at most 30 peers fit"):
+        r.case_checks(inputs, {"scenario": {"reach": "canonical", "churn": 31}}, 20)
     with pytest.raises(r.ResolveFailure, match="scenario.reach is one of"):
         r.case_checks(inputs, {"scenario": {"reach": "prod"}}, 20)

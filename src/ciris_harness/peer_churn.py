@@ -92,7 +92,8 @@ it cannot show the seat recorded the peer; the seat's side is the attached readi
 peer makes the production seat serve a whole first sync, so the defaults are few peers (`churn` 8) and a slow,
 unmeasured `per_peer_s` (30); the record keeps the rows admitted in all. The
 harness takes NO seat reading: the record's `seat` is {readings: external}, `phases` gives each phase's UTC start
-and end (baseline, churn with per-wave times and departed peers, last, settle, settled), and the memory step is
+and end (baseline, churn with per-wave times and departed peers, last, settle, settled; each held by the run, the
+settled window too, before teardown), and the memory step is
 `unimplemented` until `ciris-harness churn attach` judges the seat's readings, taken outside by whoever may read the
 seat, against those phases (attach, below). The returning legs, the seat restart and the seat tools need a seat the
 harness owns: asking for them is `unimplemented` by name. The cap, the TTL, the wave guard, teardown and the
@@ -324,7 +325,7 @@ def holdings_wave_s(s: dict, worst: bool = False) -> float:
 
 def guard_need_s(s: dict) -> float:
     """The mesh time the run-time guard asks for before a wave: that wave at its worst, then all that must follow."""
-    last = float(s["reading_window_s"]) if is_canonical(s) else 0.0
+    last = 2 * float(s["reading_window_s"]) if is_canonical(s) else 0.0      # the last and settled windows
     return (wave_worst_s(s) + holdings_wave_s(s, worst=True) + last + s["settle"] + _tools_s(s) + _legs_s(s)
             + TEARDOWN_S)
 
@@ -344,7 +345,7 @@ def estimate_s(s: dict) -> float:
     wait), the settle, the seat tools' bound, the returning legs. The worst case is guard_need_s's, at run time."""
     waves = math.ceil(s["churn"] / s["churn_wave"])
     if is_canonical(s):                       # no seat to boot; the baseline and last phases are held a window each
-        seat = 2 * float(s["reading_window_s"])
+        seat = 3 * float(s["reading_window_s"])                  # the baseline, last and settled windows
     else:
         seat = SEAT_BOOT_S + (SEAT_BOOT_S if s["returning"] else 0)
     return round(seat + s["churn"] * s["per_peer_s"] + waves * holdings_wave_s(s) + s["settle"] + _tools_s(s)
@@ -378,7 +379,7 @@ def fit_problems(s: dict, minutes: int) -> list:
     if _tools_s(s):
         extra += f", seat tools up to {s['seat_tools_timeout_s']:g} s"
     if is_canonical(s):
-        extra += (f", reach canonical: baseline and last windows {s['reading_window_s']:g} s each, a wave's first "
+        extra += (f", reach canonical: baseline, last and settled windows {s['reading_window_s']:g} s each, a wave's first "
                   f"syncs up to {s['sync_cap_s']:g} s at worst")
     return [f"{NAME}: churn {s['churn']} needs about {est:.0f} s of mesh time ({s['per_peer_s']:g} s per peer at "
             f"wave {s['churn_wave']}, settle {s['settle']:g} s, {s['returning']} returning{extra}) but the mesh is "
@@ -1065,6 +1066,11 @@ def _hold(seconds: float, clock) -> float:
     return round(time.monotonic() - t1, 1)
 
 
+LISTEN_NOTE = ("each throwaway binds 0.0.0.0:<its port>, the shipped default's address: `--listen` sets ONE address "
+               "for the node's mesh (Reticulum TCP) listener and its read API (the port + 1, same IP; CIRISServer "
+               "src/config.rs read_api_addr), so the read API cannot be put on loopback without also moving the mesh "
+               "listener off the shipped default; the read API is therefore reachable from the runner's network for "
+               "the peer's lifetime")
 EXTERNAL_WHY = ("the seat's readings are external (reach: canonical): the harness takes no reading of the production "
                 "seat, so the memory step is not judged until they are attached "
                 "(`ciris-harness churn attach --record <this record> --readings <file.jsonl>`)")
@@ -1081,6 +1087,7 @@ def run_canonical(s: dict, mesh: native.NativeMesh, *, version: str = "", known_
     rec = _new_record(s, clock, version, known_red, include_known_red, strictness)
     rec["seat"] = {"reach": "canonical", "readings": "external",
                    "bootstrap": "none given: each throwaway dials the canonical seats of the genesis in force",
+                   "listen": LISTEN_NOTE,
                    "arrival": "the peer's side only: its own mesh_node_repl_started >= 1, then its mesh_row_admitted "
                               "more than 0 and quiet (its first sync finished). It cannot show the canonical recorded "
                               "the peer; the seat's side is the attached readings (its sessions within "
@@ -1102,8 +1109,7 @@ def run_canonical(s: dict, mesh: native.NativeMesh, *, version: str = "", known_
     def phase(name: str, t0: float, t1: float, **kw) -> dict:
         row = {"phase": name, "start": iso_utc(t0), "end": iso_utc(t1), **kw}
         rec["phases"].append(row)
-        print(f"{NAME}: phase {name}: {row['start']} .. {row['end']}" + (" (after the run)" if kw.get("after_run")
-                                                                          else ""), flush=True)
+        print(f"{NAME}: phase {name}: {row['start']} .. {row['end']}", flush=True)
         return row
 
     window = float(s["reading_window_s"])
@@ -1146,8 +1152,10 @@ def run_canonical(s: dict, mesh: native.NativeMesh, *, version: str = "", known_
     rec["durations_s"]["settle"] = _hold(float(s["settle"]), clock)
     s1 = time.time()
     phase("settle", l1, s1)
-    phase("settled", s1, s1 + window, after_run=True,
-          note="the seat's reading after the settle, taken within this window; the harness does not wait for it")
+    print(f"{NAME}: phase settled starts {iso_utc(s1)} (the reading after the settle falls in the next "
+          f"{window:g} s)", flush=True)
+    rec["durations_s"]["settled"] = _hold(window, clock)    # held before teardown, so a sample can fall inside it
+    phase("settled", s1, time.time())
     _peers_into(rec, ch, probe, done, seen)
     rec["departed"] = departed
     rec["rows_admitted_total"] = sum(int((r.get("sync") or {}).get("rows_admitted") or 0) for r in ch.peers)
@@ -1306,9 +1314,9 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def attach(record: Path, readings: Path, out: Optional[Path] = None) -> tuple:
+def attach(record: Path, readings: Path, out: Optional[Path] = None, force: bool = False) -> tuple:
     """Judge a reach: canonical record on the seat's readings. Returns (judged document, its path); writes it beside
-    the original (`<stem>.judged.json`), which is never edited. The record may be the mesh job's (the case under
+    the original (`<stem>.judged.json`), which is never edited. An existing judged file is refused unless `force`. The record may be the mesh job's (the case under
     `scenario`) or the case's own."""
     record, readings = Path(record), Path(readings)
     try:
@@ -1328,6 +1336,8 @@ def attach(record: Path, readings: Path, out: Optional[Path] = None) -> tuple:
     out = Path(out) if out else record.with_name(f"{record.stem}.judged.json")
     if out.resolve() == record.resolve():
         raise AttachError("the judged record is written beside the original, never over it")
+    if out.exists() and not force:
+        raise AttachError(f"{out} exists: refused to overwrite a judged record; pass --force to replace it")
     new = json.loads(json.dumps(rec))
     new["readings"] = [{k: v for k, v in r.items() if k != "t"} for r in matched]
     new["attached"] = {"readings_file": str(readings), "readings_sha256": _sha256(readings),
@@ -1373,7 +1383,7 @@ def dumps(rec: dict) -> str:
 
 
 def main(argv: Optional[list] = None) -> int:
-    """`ciris-harness churn attach --record <record> --readings <file.jsonl> [--out <judged.json>]`."""
+    """`ciris-harness churn attach --record <record> --readings <file.jsonl> [--out <judged.json>] [--force]`."""
     ap = argparse.ArgumentParser(prog="ciris-harness churn", description="the seat_peer_memory case's tools")
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("attach", help="judge a reach: canonical record on the seat's readings, taken outside")
@@ -1381,9 +1391,10 @@ def main(argv: Optional[list] = None) -> int:
     a.add_argument("--readings", type=Path, required=True, help="one JSON object per line: at, memory, metrics, "
                    "label (optional)")
     a.add_argument("--out", type=Path, help="where the judged record goes (default: <record>.judged.json beside it)")
+    a.add_argument("--force", action="store_true", help="replace a judged record that already exists")
     args = ap.parse_args(argv)
     try:
-        judged, out = attach(args.record, args.readings, args.out)
+        judged, out = attach(args.record, args.readings, args.out, force=args.force)
     except AttachError as e:
         print(f"churn attach: refused: {e}", file=sys.stderr)
         return 2

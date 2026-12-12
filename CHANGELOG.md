@@ -17,7 +17,9 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   refused by number), reduces them with the private mode's code, matches them to the phases (a `label` wins), and
   judges the step as on a private seat. `pass` or `fail` only when the seat's own sessions over the window are
   within `session_tolerance_pct` (10) of the departed peers, else `unimplemented` with every number; a negative
-  heap delta is never a pass. Writes `<record>.judged.json` beside the original, with both files' sha256.
+  heap delta is never a pass. Writes `<record>.judged.json` beside the original, with both files' sha256; an
+  existing judged file is refused unless `--force`. The run holds every phase, the settled window included, before
+  teardown.
 - A private seat's readings also keep the `data.replication_sessions` and `data.persist_ask` blocks when present.
 
 ## 0.3.0 (2026-12-11)

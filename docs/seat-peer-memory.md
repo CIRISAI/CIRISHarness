@@ -89,7 +89,11 @@ says how many of the asked peers ran, how much time was left, and how much was n
 **What runs.** With `reach: canonical` the harness boots no seat. Each throwaway starts as a shipped install
 starts: `ciris-server --home <home> --listen 0.0.0.0:<port>`, with no `--bootstrap`. It therefore dials the canonical
 seats of the genesis in force, which is the production canonical. The port is the throwaway's own, so a wave fits on
-one runner; the bind address is the shipped default's. A guard refuses a throwaway that names a `--bootstrap`, adds
+one runner. The bind address is the shipped default's, `0.0.0.0`. `--listen` sets one address for two listeners:
+the node's mesh (Reticulum TCP) listener, and its read API on the next port at the same IP (CIRISServer
+`src/config.rs`, `read_api_addr`). The read API cannot go on loopback without also moving the mesh listener off the
+shipped default. So while a throwaway runs, its read API can be reached from the runner's network. Run this mode
+on a CI runner, not on a machine on a shared network. The record says this under `seat.listen`. A guard refuses a throwaway that names a `--bootstrap`, adds
 any other argument, or carries the private mode's environment (`CIRIS_MAIL_FORWARDERS`,
 `CIRIS_DIRECT_LINK_FACILITATOR`). The private mode keeps its own guard: only the seat's loopback transport.
 
@@ -120,7 +124,11 @@ phase with its UTC start and end. It also prints them as they happen, for whoeve
 | `churn` | the waves; each wave has its times, its peers and the departed count | the churn |
 | `last` | right after the last throwaway is gone | `reading_window_s` |
 | `settle` | nothing changes | `settle` |
-| `settled` | after the run; the reading after the settle falls here | `reading_window_s`, not waited for |
+| `settled` | the reading after the settle falls here | `reading_window_s` |
+
+The run holds every phase. After the last peer it holds `reading_window_s`, then the settle for `settle` seconds,
+then one more reading window of `reading_window_s` (the settled phase). Only then does teardown start. At the
+defaults that is 60 s, 120 s, then 60 s. A sampler on a 30 to 60 s interval therefore puts a reading in each.
 
 Without readings, the memory step is `unimplemented` and names why. The run is never `pass`.
 
@@ -128,9 +136,9 @@ Without readings, the memory step is `unimplemented` and names why. The run is n
 Under `reach: canonical`, `returning` defaults to 0. Asking for `returning`, `return_after_drop` or `seat_tools`
 makes the case `unimplemented`, naming each one; none of them runs. `sample_every` is refused: the harness does not
 sample. The cap, the identity TTL, the wave guard, teardown, the holdings and the known-red marks apply as in the
-private mode. The estimate has no seat boot and adds the baseline and last windows. Before each wave, the guard
-asks for that wave at its worst: a session wait (`arrive_timeout_s`) and a first sync to `sync_cap_s`. At the
-defaults, 32 peers fit 20 minutes.
+private mode. The estimate has no seat boot and adds the three reading windows. Before each wave, the guard asks
+for that wave at its worst (a session wait, `arrive_timeout_s`, and a first sync to `sync_cap_s`), then the last
+window, the settle, the settled window and the teardown margin. At the defaults, 30 peers fit 20 minutes.
 
 **Attaching the readings.** Whoever may read the seat samples it through the window, every 30 to 60 s, plus once
 after the settle. Each reading is one line of JSON:
@@ -162,7 +170,8 @@ ciris-harness churn attach --record records/mesh-all.json --readings seat.jsonl
 - The peak RssAnon and the phase it fell in are reported.
 - A run cut short, or one where fewer than nine in ten throwaways arrived, stays `error`.
 
-The judged record is written beside the original as `<name>.judged.json`. The original is never edited. The judged
+The judged record is written beside the original as `<name>.judged.json` (or `--out`). The original is never
+edited. If the judged file already exists, the command refuses it by name; `--force` replaces it. The judged
 record names the readings file and the original record, each with its sha256. The command exits 0 for `pass` or
 `unimplemented`, 1 for `fail` or `error`, and 2 when it refuses the input.
 
@@ -181,9 +190,14 @@ record names the readings file and the original record, each with its sha256. Th
 production network. The first real run should check that each throwaway's own `mesh_node_repl_started` rises after
 its announce, that its `mesh_row_admitted` goes quiet well inside `sync_cap_s` (and how long that takes, to replace
 the `per_peer_s` guess), and that its log names only the canonical's addresses (`addresses_named` in the record). It should also
-check that the seat's `mesh_node_repl_started` grows by about one per departed peer: if a peer opens several sessions,
-or sessions with several seats, the session check will not hold and the step stays `unimplemented`. The sampler's
-clock and the runner's must agree to within a second or two, since readings are matched by time.
+check that the seat's `mesh_node_repl_started` grows by about one per departed peer. The sampler's clock and the
+runner's must agree to within a second or two, since readings are matched by time.
+
+**Known limit: one seat of several.** The readings come from one seat. The canonical group has more than one. A
+peer with no bootstrap may open sessions with several seats, or with a seat other than the one sampled. So the
+rise on the sampled seat may be less than one session per peer, or more than one. The 10% rule assumes one per
+peer. If the first real run shows another ratio, `session_tolerance_pct` may need to become an expected sessions
+per peer setting. Until that run, a ratio far from one leaves the step `unimplemented`, with the numbers.
 
 ## Running it
 

@@ -13,7 +13,11 @@
 #
 # The harness takes NO reading of the seat. The record says `seat: {readings: external}` and prints each phase's
 # UTC start and end: baseline (no peer up, `reading_window_s`), churn (each wave's times and departed peers), last
-# (`reading_window_s`), settle (`settle`), settled (after the run, `reading_window_s`). Without readings the memory
+# (`reading_window_s`), settle (`settle`), settled (`reading_window_s`). The run holds each, the settled window too,
+# before teardown.
+#
+# Each throwaway binds 0.0.0.0 (the shipped default): `--listen` sets one IP for the mesh listener and the read API
+# (port + 1), so the read API is reachable on the runner's network while the peer runs. Run this on a CI runner. Without readings the memory
 # step is `unimplemented`; this run alone is never a pass.
 #
 # Whoever may read the seat samples it every 30 to 60 s through the window, plus once after the settle, one JSON
@@ -22,7 +26,7 @@
 #
 #   ciris-harness churn attach --record records/mesh-all.json --readings seat.jsonl
 #
-# writes records/mesh-all.judged.json beside the original (never edited). The step is judged as on a private seat,
+# writes records/mesh-all.judged.json beside the original (never edited; an existing judged file needs --force). The step is judged as on a private seat,
 # and is pass or fail only when the seat's own sessions over the window are within `session_tolerance_pct` of the
 # departed peers (the seat carries other people's sessions); otherwise `unimplemented`, with every number.
 #
@@ -47,7 +51,7 @@ scenario:
   sync_quiet_s: 15             # first sync finished: rows admitted > 0 and unchanged this long
   sync_every_s: 2
   sync_cap_s: 600              # a peer not quiet by then has not arrived
-  reading_window_s: 60         # the baseline and last phases are held this long; the settled window is this long
+  reading_window_s: 60         # the baseline, last and settled phases are each held this long
   session_tolerance_pct: 10    # judged only when the seat's sessions over the window are within 10% of the peers
 known_red:
   # Expected red on 0.6.7: applies to the judged record as to a private run.
