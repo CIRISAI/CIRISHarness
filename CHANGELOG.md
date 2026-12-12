@@ -3,8 +3,18 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.3.0 (2026-12-11)
 
+- A/B: `ab` and `ab_variant` run the same spec on two arms of the client, against the same server and seed. The
+  run writes each arm's record, a comparison record and a side-by-side page. Each arm is held to the cap like any
+  leg.
+- Capture: `capture: stills` and `capture: clips` on platform legs, through the host's `still` and `record` parts.
+  `capture: marketing` is a scene's stills and clips together, with a cut list and a contact sheet.
+- Scenes: mode `scene` runs beats across devices, with pace, content, supplied media (by URL and sha256) and
+  display names. A scene with devices on several runners is driven through a mailbox, with the optional secret
+  `HARNESS_RENDEZVOUS_TOKEN`.
+- `seat_peer_memory`: a seat-tools hook (`seat_tools`) run once on the settled seat, and a holdings record
+  (`holdings`) per peer. A churn the run-time guard cuts short is `error` and says how many peers ran.
 - Every third-party action in both workflows is pinned to a full commit SHA, and a test fails on a tag ref.
 - Checkouts set `persist-credentials: false`; a test holds both workflows to that and to no `${{ }}` in a `run:`.
 - Teardown: a process group that refuses SIGTERM (EPERM on macOS) no longer leaves the groups after it running.
