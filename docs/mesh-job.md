@@ -110,6 +110,13 @@ line_width: 300    # characters kept of each line (default 300, at most 2000)
 - A log the gate was told to read and could not is `error`: a path that does not exist, a glob that matches nothing,
   a slot this place has no value for, a file that cannot be read. The gate could not certify the run. This is
   never a pass and never a fail.
+- `flood:` (optional) is the flood rule: `{match: WARNING, threshold: 50, split: " - "}`. Among the lines that
+  neither `allow` nor `deny` matches, the lines `match` matches are reduced to a signature: ids like UUIDs become
+  `<id>`, runs of 12 or more hex digits `<hex>`, numbers `<n>` (`normalize: default`; `none` keeps them), only the
+  text after the last of the first `split_max` (default 3) `split` separators is kept, and it is cut to 160
+  characters. A signature seen `threshold` times (default 50, at least 2) across the place's logs is `fail`, as
+  "flood (Nx): <signature>". It reads from the same baseline as the deny scan, and shares its one `allow` list.
+  It exists for one case: 352 identical warnings and no ERROR line, which a gate that only denies lines passes.
 - The engine's own `=== harness:` lines in a suite's or a roll's log are not read. They echo the command, which
   can hold a pattern.
 - `resolve` refuses, by name: a pattern that does not compile, an empty `deny` list, a gate that names no log in

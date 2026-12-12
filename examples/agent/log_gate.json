@@ -1,6 +1,6 @@
 {
   "harness_log_gate": 1,
-  "$comment": "CIRISAgent tools/qa_runner/expected_incidents.json (manifest member log_gate). The incidents gate of tools/qa_runner/runner.py (_has_incidents_occurred), read by the engine: an ERROR or CRITICAL line written after the node started, outside EXPECTED_QA_INCIDENT_PATTERNS (here as `allow`, each escaped as a regex; the 31 entries of CIRISAgent 69b761e), fails the leg; a missing incidents log is `error` (the qa_runner's NOT CERTIFIED). Legs only: the agent's mesh suites and its long jump surface ERROR lines without failing on them, so they name no log here. NOT COVERED: the qa_runner's WARNING-flood rule (the same WARNING 50 times).",
+  "$comment": "CIRISAgent tools/qa_runner/expected_incidents.json (manifest member log_gate). The incidents gate of tools/qa_runner/runner.py (_has_incidents_occurred), read by the engine: an ERROR or CRITICAL line written after the node started, outside EXPECTED_QA_INCIDENT_PATTERNS (here as `allow`, each escaped as a regex; the 31 entries of CIRISAgent 69b761e), fails the leg; a missing incidents log is `error` (the qa_runner's NOT CERTIFIED). Legs only: the agent's mesh suites and its long jump surface ERROR lines without failing on them, so they name no log here. The WARNING flood (the same WARNING, its ids and numbers normalized, 50 times or more among the lines `allow` does not match) is `flood`, sharing the one `allow` list with the deny scan.",
   "says": "no new ERROR or CRITICAL line in the incidents log, outside the incidents QA drives on purpose",
   "legs": [
     "{incidents_log}"
@@ -9,6 +9,13 @@
     "ERROR",
     "CRITICAL"
   ],
+  "flood": {
+    "match": "WARNING",
+    "threshold": 50,
+    "normalize": "default",
+    "split": " - ",
+    "split_max": 3
+  },
   "allow": [
     "MOCK_MODULE_LOADED",
     "MOCK LLM",
