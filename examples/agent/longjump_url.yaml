@@ -1,0 +1,33 @@
+# CIRISAgent tools/qa_runner/harness_runs/longjump_url.yaml: the long jump from a fixture published at a URL, which
+# the reusable workflow CAN lay down (its token is `contents: read`; a URL needs none). examples/agent/longjump.yaml
+# picks an artifact of another run instead, which it cannot.
+#
+# Where the fixture comes from: a harness run that ended with `fixture_out` (docs/mesh-job.md, "Fixtures") packs
+# the home it made into harness-fixture-<job>/<name>.zip with <name>.json (its sha256); the agent publishes the zip
+# as a release asset and puts its URL and sha256 here, or names it at dispatch as the `target` input:
+#   target: https://github.com/CIRISAI/CIRISAgent/releases/download/<tag>/upgrade-fixture-2.9.0.zip#sha256=<64 hex>
+# A fixture holds the node's keys and is not redacted: make it only from a throwaway identity.
+#
+# COVERED: A1 with a URL (the fixture fetched before the clock, at most 512 MiB, its sha256 checked, extracted only
+# inside the home), A3-A5 as in longjump.yaml. NOT COVERED: A2 (the zip-by-id fallback is for artifacts).
+harness_run: 1
+run: longjump_url
+says: "the agent upgrades across a long jump from a published fixture without losing its owner"
+components: {agent: none, server: none, client: none}
+roll:
+  component: agent
+  # Replace with the release asset's URL and the sha256 from its <name>.json.
+  fixture: {url: "https://github.com/CIRISAI/CIRISAgent/releases/download/upgrade-fixture-2.9.0/upgrade-fixture-2.9.0.zip",
+            sha256: "0000000000000000000000000000000000000000000000000000000000000000"}
+  setup: ["python -m pip install --quiet --upgrade pip", "python -m pip install --quiet -r requirements.txt"]
+  prepare: "sh -c \"mkdir -p {home}/data && find {home} -maxdepth 2 -name '*.db' -exec cp -n {{}} {home}/data/ \\;\""
+  baseline: "python tools/release/check_longjump_state.py --home {home} --emit-baseline"
+  to_boot:
+    cmd: "python main.py --adapter api --mock-llm --port {port}"
+    env: {CIRIS_HOME: "{home}", CIRIS_TRACE_RUN_KIND: qa}
+    ready_url: "http://127.0.0.1:{port}/v1/system/health"
+    timeout_s: 120
+  check: "python tools/release/check_longjump_state.py --home {home}/data --baseline {baseline}"
+# The home this roll upgraded, packed for the NEXT long jump (only when this one passed).
+fixture_out: {home: roll, name: upgrade-fixture-next}
+duration_minutes: 20

@@ -39,11 +39,12 @@ SPEC_VERSION = 1
 KEYS = {
     "harness_run": "check", "run": "check", "dial": "check", "scene": "check", "says": "check",
     "components": "check", "topology": "check", "reach": "check", "nodes": "admit", "devices": "check",
-    "assert": "check", "texts": "check", "suites": "check", "roll": "check", "faults": "admit", "model": "admit",
+    "assert": "check", "texts": "check", "suites": "check", "roll": "check", "faults": "admit", "model": "check",
     "log_gate": "check", "budget": "admit", "known_red": "check", "scenario": "check",
     "duration_minutes": "check",
     "schedule": "check", "repeat": "admit", "seed": "admit", "content": "check", "media": "check",
     "pace": "check", "beats": "check", "capture": "check", "ab": "check", "outputs": "admit", "stills": "check",
+    "fixture_out": "check",
 }
 DEVICE_KEYS = {"platform", "destination", "answers", "of", "mode", "texts", "bindings", "media", "window", "person",
                "display_name", "api"}
@@ -153,7 +154,13 @@ def _engine_parts(where: str, doc: dict) -> None:
     from ciris_harness import peer_churn as pc  # noqa: PLC0415
     from ciris_harness import roll as rl  # noqa: PLC0415
     from ciris_harness import suite as su  # noqa: PLC0415
+    from ciris_harness import fixture as fxm  # noqa: PLC0415
+    from ciris_harness import with_ai  # noqa: PLC0415
     try:
+        if "fixture_out" in doc:
+            fxm.validate_out(doc["fixture_out"], where)
+        if "model" in doc:
+            with_ai.validate(doc["model"], where)
         suites = su.from_spec(doc, where)
         if "roll" in doc:
             rl.validate(doc["roll"], where)
@@ -176,7 +183,7 @@ def _engine_parts(where: str, doc: dict) -> None:
             elif not isinstance(doc["known_red"], str):
                 raise SpecError(f"{where}: `known_red` is a list of {{case, issue, versions}} or a file of them")
     except (su.SuiteError, rl.RollError, native.TopologyError, comp.ResolveError, pc.ChurnError,
-            lg.LogGateError) as e:
+            lg.LogGateError, with_ai.ModelError, fxm.FixtureError) as e:
         raise SpecError(f"{where}: {e}" if not str(e).startswith(where) else str(e)) from None
     bad = native.port_problems({s.name: s.port_range for s in suites})
     if bad:

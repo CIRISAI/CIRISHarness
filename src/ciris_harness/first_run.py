@@ -62,6 +62,11 @@ def _texts(args) -> dict:
     for kv in getattr(args, "text", None) or []:
         k, _, v = kv.partition("=")
         t[k] = v
+    for kv in getattr(args, "text_env", None) or []:          # a secret text, read from the environment, never argv
+        k, _, name = kv.partition("=")
+        if not os.environ.get(name):
+            raise SystemExit(f"--text-env {k}={name}: {name} is not set in this environment")
+        t[k] = os.environ[name]
     if getattr(args, "username", None):
         t["username"] = args.username
     if getattr(args, "password", None):
@@ -778,6 +783,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--mode", choices=("node", "agent"), help="the context `mode` the wizard runs in")
         p.add_argument("--answers", help="name=value,... (a sequence: claim=failed+done)")
         p.add_argument("--text", action="append", help="a text the model does not hold, var=value (repeatable)")
+        p.add_argument("--text-env", action="append", help="a secret text read from the environment, "
+                       "var=ENV_NAME (repeatable): a provider key never goes on a command line")
         p.add_argument("--username")
         p.add_argument("--password")
         p.add_argument("--json", action="store_true")

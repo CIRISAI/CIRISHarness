@@ -7,7 +7,8 @@ the to-version boots THE SAME home; the consumer's log deny patterns and its own
       # or, instead of `from`, a captured home:
       fixture: {artifact: upgrade-fixture-2.9.0-x, run_id: "123"}       # an artifact of the consumer's repository
       fixture: {pick: "python3 tools/dev/pick_upgrade_fixture.py {artifacts}"}   # the consumer picks one from a listing
-      fixture: {url: "https://...zip", sha256: "<64 hex>"}
+      fixture: {url: "https://...zip", sha256: "<64 hex>"}      # fixture.py: https, capped, checked, safe extraction
+      # the `target` input in roll mode may name one too: `https://...zip#sha256=<64 hex>`
       # Through the reusable workflow only `url` runs: its token is contents: read, and an artifact download needs
       # actions: read, so resolve refuses `artifact`, `pick` and a `target` naming an artifact (resolve.artifact_fixture).
       setup: ["python -m pip install -r requirements.txt"]   # before the clock (bring-up), in the checkout
@@ -39,8 +40,6 @@ whose component could not be installed (a `build:` form) makes the run `unimplem
 
 from __future__ import annotations
 
-import hashlib
-import io
 import json
 import os
 import re
@@ -48,11 +47,11 @@ import shlex
 import signal
 import subprocess
 import time
-import zipfile
 from pathlib import Path
 from typing import Callable, Optional
 
 from ciris_harness import components as comp
+from ciris_harness import fixture as fxm
 from ciris_harness import install as inst
 from ciris_harness import log_gate as lg
 from ciris_harness import native
@@ -92,6 +91,11 @@ def validate(doc, where: str = "run spec") -> dict:
         kinds = [k for k in ("artifact", "pick", "url") if fx.get(k)]
         if len(kinds) > 1 or (fx.get("url") and not re.match(r"^[0-9a-f]{64}$", str(fx.get("sha256", "")))):
             raise RollError(f"{w}.fixture is one of artifact, pick, or url with sha256; got {sorted(fx)}")
+        if fx.get("url"):
+            try:
+                fxm.check_url(fx, f"{w}.fixture")
+            except fxm.FixtureError as e:
+                raise RollError(str(e)) from None
     for side in ("boot", "from_boot", "to_boot"):
         b = doc.get(side)
         if b is not None and (not isinstance(b, dict) or set(b) - BOOT_KEYS):
@@ -161,19 +165,19 @@ def list_artifacts(repo: str, gh: Callable = _gh, pages: int = 4) -> list:
 
 
 def fetch_fixture(fx: dict, home: Path, work: Path, *, target: str = "", repo: str = "", gh: Callable = _gh,
-                  fetch: Callable = comp.fetch, run_cmd: Callable = None, root: Path = Path(".")) -> dict:
-    """Lay a captured home down at `home`. Returns what was fetched, for the record."""
+                  fetch: Optional[Callable] = None, run_cmd: Callable = None, root: Path = Path(".")) -> dict:
+    """Lay a captured home down at `home`. Returns what was fetched, for the record. `fetch(url, limit)` is the
+    URL form's fetcher (fixture.fetch; a fake in tests)."""
     home.mkdir(parents=True, exist_ok=True)
+    by_url = fxm.url_target(target) or (fx if fx.get("url") and not target else None)
+    if by_url:
+        try:
+            return fxm.take(by_url, home, fetch)
+        except fxm.FixtureError as e:
+            raise RollError(str(e)) from None
     name, run_id = fx.get("artifact") or "", str(fx.get("run_id") or "")
     if target:                                      # the input names the artifact: `<name>` or `<run id>/<name>`
         run_id, _, name = target.rpartition("/") if "/" in target else ("", "", target)
-    if fx.get("url") and not target:
-        data = fetch(fx["url"])
-        got = hashlib.sha256(data).hexdigest()
-        if got != fx["sha256"]:
-            raise RollError(f"fixture {fx['url']} has sha256 {got}, not the {fx['sha256']} the spec names")
-        zipfile.ZipFile(io.BytesIO(data)).extractall(home)
-        return {"kind": "url", "url": fx["url"], "sha256": got}
     if not name and fx.get("pick"):
         rows = list_artifacts(repo, gh)
         listing = work / "artifacts.json"
@@ -247,7 +251,7 @@ def boot(side: str, b: dict, values: dict, env: dict, root: Path, log: Path, sta
 
 def run(doc: dict, *, work: Path, root: Path, clock, to: inst.Installed, frm: Optional[inst.Installed],
         target: str = "", repo: str = "", env: Optional[dict] = None, ports: Optional[native.PortPlan] = None,
-        state: Optional[Path] = None, gh: Callable = _gh, fetch: Callable = comp.fetch,
+        state: Optional[Path] = None, gh: Callable = _gh, fetch: Optional[Callable] = None,
         arm: Optional[Callable] = None) -> dict:
     """The long jump. Returns record fields with `verdict` (pass, fail, unimplemented, error) and `failure`."""
     state = Path(state or work)

@@ -189,11 +189,12 @@ def test_the_deadline_tears_the_leg_down(tmp_path):
 
 @pytest.mark.parametrize("req, want", [
     (pl.Request(mode="cover", target="new_id"), "mode `cover` on a platform leg is not wired"),
-    (pl.Request(mode="run", target="new_id", model="openrouter:qwen/x"), "a with-AI first run needs the agent"),
+    (pl.Request(mode="run", target="new_id", model="openrouter:qwen/x"), "does not fall back to mock"),
     (pl.Request(mode="run", target=""), "needs `target`"),
     (pl.Request(mode="suite"), "declares no suite for this leg"),
 ])
-def test_what_a_leg_cannot_do_is_named(tmp_path, req, want):
+def test_what_a_leg_cannot_do_is_named(tmp_path, req, want, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     _, doc = _run(tmp_path, FakeHost(), req)
     assert doc["verdict"] in ("unimplemented", "error") and want in doc["failure"]
 

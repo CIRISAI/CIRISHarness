@@ -37,6 +37,16 @@
 #   teardown(leg, t)  free 8080 9091 8091 4242 4243 (tools/dev/free_ports.py: "a listener from the previous platform
 #                     survived teardown"), stop the Android mirror, remove the forwards, copy $CIRIS_HOME/logs, the
 #                     emulator log and the cmdlogs into leg.evidence, and run tools/dev/diagnose_gate_failure.py.
+#   ai(leg, t)        OPTIONAL, for a with-AI first run (mode `run` with a model, once the agent has cards,
+#                     CIRISClient#390): read leg.model (provider, id, and `secret`, the variable that holds the key;
+#                     never the key itself), make sure the app runs its agent with that provider, set leg.agent_url
+#                     (http://127.0.0.1:8080) and, when GET /v1/system/llm (or the agent's equivalent) says which
+#                     model answered, leg.info["model_answered"]. Without this part a with-AI leg is
+#                     `unimplemented` by name, never a mock run that passes.
+#
+# Mode `suite` with use_live_key (this file) passes the model to the suites as `{model}`; the key is in the leg
+# step's environment only. A key the caller did not pass is NOT checked here (mode `suite` has no first run), so
+# the agent's own setup suite must fail on it; mode `run` checks it before bring-up (docs/platform-legs.md).
 #
 # What the harness does NOT replace here: the `ios-bundle` job (refresh-ios-substrate.yml, a reusable workflow of
 # the agent's own, called with `secrets: inherit`, which the harness never does); the iOS leg's hook fetches the
