@@ -48,6 +48,7 @@ from ciris_harness import components as comp
 from ciris_harness import fetch_retry
 from ciris_harness import harness_config as hc
 from ciris_harness import install as inst
+from ciris_harness import teardown as td
 
 #: the environment variable the workflow passes the matrix entry in (toJSON(matrix.build))
 ENV = "HARNESS_BUILD"
@@ -104,13 +105,7 @@ def timed(timeout_s: float) -> Callable:
 
         def kill():
             fired.set()
-            try:
-                if os.name == "nt":
-                    p.kill()
-                else:
-                    os.killpg(p.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError, OSError):
-                pass
+            td.stop_group(p, td.KILL or signal.SIGTERM, grace=None)   # the reader below waits on it
         t = threading.Timer(timeout_s, kill)
         t.daemon = True
         t.start()

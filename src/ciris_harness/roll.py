@@ -240,15 +240,7 @@ def boot(side: str, b: dict, values: dict, env: dict, root: Path, log: Path, sta
                 break
             time.sleep(0.5)
     finally:
-        if proc.poll() is None:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-                proc.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait(timeout=10)
-            except ProcessLookupError:
-                pass
+        td.stop_group(proc, signal.SIGTERM, grace=30)
     out["secs"] = round(time.monotonic() - t0, 1)
     out["exit"] = proc.returncode
     return out
