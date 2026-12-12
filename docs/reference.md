@@ -17,6 +17,7 @@ ciris-harness plan new_id --mode node                     # the card runner: pla
     ciris-harness scene run runs/two_phones_meet.yaml --devices devices.json --capture marketing
     ciris-harness capture sheet --dir capture                 # a capture directory's contact sheet and cuts.csv
     ciris-harness ab compare --records records --capture capture --out ab   # an A/B run's arms side by side
+    ciris-harness churn attach --record mesh-all.json --readings seat.jsonl   # seat_peer_memory, reach: canonical
     ciris-harness --version
 
 `python -m ciris_harness ...` is the same entry.
@@ -44,7 +45,7 @@ ciris-harness plan new_id --mode node                     # the card runner: pla
 | `install` | the components `resolve` decided, installed in venvs on the runner and checked (a `build` from the build job's artifact) |
 | `native` | the native provider (H7): `ciris-server` nodes on loopback from a topology, the port plan, the schedule (H19) |
 | `roll` | mode `roll` (H5): the long jump, a from-version's home booted by the to-version, the consumer's check the oracle |
-| `peer_churn` | the native provider's built-in case `seat_peer_memory` (CIRISEdge#1117): throwaway peers against one seat, its heap read |
+| `peer_churn` | the native provider's built-in case `seat_peer_memory` (CIRISEdge#1117): throwaway peers against one seat, its heap read; under `reach: canonical` against the production canonical, with the seat's readings attached afterwards (`churn attach`) |
 | `fetch_retry` | `retry-on-fetch`: a build retried only when its output names a fetch failure, never on a compile error |
 | `build` | the `build` job: the consumer's own build of a component, run, checked, hashed and handed to the mesh and platform jobs |
 

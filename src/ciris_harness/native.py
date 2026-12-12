@@ -288,6 +288,9 @@ class NativeNode:
     dial: list = field(default_factory=list)
     claim: bool = False
     hidden: bool = False
+    #: Started as a shipped install starts: no `--bootstrap` at all, so the node dials the canonical seats of the
+    #: genesis in force (card_reach `canonical`). Only peer_churn's `reach: canonical` sets it, behind its own guard.
+    shipped: bool = False
     env: dict = field(default_factory=dict)
     proc: Optional[subprocess.Popen] = None
     token: str = ""
@@ -306,8 +309,10 @@ class NativeNode:
 
     def command(self) -> list:
         listen = f"0.0.0.0:{self.port}" if self.hidden else self.transport
-        return [self.binary, "--home", str(self.home), "--listen", listen,
-                "--bootstrap", ",".join(self.dial) if self.dial else "none"]
+        cmd = [self.binary, "--home", str(self.home), "--listen", listen]
+        if self.shipped:
+            return cmd
+        return cmd + ["--bootstrap", ",".join(self.dial) if self.dial else "none"]
 
     def start(self, env: dict, state: Path, health_timeout: float = HEALTH_TIMEOUT_S) -> float:
         self.home.mkdir(parents=True, exist_ok=True)

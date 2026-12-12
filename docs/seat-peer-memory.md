@@ -82,12 +82,115 @@ wave with its holdings at the cap, then the settle, the seat tools, the returnin
 If that time is not left, the churn stops there. The case is then `error`, never a pass. The record's `stopped`
 says how many of the asked peers ran, how much time was left, and how much was needed.
 
+## The production seat: `reach: canonical`
+
+`reach` is `private` (the default, all of the above) or `canonical`. Any other value is refused by name.
+
+**What runs.** With `reach: canonical` the harness boots no seat. Each throwaway starts as a shipped install
+starts: `ciris-server --home <home> --listen 0.0.0.0:<port>`, with no `--bootstrap`. It therefore dials the canonical
+seats of the genesis in force, which is the production canonical. The port is the throwaway's own, so a wave fits on
+one runner; the bind address is the shipped default's. A guard refuses a throwaway that names a `--bootstrap`, adds
+any other argument, or carries the private mode's environment (`CIRIS_MAIL_FORWARDERS`,
+`CIRIS_DIRECT_LINK_FACILITATOR`). The private mode keeps its own guard: only the seat's loopback transport.
+
+**Arrival.** No seat route answers the harness, so arrival is read from the throwaway's own side, on its own
+`GET /v1/federation/metrics`. After its claim and its announce (200 or 201), the throwaway has arrived when both hold:
+
+1. Its `metrics_totals.mesh_node_repl_started` is at least 1, polled every 2 s up to `arrive_timeout_s`. A
+   replication session has started. With no bootstrap and no dial hint published, its partner is the canonical.
+2. Its `mesh_row_admitted` is more than 0 and unchanged for `sync_quiet_s` (15), sampled every `sync_every_s` (2),
+   given up at `sync_cap_s` (600). Its first sync has finished, not only begun.
+
+A throwaway that does not go quiet within the cap has not arrived. Fewer than nine in ten arriving is `error`. Each
+peer's row keeps `sync` (rows admitted, the time to go quiet, the samples) and what it observed.
+
+This is the peer's side only. It cannot show that the canonical recorded the peer. In this mode the seat's side is
+the attached readings: the seat's `mesh_node_repl_started` rising by about the number of peers (the 10% rule below).
+
+**The load.** Each peer makes the production seat serve a whole first sync (about 24 MB at today's store size). The
+peer count is a cost on a live service. So the defaults in this mode are `churn` 8 and `per_peer_s` 30, a cautious
+guess that is not measured. `resolve` states the count in its summary. The record keeps `rows_admitted_total`.
+
+**The phases.** The harness takes no seat reading. The record says `seat: {readings: external}` and lists each
+phase with its UTC start and end. It also prints them as they happen, for whoever samples the seat:
+
+| phase | what happens | held for |
+|---|---|---|
+| `baseline` | no throwaway is up | `reading_window_s` |
+| `churn` | the waves; each wave has its times, its peers and the departed count | the churn |
+| `last` | right after the last throwaway is gone | `reading_window_s` |
+| `settle` | nothing changes | `settle` |
+| `settled` | after the run; the reading after the settle falls here | `reading_window_s`, not waited for |
+
+Without readings, the memory step is `unimplemented` and names why. The run is never `pass`.
+
+**What does not apply.** The returning legs, the seat restart and the seat tools need a seat the harness owns.
+Under `reach: canonical`, `returning` defaults to 0. Asking for `returning`, `return_after_drop` or `seat_tools`
+makes the case `unimplemented`, naming each one; none of them runs. `sample_every` is refused: the harness does not
+sample. The cap, the identity TTL, the wave guard, teardown, the holdings and the known-red marks apply as in the
+private mode. The estimate has no seat boot and adds the baseline and last windows. Before each wave, the guard
+asks for that wave at its worst: a session wait (`arrive_timeout_s`) and a first sync to `sync_cap_s`. At the
+defaults, 32 peers fit 20 minutes.
+
+**Attaching the readings.** Whoever may read the seat samples it through the window, every 30 to 60 s, plus once
+after the settle. Each reading is one line of JSON:
+
+```json
+{"at": "2026-12-11T10:00:00Z", "memory": {"...": "GET /v1/node/diagnostics/memory"}, "metrics": {"...": "GET /v1/federation/metrics"}, "label": "baseline"}
+```
+
+`at` is RFC 3339 in UTC. `memory` and `metrics` are the routes' raw answers. `label` is optional and is one of the
+phase names. Then:
+
+```sh
+ciris-harness churn attach --record records/mesh-all.json --readings seat.jsonl
+```
+
+- The file is checked first. Every malformed line is refused by its number, and nothing is written.
+- Each reading is reduced as a private seat's sample is (the same code): heap in use, RssAnon, sessions started and
+  ended, kept-session gauges, and the `data.replication_sessions` and `data.persist_ask` blocks whole when present.
+- Each reading goes to a phase by its time. A `label` wins over the time; the reading then records `time_says`.
+- Readings outside the run's window (the baseline's start to the settled window's end) are ignored and counted.
+- A phase with no reading is named in `missing_phases`. With no baseline or no settled reading, the step is
+  `unimplemented`.
+- The step is computed as on a private seat: the last baseline reading, the churn and last readings, and the first
+  settled reading.
+- It is `pass` or `fail` only when the seat's own sessions started over the window are within
+  `session_tolerance_pct` (10) of the run's departed peers. The seat is live and carries other people's sessions.
+  Otherwise the step is `unimplemented`, with the reason, the verdict it would have had, and every number.
+- A negative heap delta is never a pass.
+- The peak RssAnon and the phase it fell in are reported.
+- A run cut short, or one where fewer than nine in ten throwaways arrived, stays `error`.
+
+The judged record is written beside the original as `<name>.judged.json`. The original is never edited. The judged
+record names the readings file and the original record, each with its sha256. The command exits 0 for `pass` or
+`unimplemented`, 1 for `fail` or `error`, and 2 when it refuses the input.
+
+| setting | default | allowed |
+|---|---|---|
+| `reach` | `private` | `private` or `canonical` |
+| `reading_window_s` | 60 | more than 0, at most 600; `canonical` only |
+| `session_tolerance_pct` | 10 | 0 to 100; `canonical` only |
+| `sync_quiet_s` | 15 | more than 0, at most 3600; `canonical` only |
+| `sync_every_s` | 2 | at most `sync_quiet_s`; `canonical` only |
+| `sync_cap_s` | 600 | at least `sync_quiet_s`, at most 3600; `canonical` only |
+| `churn` | 8 under `canonical` (200 under `private`) | 1 to 5000 |
+| `per_peer_s` | 30 under `canonical` (1.0 under `private`) | more than 0 |
+
+**Not yet run against production.** The tests use a stub on loopback in place of the canonical; no test dials the
+production network. The first real run should check that each throwaway's own `mesh_node_repl_started` rises after
+its announce, that its `mesh_row_admitted` goes quiet well inside `sync_cap_s` (and how long that takes, to replace
+the `per_peer_s` guess), and that its log names only the canonical's addresses (`addresses_named` in the record). It should also
+check that the seat's `mesh_node_repl_started` grows by about one per departed peer: if a peer opens several sessions,
+or sessions with several seats, the session check will not hold and the step stays `unimplemented`. The sampler's
+clock and the runner's must agree to within a second or two, since readings are matched by time.
+
 ## Running it
 
 Two ways to run it. Natively: `examples/server/seat-peer-memory.yaml`, or dispatch mode `run` with target
 `seat_peer_memory` (the defaults, no known-red mark). `examples/server/seat-peer-memory-tools.yaml` adds both
-optional steps. Through the suite port, with the server's own rig:
-`examples/server/seat-peer-memory-suite.yaml`. That way needs Linux and has no returning half.
+optional steps. `examples/server/seat-peer-memory-canonical.yaml` runs the peers against the production
+canonical. Through the suite port, with the server's own rig: `examples/server/seat-peer-memory-suite.yaml`. That way needs Linux and has no returning half.
 
 `examples/server/` (mesh-harness and upgrade-longjump) and `examples/agent/` (upgrade-longjump) are callers, each
 saying line by line what of the workflow it replaces is covered and what is not.

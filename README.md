@@ -255,7 +255,7 @@ peer counts, for CEWP's scaling figures, are tracked in
 | [docs/mesh-job.md](docs/mesh-job.md) | Suites, the built-in node provider, schedules and the upgrade rehearsal. |
 | [docs/platform-legs.md](docs/platform-legs.md) | Bringing an app up on each platform, and what your adapter supplies. |
 | [docs/capture-and-ab.md](docs/capture-and-ab.md) | Stills, clips, scenes, the cut list and contact sheet, and A/B of two clients. |
-| [docs/seat-peer-memory.md](docs/seat-peer-memory.md) | The peer-memory case, its readings and its verdict. |
+| [docs/seat-peer-memory.md](docs/seat-peer-memory.md) | The peer-memory case, its readings and its verdict, on a private seat or against the production canonical (`reach: canonical`). |
 | [docs/reference.md](docs/reference.md) | Every command and every module. |
 | [`examples/`](examples/) | A manifest, run specs and caller workflows for each repository. |
 

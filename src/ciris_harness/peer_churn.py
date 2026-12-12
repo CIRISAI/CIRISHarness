@@ -78,10 +78,32 @@ the cap, naming how many peers fit. The worst case is the run-time guard's: befo
 hold that wave at its worst (its peers, and `holdings_cap_s` when the holdings are on), the settle, the seat tools'
 bound, the returning legs and a teardown margin. When it cannot, the churn stops there, and the case is `error`
 (never a pass), naming how many of the asked peers ran and why.
+
+REACH. `reach: private` (the default) is all of the above. `reach: canonical` boots NO seat: each throwaway starts
+the way a shipped install starts, `--home H --listen 0.0.0.0:P` and no `--bootstrap` (the port is its own so a wave
+fits one runner; the bind is the shipped default's), so it dials the production canonical (card_reach `canonical`).
+Its own guard refuses a throwaway that names a `--bootstrap`, any other argument, or the private mode's
+environment. A throwaway is claimed and announces as in the private mode; its arrival is read from its OWN side,
+since no seat route answers us: it has `arrived` when its own `metrics_totals.mesh_node_repl_started` is at least 1
+(a replication task started on an attributed link; with no bootstrap and no dial hint published, its only partners
+are the canonical seats) AND its `mesh_row_admitted` is more than 0 and unchanged for `sync_quiet_s` (15), sampled
+every `sync_every_s` (2), given up at `sync_cap_s` (600): its first sync has finished. That is the peer's side only:
+it cannot show the seat recorded the peer; the seat's side is the attached readings (the 10% session rule). Each
+peer makes the production seat serve a whole first sync, so the defaults are few peers (`churn` 8) and a slow,
+unmeasured `per_peer_s` (30); the record keeps the rows admitted in all. The
+harness takes NO seat reading: the record's `seat` is {readings: external}, `phases` gives each phase's UTC start
+and end (baseline, churn with per-wave times and departed peers, last, settle, settled), and the memory step is
+`unimplemented` until `ciris-harness churn attach` judges the seat's readings, taken outside by whoever may read the
+seat, against those phases (attach, below). The returning legs, the seat restart and the seat tools need a seat the
+harness owns: asking for them is `unimplemented` by name. The cap, the TTL, the wave guard, teardown and the
+holdings apply as in the private mode.
 """
 
 from __future__ import annotations
 
+import argparse
+import calendar
+import hashlib
 import json
 import math
 import platform
@@ -89,6 +111,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -111,7 +134,33 @@ DEFAULTS = {"name": NAME, "churn": 200, "churn_wave": 8, "settle": 120, "peer_he
             # the seat-tools hook, called once on the settled seat ("" = none)
             "seat_tools": "", "seat_tools_args": [], "seat_tools_timeout_s": 30.0, "seat_tools_required": False,
             # the holdings probe, polled on each throwaway before its teardown ("" = none)
-            "holdings": "", "holdings_quiet_s": 10.0, "holdings_every_s": 2.0, "holdings_cap_s": 180.0}
+            "holdings": "", "holdings_quiet_s": 10.0, "holdings_every_s": 2.0, "holdings_cap_s": 180.0,
+            # where the seat is: the harness's own private root, or the production canonical (readings external)
+            "reach": "private", "reading_window_s": 60.0, "session_tolerance_pct": 10.0,
+            # reach: canonical's arrival: the peer's first sync has finished (rows admitted, then quiet)
+            "sync_quiet_s": 15.0, "sync_every_s": 2.0, "sync_cap_s": 600.0}
+#: Under `reach: canonical`, defaults that differ from the private seat's: few peers (each makes the production seat
+#: serve a whole first sync, about 24 MB at today's store size), and a conservative wall time per peer for that
+#: sync (not measured; a guess, made a setting). The run-time guard holds a wave's worst case (sync_cap_s) anyway.
+CANONICAL_DEFAULTS = {"churn": 8, "per_peer_s": 30.0}
+#: The bound of a peer's first-sync wait (seconds).
+SYNC_CAP_MAX_S = 3600.0
+#: The two reaches. Anything else is refused by name.
+REACHES = ("private", "canonical")
+#: Settings only `reach: canonical` reads (refused under `private`, where they would do nothing).
+CANONICAL_ONLY = ("reading_window_s", "session_tolerance_pct", "sync_quiet_s", "sync_every_s", "sync_cap_s")
+#: Settings only a seat the harness owns reads (refused under `canonical` when given: nothing samples it).
+PRIVATE_ONLY = ("sample_every",)
+#: The phases of a `reach: canonical` run, in order; a reading's `label` is one of them.
+PHASES = ("baseline", "churn", "last", "settle", "settled")
+#: Each phase's name in the private mode's readings, which `judge` reads.
+JUDGE_PHASE = {"baseline": "baseline", "churn": "progress", "last": "last", "settle": "settle",
+               "settled": "settled"}
+#: The members of a line in an attached readings file.
+READING_KEYS = {"at", "memory", "metrics", "label"}
+#: The blocks of the metrics answer kept whole in a reading when present (edge adds them with its fix).
+KEPT_BLOCKS = ("replication_sessions", "persist_ask")
+RFC3339_UTC = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{1,9})?(Z|\+00:00)$")
 #: The bounds of the optional steps' times (seconds): one call of the seat tools, and one peer's holdings wait.
 SEAT_TOOLS_MAX_S = 600.0
 HOLDINGS_CAP_MAX_S = 900.0
@@ -157,7 +206,25 @@ def settings(doc) -> dict:
     bad = sorted(set(doc) - set(DEFAULTS))
     if bad:
         raise ChurnError(f"scenario: unknown member(s) {bad}; {NAME} takes {sorted(DEFAULTS)}")
+    reach = doc.get("reach", "private")
+    if reach not in REACHES:
+        raise ChurnError(f"scenario.reach is one of {list(REACHES)}, not {reach!r}")
+    if reach == "private":
+        bad = sorted(k for k in CANONICAL_ONLY if k in doc)
+        if bad:
+            raise ChurnError(f"scenario: {bad} read only under reach: canonical; drop them or set the reach")
+    else:
+        bad = sorted(k for k in PRIVATE_ONLY if k in doc)
+        if bad:
+            raise ChurnError(f"scenario: {bad} sample a seat the harness owns; under reach: canonical the seat's "
+                             "readings are taken outside (churn attach), so drop them")
     s = {**DEFAULTS, **doc}
+    if reach == "canonical":
+        if "returning" not in doc:
+            s["returning"] = 0                # the returning legs need a seat the harness owns; asked for, unimplemented
+        for k, v in CANONICAL_DEFAULTS.items():
+            if k not in doc:
+                s[k] = v
     for k in ("churn", "churn_wave", "sample_every", "returning"):
         v = s[k]
         if isinstance(v, bool) or not isinstance(v, int):
@@ -179,6 +246,20 @@ def settings(doc) -> dict:
                          f"not {s['returning']}")
     if s["per_peer_s"] <= 0 or s["arrive_timeout_s"] <= 0:
         raise ChurnError("scenario.per_peer_s and scenario.arrive_timeout_s are more than 0")
+    for k in ("sync_quiet_s", "sync_every_s", "sync_cap_s"):
+        v = s[k]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 < v <= SYNC_CAP_MAX_S:
+            raise ChurnError(f"scenario.{k} is a number of seconds more than 0 and at most {SYNC_CAP_MAX_S:g}, "
+                             f"not {v!r}")
+    if not s["sync_every_s"] <= s["sync_quiet_s"] <= s["sync_cap_s"]:
+        raise ChurnError(f"scenario: sync_every_s ({s['sync_every_s']:g}) <= sync_quiet_s ({s['sync_quiet_s']:g}) "
+                         f"<= sync_cap_s ({s['sync_cap_s']:g}): a quiet window needs at least two samples, and the "
+                         "cap must be able to hold it")
+    w, tol = s["reading_window_s"], s["session_tolerance_pct"]
+    if isinstance(w, bool) or not isinstance(w, (int, float)) or not math.isfinite(w) or not 0 < w <= 600:
+        raise ChurnError(f"scenario.reading_window_s is a number of seconds more than 0 and at most 600, not {w!r}")
+    if isinstance(tol, bool) or not isinstance(tol, (int, float)) or not math.isfinite(tol) or not 0 <= tol <= 100:
+        raise ChurnError(f"scenario.session_tolerance_pct is a number from 0 to 100, not {tol!r}")
     _check_hooks(doc, s)
     return s
 
@@ -219,6 +300,20 @@ def from_spec(spec: dict, target: str = "") -> Optional[dict]:
     return None
 
 
+def is_canonical(s: dict) -> bool:
+    return s.get("reach", "private") == "canonical"
+
+
+def _legs_s(s: dict) -> float:
+    """The returning legs' time: run only on a seat the harness owns."""
+    return 0.0 if is_canonical(s) else 2 * s["returning"] * RETURN_S
+
+
+def _tools_s(s: dict) -> float:
+    """The seat tools' bound: called only on a seat the harness owns."""
+    return float(s["seat_tools_timeout_s"]) if s.get("seat_tools") and not is_canonical(s) else 0.0
+
+
 def holdings_wave_s(s: dict, worst: bool = False) -> float:
     """What one wave adds for the holdings (its peers poll in parallel). Expected: a quiet store, which answers the
     same count for `holdings_quiet_s` and is seen so at the next sample. Worst: every peer polled to the cap."""
@@ -229,19 +324,31 @@ def holdings_wave_s(s: dict, worst: bool = False) -> float:
 
 def guard_need_s(s: dict) -> float:
     """The mesh time the run-time guard asks for before a wave: that wave at its worst, then all that must follow."""
-    tools = float(s["seat_tools_timeout_s"]) if s.get("seat_tools") else 0.0
-    return (s["churn_wave"] * s["per_peer_s"] + holdings_wave_s(s, worst=True) + s["settle"] + tools
-            + 2 * s["returning"] * RETURN_S + TEARDOWN_S)
+    last = float(s["reading_window_s"]) if is_canonical(s) else 0.0
+    return (wave_worst_s(s) + holdings_wave_s(s, worst=True) + last + s["settle"] + _tools_s(s) + _legs_s(s)
+            + TEARDOWN_S)
+
+
+def wave_worst_s(s: dict) -> float:
+    """One wave at its worst. Private: its peers at `per_peer_s`. Canonical: also no less than a peer that waits out
+    its session (`arrive_timeout_s`) and then its first sync to the cap (`sync_cap_s`); a wave's peers run in
+    parallel, so that is the wave's bound."""
+    own = s["churn_wave"] * s["per_peer_s"]
+    if not is_canonical(s):
+        return own
+    return max(own, float(s["arrive_timeout_s"]) + float(s["sync_cap_s"]))
 
 
 def estimate_s(s: dict) -> float:
     """Seconds of mesh time the case is expected to need: the seat, the churn (with each wave's expected holdings
     wait), the settle, the seat tools' bound, the returning legs. The worst case is guard_need_s's, at run time."""
-    legs = 2 * s["returning"] * RETURN_S + (SEAT_BOOT_S if s["returning"] else 0)
     waves = math.ceil(s["churn"] / s["churn_wave"])
-    tools = float(s["seat_tools_timeout_s"]) if s.get("seat_tools") else 0.0
-    return round(SEAT_BOOT_S + s["churn"] * s["per_peer_s"] + waves * holdings_wave_s(s) + s["settle"] + tools
-                 + legs, 1)
+    if is_canonical(s):                       # no seat to boot; the baseline and last phases are held a window each
+        seat = 2 * float(s["reading_window_s"])
+    else:
+        seat = SEAT_BOOT_S + (SEAT_BOOT_S if s["returning"] else 0)
+    return round(seat + s["churn"] * s["per_peer_s"] + waves * holdings_wave_s(s) + s["settle"] + _tools_s(s)
+                 + _legs_s(s), 1)
 
 
 def max_churn(s: dict, minutes: int) -> int:
@@ -268,8 +375,11 @@ def fit_problems(s: dict, minutes: int) -> list:
     if s.get("holdings"):
         extra += (f", holdings about {holdings_wave_s(s):g} s per wave x "
                   f"{math.ceil(s['churn'] / s['churn_wave'])} waves")
-    if s.get("seat_tools"):
+    if _tools_s(s):
         extra += f", seat tools up to {s['seat_tools_timeout_s']:g} s"
+    if is_canonical(s):
+        extra += (f", reach canonical: baseline and last windows {s['reading_window_s']:g} s each, a wave's first "
+                  f"syncs up to {s['sync_cap_s']:g} s at worst")
     return [f"{NAME}: churn {s['churn']} needs about {est:.0f} s of mesh time ({s['per_peer_s']:g} s per peer at "
             f"wave {s['churn_wave']}, settle {s['settle']:g} s, {s['returning']} returning{extra}) but the mesh is "
             f"held at most {minutes} min; at most {max_churn(s, minutes)} peers fit"]
@@ -337,28 +447,43 @@ def ps_rss_kb(pid: Optional[int]) -> Optional[int]:
     return _kb(out.stdout.strip())
 
 
-def sample(seat: native.NativeNode, phase: str, peers: int, clock, http: Callable = native.http) -> dict:
-    """One reading of the seat, as the server's `_seat_sample` takes it (memory and sessions), with its times."""
-    row: dict = {"phase": phase, "peers": peers, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                 "t_s": round(clock.now() - clock.started, 1) if clock.started else 0.0}
-    st, mem = http("GET", f"{seat.url}{ROUTE_MEMORY}", timeout=20)
+def reduce_reading(mem_status: int, mem, met_status: int, met) -> dict:
+    """The two answers of one seat reading reduced to what the case reads: heap in use (`mallinfo2.uordblks`),
+    `hblkhd`, RssAnon, the route's note, sessions started, ended and live, any kept-session gauge, and the
+    `data.replication_sessions` and `data.persist_ask` blocks whole when present. The private mode's samples and an
+    attached reading (reach: canonical) both go through here. A value that is not a number raises ValueError or
+    TypeError."""
+    row: dict = {}
     mem = (mem.get("data") or mem) if isinstance(mem, dict) else {}
-    m = mem.get("mallinfo2") if st == 200 else None
-    row["memory_status"] = st
+    m = mem.get("mallinfo2") if mem_status == 200 else None
+    row["memory_status"] = mem_status
     row["uordblks"] = int(m["uordblks"]) if isinstance(m, dict) and m.get("uordblks") is not None else None
     row["hblkhd"] = int(m["hblkhd"]) if isinstance(m, dict) and m.get("hblkhd") is not None else None
     row["rss_anon_kb"] = _kb((mem.get("proc") or {}).get("RssAnon"))
     if mem.get("note"):
         row["note"] = str(mem["note"])[:200]
-    if row["uordblks"] is None:
-        row["ps_rss_kb"] = ps_rss_kb(seat.proc.pid if seat.proc else None)
-    st2, met = http("GET", f"{seat.url}{ROUTE_METRICS}", timeout=20)
-    tot = ((met.get("data") or {}).get("metrics_totals") or {}) if st2 == 200 and isinstance(met, dict) else {}
+    data = (met.get("data") or {}) if met_status == 200 and isinstance(met, dict) else {}
+    tot = (data.get("metrics_totals") or {}) if isinstance(data, dict) else {}
     started, ended = int(tot.get("mesh_node_repl_started", 0)), int(tot.get("mesh_node_repl_ended", 0))
     row["sessions"] = {"started": started, "ended": ended, "live": started - ended}
     gauges = {k: v for k, v in tot.items() if GAUGE.search(k) and isinstance(v, (int, float))}
     if gauges:
         row["gauges"] = gauges
+    for block in KEPT_BLOCKS:
+        if isinstance(data, dict) and isinstance(data.get(block), dict):
+            row[block] = data[block]
+    return row
+
+
+def sample(seat: native.NativeNode, phase: str, peers: int, clock, http: Callable = native.http) -> dict:
+    """One reading of the seat, as the server's `_seat_sample` takes it (memory and sessions), with its times."""
+    row: dict = {"phase": phase, "peers": peers, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                 "t_s": round(clock.now() - clock.started, 1) if clock.started else 0.0}
+    st, mem = http("GET", f"{seat.url}{ROUTE_MEMORY}", timeout=20)
+    st2, met = http("GET", f"{seat.url}{ROUTE_METRICS}", timeout=20)
+    row.update(reduce_reading(st, mem, st2, met))
+    if row["uordblks"] is None:
+        row["ps_rss_kb"] = ps_rss_kb(seat.proc.pid if seat.proc else None)
     return row
 
 
@@ -513,11 +638,33 @@ def call_seat_tools(fn: Callable, pid: int, args: list, timeout_s: float,
 
 # ── one throwaway peer ───────────────────────────────────────────────────────
 
+#: What the harness itself adds to a private throwaway's environment; a shipped install has none of it.
+PRIVATE_ENV = ("CIRIS_MAIL_FORWARDERS", "CIRIS_DIRECT_LINK_FACILITATOR")
+#: What a throwaway's own metrics say about its sessions (reach: canonical): the arrival signal and its context.
+OBSERVED = ("mesh_node_repl_started", "mesh_node_repl_ended", "mesh_node_announce_failed", "mesh_row_admitted")
+
+
+def own_observation(st: int, body) -> dict:
+    """A throwaway's own `GET /v1/federation/metrics` reduced to what it says about being in session: its
+    replication tasks started and ended, its refused announces, and its links (reach: canonical's arrival)."""
+    data = (body.get("data") or {}) if st == 200 and isinstance(body, dict) else {}
+    tot = data.get("metrics_totals") or {}
+    out: dict = {"status": st}
+    for k in OBSERVED:
+        out[k] = int(tot.get(k, 0))
+    for k in ("reticulum_link_count", "outbound_links", "inbound_links"):
+        if isinstance(data.get(k), int):
+            out[k] = data[k]
+    return out
+
+
 class Churn:
     """The case on one seat. `mesh` holds the seat; throwaways are built here, registered for teardown, and never
-    put in `mesh.nodes` (so 200 of them do not crowd the mesh's state)."""
+    put in `mesh.nodes` (so 200 of them do not crowd the mesh's state). Under `reach: canonical`, `seat` is None:
+    the seat is the production canonical, which the harness neither boots nor reads."""
 
-    def __init__(self, mesh: native.NativeMesh, seat: native.NativeNode, s: dict, http: Callable = native.http,
+    def __init__(self, mesh: native.NativeMesh, seat: Optional[native.NativeNode], s: dict,
+                 http: Callable = native.http,
                  holdings: Optional[Callable[[Path], dict]] = None, now: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep):
         self.mesh, self.seat, self.s, self.http = mesh, seat, s, http
@@ -525,27 +672,56 @@ class Churn:
         self.lock = threading.Lock()
         self.peers: list = []
         self.kept: dict = {}
-        self.logs: list = [seat.log_path]
+        self.canonical = is_canonical(s)
+        if self.canonical != (seat is None):
+            raise native.NativeError(f"{NAME}: reach {s.get('reach')!r} with "
+                                     f"{'a seat' if seat is not None else 'no seat'}: refused")
+        self.logs: list = [] if seat is None else [seat.log_path]
 
     def _node(self, name: str) -> native.NativeNode:
         base = self.mesh.work / "churn" / name
         home = base / "home"
         td.register_home(self.mesh.state, home)
+        if self.canonical:                    # as shipped: no --bootstrap, the shipped bind, its own port
+            return native.NativeNode(name, self.mesh.binary, home, self.mesh.ports.take(), base / "node.log",
+                                     claim=True, hidden=True, shipped=True)
         n = native.NativeNode(name, self.mesh.binary, home, self.mesh.ports.take(), base / "node.log",
                               dial=[self.seat.transport], claim=True)
         n.env["CIRIS_MAIL_FORWARDERS"] = self.seat.node_key_id or self.seat.node_code().get("key_id") or ""
         return n
 
     def _guard(self, n: native.NativeNode) -> None:
-        """Refuse a peer that would dial anything but the seat's loopback transport."""
+        """Refuse a peer that does not boot as its reach says: bootstrapped only to the seat's loopback transport
+        (private), or exactly as a shipped install (canonical). The reach is one of two; anything else is refused."""
+        reach = self.s.get("reach")
+        if reach == "canonical":
+            return self._guard_shipped(n)
+        if reach != "private" or self.seat is None:
+            raise native.NativeError(f"{n.name}: refused: reach is one of {list(REACHES)} with its own seat rule, "
+                                     f"not {reach!r}")
         cmd = n.command()
-        boot = cmd[cmd.index("--bootstrap") + 1]
+        boot = cmd[cmd.index("--bootstrap") + 1] if "--bootstrap" in cmd else "(none given: the canonical)"
         if boot != self.seat.transport or not LOOPBACK.match(boot) or cmd[cmd.index("--listen") + 1] != n.transport:
             raise native.NativeError(f"{n.name}: refused: a throwaway boots bootstrapped only to the seat's loopback "
                                      f"transport, not {boot!r}")
 
+    def _guard_shipped(self, n: native.NativeNode) -> None:
+        """Refuse a `reach: canonical` peer that is not started as shipped: exactly `--home H --listen
+        0.0.0.0:<its port>`, no `--bootstrap`, none of the private mode's environment."""
+        cmd = n.command()
+        want = [n.binary, "--home", str(n.home), "--listen", f"0.0.0.0:{n.port}"]
+        if cmd != want or n.dial or not n.shipped:
+            raise native.NativeError(f"{n.name}: refused: under reach: canonical a throwaway starts as shipped "
+                                     f"({' '.join(want[1:])}, no --bootstrap), not {' '.join(cmd[1:])!r}")
+        extra = sorted(k for k in PRIVATE_ENV if k in n.env)
+        if extra:
+            raise native.NativeError(f"{n.name}: refused: under reach: canonical a throwaway carries none of {extra}")
+
     def arrive(self, n: native.NativeNode, env: dict) -> dict:
-        """Start, claim, announce, and wait for the seat to know it: the server's `stage_churn.one`."""
+        """Start, claim, announce, and wait for the seat to know it: the server's `stage_churn.one`. Under
+        `reach: canonical`, wait instead for the peer's own metrics to show its first sync finished (arrive_shipped)."""
+        if self.canonical:
+            return self.arrive_shipped(n, env)
         self._guard(n)
         t0 = time.monotonic()
         row: dict = {"peer": n.name, "port": n.port}
@@ -561,6 +737,60 @@ class Churn:
             self.s["arrive_timeout_s"], every=2.0)
         row.update(key_id=who, arrived_s=round(time.monotonic() - t0, 1))
         return row
+
+    def arrive_shipped(self, n: native.NativeNode, env: dict) -> dict:
+        """reach: canonical. Start as shipped, claim, announce (200 or 201), then read the PEER's own metrics (no
+        seat route is asked: the harness cannot read the production seat): every 2 s up to `arrive_timeout_s` until
+        its `mesh_node_repl_started` is at least 1, then until its first sync has finished (wait_first_sync). A peer
+        whose sync does not go quiet within `sync_cap_s` has not arrived. The row keeps the rows admitted, the time
+        to go quiet and what the peer observed."""
+        self._guard(n)
+        t0 = time.monotonic()
+        row: dict = {"peer": n.name, "port": n.port, "arrival": "in session, from the peer's own metrics"}
+        n.start(env, self.mesh.state, self.mesh.health_timeout)
+        row["boot_s"] = round(time.monotonic() - t0, 1)
+        n.do_claim(env, self.mesh.state)
+        st, _ = self.http("POST", f"{n.url}/v1/federation/announce", n.token, {})
+        if st not in (200, 201):
+            raise native.NativeError(f"{n.name}: announce answered {st}")
+        who = n.node_code().get("key_id") or ""
+
+        def observe() -> dict:
+            return own_observation(*self.http("GET", f"{n.url}{ROUTE_METRICS}", n.token, timeout=10))
+        got = native.wait_for(f"{n.name} in session with a canonical seat (its own mesh_node_repl_started >= 1)",
+                              lambda: (lambda o: o if o["mesh_node_repl_started"] >= 1 else None)(observe()),
+                              self.s["arrive_timeout_s"], every=2.0)
+        row.update(key_id=who, in_session_s=round(time.monotonic() - t0, 1))
+        sync = self.wait_first_sync(n, observe)
+        row.update(sync=sync, observed=sync.get("observed") or got)
+        if not sync["quiet"]:
+            raise native.NativeError(f"{n.name}: its first sync did not finish: mesh_row_admitted "
+                                     f"{sync['rows_admitted']} after {sync['after_s']:g} s (quiet means more than 0 "
+                                     f"and unchanged for {self.s['sync_quiet_s']:g} s; cap {self.s['sync_cap_s']:g} s)")
+        row["arrived_s"] = round(time.monotonic() - t0, 1)
+        return row
+
+    def wait_first_sync(self, n: native.NativeNode, observe: Callable[[], dict]) -> dict:
+        """reach: canonical. The peer's first sync has finished: its own `mesh_row_admitted` is more than 0 and
+        unchanged for `sync_quiet_s`, sampled every `sync_every_s`, given up at `sync_cap_s`. {quiet, rows_admitted,
+        after_s, samples, observed}. Timed by the injected clock, so a test need not wait."""
+        quiet_s, every_s, cap_s = (float(self.s[k]) for k in ("sync_quiet_s", "sync_every_s", "sync_cap_s"))
+        t0 = self.now()
+        last, since, samples, o = None, t0, 0, {}
+        while True:
+            o = observe()
+            samples += 1
+            t = self.now()
+            rows = o.get("mesh_row_admitted", 0)
+            if rows != last:
+                last, since = rows, t
+            if rows > 0 and t - since >= quiet_s:
+                return {"quiet": True, "rows_admitted": rows, "after_s": round(t - t0, 1), "samples": samples,
+                        "observed": o}
+            if t - t0 >= cap_s:
+                return {"quiet": False, "rows_admitted": rows, "after_s": round(t - t0, 1), "samples": samples,
+                        "observed": o}
+            self.sleep(max(0.0, min(every_s, cap_s - (t - t0))))
 
     def one(self, i: int, env: dict, keep: bool) -> dict:
         name = f"churn{i:04d}"
@@ -643,23 +873,15 @@ def run(s: dict, mesh: native.NativeMesh, *, version: str = "", known_red: Optio
         os_name: str = "", now: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep) -> dict:
     """The case on `mesh` (empty: the seat is booted here). Returns the record's `scenario` member, with `verdict`.
-    `now` and `sleep` time the optional steps (the holdings poll, the seat tools' bound), so a test need not wait."""
+    `now` and `sleep` time the optional steps (the holdings poll, the seat tools' bound), so a test need not wait.
+    `reach: canonical` boots no seat: run_canonical."""
+    if is_canonical(s):
+        return run_canonical(s, mesh, version=version, known_red=known_red, include_known_red=include_known_red,
+                             strictness=strictness, http=http, now=now, sleep=sleep)
     clock = mesh.clock
     t_start = time.monotonic()
-    rec: dict = {"name": NAME, "settings": s, "version": version, "issue": ISSUE, "readings": [], "peers": [],
-                 "returning": [], "durations_s": {}, "not_covered": dict(NOT_COVERED), "unimplemented": [],
-                 "estimate_s": estimate_s(s), "max_churn_in_cap": max_churn(s, clock.cap.minutes)}
-    if s["return_after_drop"]:
-        rec["unimplemented"].append(f"return_after_drop: unimplemented ({NOT_COVERED['after_seat_drop']})")
-    # the optional steps' functions, imported before any node boots
-    probe = None
-    if s["holdings"]:
-        rec["holdings"] = {"probe": s["holdings"], "quiet_s": s["holdings_quiet_s"],
-                           "every_s": s["holdings_every_s"], "cap_s": s["holdings_cap_s"]}
-        try:
-            probe = hc.import_callable(s["holdings"], "holdings probe")
-        except hc.HarnessError as e:
-            rec["holdings"]["error"] = str(e)
+    rec = _new_record(s, clock, version, known_red, include_known_red, strictness)
+    probe = _import_probe(s, rec)
     walk, walk_error = None, None
     if s["seat_tools"]:
         try:
@@ -685,7 +907,8 @@ def run(s: dict, mesh: native.NativeMesh, *, version: str = "", known_red: Optio
             stopped = (f"the churn was cut short: {start} of {total} asked peers ran; {left:.0f} s of mesh time "
                        f"was left and the next wave at its worst (holdings capped), the settle, the seat tools, the "
                        f"returning legs and the teardown need {need:.0f} s")
-            rec["stopped"] = {"ran": start, "asked": total, "left_s": round(left, 1), "need_s": round(need, 1)}
+            rec["stopped"] = {"ran": start, "asked": total, "left_s": round(left, 1), "need_s": round(need, 1),
+                              "why": stopped}
             break
         env = mesh.node_env()
         with ThreadPoolExecutor(max_workers=wave) as pool:
@@ -716,13 +939,7 @@ def run(s: dict, mesh: native.NativeMesh, *, version: str = "", known_red: Optio
         else:
             tools.update(call_seat_tools(walk, pid, s["seat_tools_args"], s["seat_tools_timeout_s"], now))
         rec["seat_tools"] = tools
-    if probe is not None:
-        polled = [r["holdings"] for r in ch.peers if "holdings" in r]
-        rec["holdings"].update(peers=len(polled), capped=sum(1 for h in polled if h.get("capped")),
-                               errors=sum(1 for h in polled if "error" in h))
-    rec["arrived"], rec["failed"] = done, seen - done
-    rec["peers"] = ch.peers
-    rec["errors"] = [r["error"] for r in ch.peers if not r["ok"]][:10]
+    _peers_into(rec, ch, probe, done, seen)
     if ch.kept:
         t2 = time.monotonic()
         rec["returning"] += ch.come_back("after_settle", mesh.node_env)
@@ -740,12 +957,57 @@ def run(s: dict, mesh: native.NativeMesh, *, version: str = "", known_red: Optio
     rec["durations_s"]["total"] = round(time.monotonic() - t_start, 1)
     rec["foreign_addresses"] = foreign_addresses(ch.logs)
     rec["logs_read"] = len(ch.logs)
-    # the verdict
-    step = judge(rec["readings"], s, done, os_name)
-    if stopped:                                              # a run cut short is never a pass
-        step = {**step, "verdict": "error", "why": f"{stopped}; {step.get('why') or 'the case did not finish'}"}
+    return finish(rec, judge(rec["readings"], s, done, os_name), mark_for(known_red or [], version),
+                  include_known_red, strictness)
+
+
+def _new_record(s: dict, clock, version: str, known_red: Optional[list], include_known_red: bool,
+                strictness: str) -> dict:
+    """The record both reaches start from. `judging` keeps what a later `churn attach` needs to judge it the same
+    way: the known-red entries, `include_known_red` and the strictness."""
+    rec: dict = {"name": NAME, "settings": s, "version": version, "issue": ISSUE, "reach": s.get("reach", "private"),
+                 "readings": [], "peers": [], "returning": [], "durations_s": {}, "not_covered": dict(NOT_COVERED),
+                 "unimplemented": [], "estimate_s": estimate_s(s), "max_churn_in_cap": max_churn(s, clock.cap.minutes),
+                 "judging": {"known_red": list(known_red or []), "include_known_red": include_known_red,
+                             "strictness": strictness}}
+    if s["return_after_drop"]:
+        rec["unimplemented"].append(f"return_after_drop: unimplemented ({NOT_COVERED['after_seat_drop']})")
+    return rec
+
+
+def _import_probe(s: dict, rec: dict) -> Optional[Callable]:
+    """The holdings probe, imported before any node boots (its failure is recorded, and makes the case `error`)."""
+    if not s["holdings"]:
+        return None
+    rec["holdings"] = {"probe": s["holdings"], "quiet_s": s["holdings_quiet_s"],
+                       "every_s": s["holdings_every_s"], "cap_s": s["holdings_cap_s"]}
+    try:
+        return hc.import_callable(s["holdings"], "holdings probe")
+    except hc.HarnessError as e:
+        rec["holdings"]["error"] = str(e)
+        return None
+
+
+def _peers_into(rec: dict, ch: Churn, probe, done: int, seen: int) -> None:
+    if probe is not None:
+        polled = [r["holdings"] for r in ch.peers if "holdings" in r]
+        rec["holdings"].update(peers=len(polled), capped=sum(1 for h in polled if h.get("capped")),
+                               errors=sum(1 for h in polled if "error" in h))
+    rec["arrived"], rec["failed"] = done, seen - done
+    rec["peers"] = ch.peers
+    rec["errors"] = [r["error"] for r in ch.peers if not r["ok"]][:10]
+
+
+def finish(rec: dict, step: dict, mark: Optional[dict], include_known_red: bool, strictness: str) -> dict:
+    """The record's verdict from its memory step and everything else it holds (a churn cut short, the known-red
+    mark, the returning legs, a non-loopback address in a private run, the holdings, the seat tools, what is
+    unimplemented by name). Both reaches, and `churn attach`, end here."""
+    if rec.get("stopped"):                                   # a run cut short is never a pass
+        step = {**step, "verdict": "error",
+                "why": f"{rec['stopped'].get('why', 'the churn was cut short')}; "
+                       f"{step.get('why') or 'the case did not finish'}"}
     rec["memory"] = step
-    kr = apply_known_red(step, mark_for(known_red or [], version), include_known_red, strictness)
+    kr = apply_known_red(step, mark, include_known_red, strictness)
     rec["known_red"], rec["fixed"] = kr["known_red"], kr["fixed"]
     verdicts = [kr["effective"]]
     whys = [kr["why"]] if kr["why"] else []
@@ -754,7 +1016,7 @@ def run(s: dict, mesh: native.NativeMesh, *, version: str = "", known_red: Optio
         verdicts.append("fail")
         whys.append("returning peer(s) not synced again: " + "; ".join(f"{r['leg']} {r['peer']}: {r.get('error')}"
                                                                         for r in back))
-    if rec["foreign_addresses"]:
+    if rec.get("foreign_addresses"):
         verdicts.append("error")
         whys.append(f"a node's log names a non-loopback address: {rec['foreign_addresses'][:5]}")
     if "error" in rec.get("holdings", {}):
@@ -776,12 +1038,356 @@ def run(s: dict, mesh: native.NativeMesh, *, version: str = "", known_red: Optio
     return rec
 
 
+# ── reach: canonical ─────────────────────────────────────────────────────────
+
+def iso_utc(t: float) -> str:
+    """A wall time as RFC 3339 UTC, to the millisecond."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + f".{int(round((t % 1) * 1000)) % 1000:03d}Z"
+
+
+def parse_utc(text) -> Optional[float]:
+    """RFC 3339 in UTC (`Z` or `+00:00`, seconds required, a fraction allowed) to epoch seconds; else None."""
+    m = RFC3339_UTC.match(text) if isinstance(text, str) else None
+    if not m:
+        return None
+    try:
+        whole = calendar.timegm(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return None
+    return whole + (float(m.group(2)) if m.group(2) else 0.0)
+
+
+def _hold(seconds: float, clock) -> float:
+    """Wait `seconds` of wall time (no node changes), ending early when the mesh's time is up."""
+    t1 = time.monotonic()
+    while time.monotonic() - t1 < seconds and not clock.expired():
+        time.sleep(max(0.0, min(1.0, seconds - (time.monotonic() - t1))))
+    return round(time.monotonic() - t1, 1)
+
+
+EXTERNAL_WHY = ("the seat's readings are external (reach: canonical): the harness takes no reading of the production "
+                "seat, so the memory step is not judged until they are attached "
+                "(`ciris-harness churn attach --record <this record> --readings <file.jsonl>`)")
+
+
+def run_canonical(s: dict, mesh: native.NativeMesh, *, version: str = "", known_red: Optional[list] = None,
+                  include_known_red: bool = False, strictness: str = "strict", http: Callable = native.http,
+                  now: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> dict:
+    """reach: canonical. No seat is booted and none is read. The phases are held and timed (UTC, printed as they
+    start and end), the throwaways boot as shipped and arrive by their own metrics, and the memory step is
+    `unimplemented` (EXTERNAL_WHY) until `churn attach`."""
+    clock = mesh.clock
+    t_start = time.monotonic()
+    rec = _new_record(s, clock, version, known_red, include_known_red, strictness)
+    rec["seat"] = {"reach": "canonical", "readings": "external",
+                   "bootstrap": "none given: each throwaway dials the canonical seats of the genesis in force",
+                   "arrival": "the peer's side only: its own mesh_node_repl_started >= 1, then its mesh_row_admitted "
+                              "more than 0 and quiet (its first sync finished). It cannot show the canonical recorded "
+                              "the peer; the seat's side is the attached readings (its sessions within "
+                              "session_tolerance_pct of the departed peers)"}
+    rec["phases"] = []
+    if s["returning"]:
+        rec["unimplemented"].append(f"returning: {s['returning']} asked: unimplemented under reach: canonical (the "
+                                    "returning legs and the seat restart need a seat the harness owns)")
+    if s["seat_tools"]:
+        rec["unimplemented"].append(f"seat_tools {s['seat_tools']}: unimplemented under reach: canonical (the hook "
+                                    "needs the seat's pid, and the harness does not run the seat)")
+    probe = _import_probe(s, rec)
+    ch = Churn(mesh, None, s, http, holdings=probe, now=now, sleep=sleep)
+    first = clock.started is None
+    clock.start()                                            # the clock starts with the baseline window
+    if first and mesh.on_first_start:
+        mesh.on_first_start()
+
+    def phase(name: str, t0: float, t1: float, **kw) -> dict:
+        row = {"phase": name, "start": iso_utc(t0), "end": iso_utc(t1), **kw}
+        rec["phases"].append(row)
+        print(f"{NAME}: phase {name}: {row['start']} .. {row['end']}" + (" (after the run)" if kw.get("after_run")
+                                                                          else ""), flush=True)
+        return row
+
+    window = float(s["reading_window_s"])
+    t0 = time.time()
+    print(f"{NAME}: phase baseline starts {iso_utc(t0)} (no peer up)", flush=True)
+    rec["durations_s"]["baseline"] = _hold(window, clock)
+    phase("baseline", t0, time.time())
+    total, wave = s["churn"], s["churn_wave"]
+    done = departed = 0
+    waves: list = []
+    c0 = time.time()
+    for start in range(0, total, wave):
+        need = guard_need_s(s)
+        left = clock.remaining_s()
+        if left < need:
+            why = (f"the churn was cut short: {start} of {total} asked peers ran; {left:.0f} s of mesh time was left "
+                   f"and the next wave at its worst (holdings capped), the last window, the settle and the teardown "
+                   f"need {need:.0f} s")
+            rec["stopped"] = {"ran": start, "asked": total, "left_s": round(left, 1), "need_s": round(need, 1),
+                              "why": why}
+            break
+        w0 = time.time()
+        env = mesh.node_env()
+        with ThreadPoolExecutor(max_workers=wave) as pool:
+            rows = list(pool.map(lambda i: ch.one(i, env, False), range(start, min(total, start + wave))))
+        ch.peers += rows
+        ok = sum(1 for r in rows if r["ok"])
+        done += ok
+        departed += ok                                       # every peer that arrived was then SIGKILLed
+        waves.append({"wave": len(waves) + 1, "start": iso_utc(w0), "end": iso_utc(time.time()),
+                      "peers": len(rows), "arrived": ok, "departed": ok, "departed_total": departed})
+    seen = len(ch.peers)
+    c1 = time.time()
+    rec["durations_s"]["churn"] = round(c1 - c0, 1)
+    rec["per_peer_s_measured"] = round(rec["durations_s"]["churn"] / max(1, seen), 2)
+    phase("churn", c0, c1, waves=waves, peers=seen, departed=departed)
+    rec["durations_s"]["last"] = _hold(window, clock)
+    l1 = time.time()
+    phase("last", c1, l1)
+    rec["durations_s"]["settle"] = _hold(float(s["settle"]), clock)
+    s1 = time.time()
+    phase("settle", l1, s1)
+    phase("settled", s1, s1 + window, after_run=True,
+          note="the seat's reading after the settle, taken within this window; the harness does not wait for it")
+    _peers_into(rec, ch, probe, done, seen)
+    rec["departed"] = departed
+    rec["rows_admitted_total"] = sum(int((r.get("sync") or {}).get("rows_admitted") or 0) for r in ch.peers)
+    rec["load"] = (f"each peer made the production seat serve a whole first sync: {seen} peers, "
+                   f"{rec['rows_admitted_total']} rows admitted in all")
+    rec["durations_s"]["total"] = round(time.monotonic() - t_start, 1)
+    rec["addresses_named"] = foreign_addresses(ch.logs)      # the canonical's, expected: an observation
+    rec["logs_read"] = len(ch.logs)
+    step = {"verdict": "unimplemented", "why": EXTERNAL_WHY}
+    if s["churn"] and done < s["churn"] * LOADED_FRACTION:  # the run already cannot be judged as asked
+        step = {"verdict": "error", "why": f"only {done} of {s['churn']} throwaway peers arrived (in session by "
+                f"their own metrics): the seat is not loaded as asked; {EXTERNAL_WHY}"}
+    return finish(rec, step, mark_for(known_red or [], version), include_known_red, strictness)
+
+
+# ── churn attach: the seat's readings, judged against a reach: canonical record ─
+
+class AttachError(ValueError):
+    """The readings file or the record cannot be used; the message names the line or the member."""
+
+
+def read_readings(path: Path) -> list:
+    """The readings file, checked: one JSON object per line, `at` RFC 3339 UTC, `memory` and `metrics` the raw
+    answers (objects), `label` optional and one of PHASES, nothing else. Each is reduced as the private mode's
+    samples are (reduce_reading). Every malformed line is refused by its number; blank lines are skipped."""
+    rows, bad = [], []
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise AttachError(f"the readings file {path} cannot be read: {e}") from None
+    for i, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            doc = json.loads(line)
+        except ValueError as e:
+            bad.append(f"line {i}: not JSON ({getattr(e, 'msg', e)})")
+            continue
+        if not isinstance(doc, dict):
+            bad.append(f"line {i}: a reading is a JSON object, not {type(doc).__name__}")
+            continue
+        extra = sorted(set(doc) - READING_KEYS)
+        if extra:
+            bad.append(f"line {i}: unknown member(s) {extra}; a reading has {sorted(READING_KEYS)}")
+            continue
+        t = parse_utc(doc.get("at"))
+        if t is None:
+            bad.append(f"line {i}: `at` is RFC 3339 in UTC (2026-12-11T10:00:00Z), not {doc.get('at')!r}")
+            continue
+        miss = [k for k in ("memory", "metrics") if not isinstance(doc.get(k), dict)]
+        if miss:
+            bad.append(f"line {i}: {miss} must be the route's raw answer (a JSON object)")
+            continue
+        label = doc.get("label")
+        if label is not None and label not in PHASES:
+            bad.append(f"line {i}: `label` is one of {list(PHASES)}, not {label!r}")
+            continue
+        try:
+            reduced = reduce_reading(200, doc["memory"], 200, doc["metrics"])
+        except (TypeError, ValueError) as e:
+            bad.append(f"line {i}: an answer holds a value that is not a number ({e})")
+            continue
+        rows.append({"line": i, "at": doc["at"], "t": t, "label": label, **reduced})
+    if bad:
+        more = f" (and {len(bad) - 20} more)" if len(bad) > 20 else ""
+        raise AttachError(f"{path}: {len(bad)} malformed line(s): " + "; ".join(bad[:20]) + more)
+    if not rows:
+        raise AttachError(f"{path}: no readings in it")
+    return rows
+
+
+def _windows(rec: dict) -> list:
+    out = []
+    for p in rec.get("phases") or []:
+        t0, t1 = parse_utc(p.get("start")), parse_utc(p.get("end"))
+        if p.get("phase") not in PHASES or t0 is None or t1 is None:
+            raise AttachError(f"the record's phase {p!r} has no phase name and UTC start and end")
+        out.append((p["phase"], t0, t1))
+    if [w[0] for w in out] != list(PHASES):
+        raise AttachError(f"the record's phases are {[w[0] for w in out]}, not {list(PHASES)}: it is not a "
+                          "complete reach: canonical record")
+    return out
+
+
+def match_phases(rows: list, rec: dict) -> tuple:
+    """(matched, ignored): each reading inside the run's window (the baseline's start to the settled window's
+    end) in its phase, by its `label` when it has one, else by its time; the count of readings outside the
+    window, which are ignored."""
+    wins = _windows(rec)
+    lo, hi = wins[0][1], wins[-1][2]
+    matched, ignored = [], 0
+    for r in sorted(rows, key=lambda x: x["t"]):
+        if not lo <= r["t"] <= hi:
+            ignored += 1
+            continue
+        by_time = next((name for name, a, b in wins if a <= r["t"] < b), wins[-1][0])
+        matched.append({**r, "phase": r["label"] or by_time, "phase_by": "label" if r["label"] else "time",
+                        **({"time_says": by_time} if r["label"] and r["label"] != by_time else {})})
+    return matched, ignored
+
+
+def judge_external(rec: dict, matched: list) -> dict:
+    """The memory step from the attached readings: computed as on a private seat (judge), from the last baseline
+    reading, the churn and last readings, and the first settled one. It is `pass` or `fail` only when the seat's
+    own sessions started over the window are within `session_tolerance_pct` of the run's departed peers; else
+    `unimplemented` with the reason and every number. A negative heap delta is never a pass. The peak RssAnon and
+    its phase are reported either way."""
+    s = rec["settings"]
+    by = {p: [r for r in matched if r["phase"] == p] for p in PHASES}
+    missing = [p for p in PHASES if not by[p]]
+    rss = [r for r in matched if r.get("rss_anon_kb") is not None]
+    peak = max(rss, key=lambda r: r["rss_anon_kb"], default=None)
+    extra = {"missing_phases": missing,
+             "peak_rss_anon": ({"kb": peak["rss_anon_kb"], "phase": peak["phase"], "at": peak["at"]} if peak
+                               else None)}
+    arrived = int(rec.get("arrived") or 0)
+    departed = int(rec.get("departed", arrived) or 0)
+    if by["baseline"] == [] or by["settled"] == []:
+        gone = [p for p in ("baseline", "settled") if not by[p]]
+        return {"verdict": "unimplemented", **extra,
+                "why": f"no attached reading in phase(s) {gone}: the heap over the baseline cannot be computed "
+                       f"(phases with no reading: {missing})"}
+    base, settled = by["baseline"][-1], by["settled"][0]
+    readings = ([{**base, "phase": "baseline"}] + [{**r, "phase": JUDGE_PHASE[r["phase"]]} for r in by["churn"]]
+                + [{**r, "phase": "last"} for r in by["last"]] + [{**settled, "phase": "settled"}])
+    step = judge(readings, s, arrived, "the external seat")
+    step.update(extra)
+    if step["verdict"] not in ("pass", "fail"):
+        return step
+    seat_sessions = settled["sessions"]["started"] - base["sessions"]["started"]
+    tol = float(s.get("session_tolerance_pct", DEFAULTS["session_tolerance_pct"]))
+    within = departed > 0 and abs(seat_sessions - departed) <= departed * tol / 100.0
+    step.update(seat_sessions=seat_sessions, departed_peers=departed, session_tolerance_pct=tol,
+                sessions_within_tolerance=within, computed_verdict=step["verdict"])
+    numbers = (f"seat sessions started over the window {seat_sessions}, departed peers {departed}, tolerance "
+               f"{tol:g}%, heap {step['baseline_bytes']} -> {step['settled_bytes']} bytes ({step['kept_bytes']} "
+               f"kept, {step['kept_kb_per_peer']} KiB per peer, budget {step['budget_kb_per_peer']:g}), peak while "
+               f"connected {step['peak_connected_over_baseline_bytes']} bytes over the baseline")
+    whys = []
+    if not within:
+        whys.append("not judged: the seat's own session count over the window is not within "
+                    f"{tol:g}% of the run's departed peers, so the seat carried other sessions and its heap is not "
+                    "this run's alone")
+    if step["kept_bytes"] < 0 and step["verdict"] == "pass":
+        whys.append("not judged: the seat's heap fell over the window; a negative delta is never a pass")
+    if whys:
+        step.update(verdict="unimplemented",
+                    why="; ".join(whys) + f" (computed as on a private seat: {step['computed_verdict']}"
+                        + (f", {step['why']}" if step["why"] else "") + f"; {numbers})")
+    elif step["verdict"] == "pass":
+        step["why"] = f"judged on the attached readings: {numbers}"
+    return step
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def attach(record: Path, readings: Path, out: Optional[Path] = None) -> tuple:
+    """Judge a reach: canonical record on the seat's readings. Returns (judged document, its path); writes it beside
+    the original (`<stem>.judged.json`), which is never edited. The record may be the mesh job's (the case under
+    `scenario`) or the case's own."""
+    record, readings = Path(record), Path(readings)
+    try:
+        doc = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise AttachError(f"the record {record} cannot be read as JSON: {e}") from None
+    rec = doc.get("scenario") if isinstance(doc, dict) and isinstance(doc.get("scenario"), dict) else doc
+    if not isinstance(rec, dict) or rec.get("name") != NAME:
+        raise AttachError(f"{record} holds no {NAME} record (neither the case's own nor a mesh job's `scenario`)")
+    if (rec.get("seat") or {}).get("readings") != "external" or rec.get("reach") != "canonical":
+        raise AttachError(f"{record}: the run's seat readings are not external (reach {rec.get('reach')!r}): only a "
+                          "reach: canonical record takes attached readings")
+    if "attached" in rec:
+        raise AttachError(f"{record} is already a judged record; attach to the original run's record")
+    rows = read_readings(readings)
+    matched, ignored = match_phases(rows, rec)
+    out = Path(out) if out else record.with_name(f"{record.stem}.judged.json")
+    if out.resolve() == record.resolve():
+        raise AttachError("the judged record is written beside the original, never over it")
+    new = json.loads(json.dumps(rec))
+    new["readings"] = [{k: v for k, v in r.items() if k != "t"} for r in matched]
+    new["attached"] = {"readings_file": str(readings), "readings_sha256": _sha256(readings),
+                       "record_file": str(record), "record_sha256": _sha256(record), "readings": len(rows),
+                       "matched": len(matched), "ignored_outside_window": ignored,
+                       "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    j = new.get("judging") or {}
+    step = judge_external(new, matched)
+    new = finish(new, step, mark_for(j.get("known_red") or [], new.get("version") or ""),
+                 bool(j.get("include_known_red")), j.get("strictness") or "strict")
+    if rec is doc:
+        judged = new
+    else:
+        judged = {**doc, "scenario": new, "verdict": new["verdict"], "ok": new["verdict"] == "pass",
+                  "failure": new["why"] or None, "attached": new["attached"]}
+    out.write_text(json.dumps(judged, indent=1, sort_keys=True, default=str) + "\n", encoding="utf-8")
+    return judged, out
+
+
 def summary(rec: dict) -> str:
     m = rec.get("memory") or {}
-    return (f"{NAME}: {rec['verdict']}; {rec.get('arrived')} of {rec['settings']['churn']} peers arrived; "
+    line = (f"{NAME}: {rec['verdict']}; {rec.get('arrived')} of {rec['settings']['churn']} peers arrived; "
             + (f"kept {m.get('kept_kb_per_peer')} KiB per peer (budget {m.get('budget_kb_per_peer')})"
                if m.get("kept_kb_per_peer") is not None else m.get("why", "")))
+    if rec.get("reach") == "canonical":
+        line += "; reach canonical, seat readings " + ("attached" if rec.get("attached") else "external")
+        for p in rec.get("phases") or []:
+            line += f"\n  phase {p['phase']}: {p['start']} .. {p['end']}"
+            for w in p.get("waves") or []:
+                line += (f"\n    wave {w['wave']}: {w['start']} .. {w['end']}, {w['peers']} peers, "
+                         f"{w['departed']} departed ({w['departed_total']} in all)")
+        if rec.get("attached"):
+            a = rec["attached"]
+            line += (f"\n  readings: {a['matched']} matched, {a['ignored_outside_window']} outside the window; "
+                     f"phases with none: {m.get('missing_phases') or []}")
+            if m.get("peak_rss_anon"):
+                line += f"; peak RssAnon {m['peak_rss_anon']['kb']} kB in {m['peak_rss_anon']['phase']}"
+    return line
 
 
 def dumps(rec: dict) -> str:
     return json.dumps(rec, indent=1, sort_keys=True, default=str)
+
+
+def main(argv: Optional[list] = None) -> int:
+    """`ciris-harness churn attach --record <record> --readings <file.jsonl> [--out <judged.json>]`."""
+    ap = argparse.ArgumentParser(prog="ciris-harness churn", description="the seat_peer_memory case's tools")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("attach", help="judge a reach: canonical record on the seat's readings, taken outside")
+    a.add_argument("--record", type=Path, required=True, help="the run's record (the mesh job's, or the case's)")
+    a.add_argument("--readings", type=Path, required=True, help="one JSON object per line: at, memory, metrics, "
+                   "label (optional)")
+    a.add_argument("--out", type=Path, help="where the judged record goes (default: <record>.judged.json beside it)")
+    args = ap.parse_args(argv)
+    try:
+        judged, out = attach(args.record, args.readings, args.out)
+    except AttachError as e:
+        print(f"churn attach: refused: {e}", file=sys.stderr)
+        return 2
+    rec = judged.get("scenario") if isinstance(judged.get("scenario"), dict) else judged
+    print(summary(rec))
+    print(f"judged record: {out}")
+    return 0 if rec["verdict"] in ("pass", "unimplemented") else 1
