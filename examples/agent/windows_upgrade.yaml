@@ -1,0 +1,36 @@
+# CIRISAgent tools/qa_runner/harness_runs/windows_upgrade.yaml: windows-upgrade-while-running.yml as an in-place
+# roll on the Windows leg (docs/roll.md). The agent's job has four modes (pip or the `ciris-agent upgrade` verb,
+# under the desktop launcher or under the server); this is "pip under a running server". Each other mode is the
+# same spec with another `upgrade` (and, for the launcher, the host launching the launcher), as its own run spec.
+#
+# What exceeds the agent's job: the to-version is THIS BRANCH's build (the caller passes `agent: build:<sha>`),
+# not a second PyPI release, and the agent's own state check runs after the upgrade (does the owner survive?),
+# which the agent's job never does (it checks versions and files, not data).
+#
+# COVERED: F1 (the host installs 2.19.1 and launches it; `version` must print 2.19.1), F2 (`upgrade` under the
+# running agent exits 0, else fail), F3 and F5 (`version` prints the branch's version within 150 s, else a named
+# error), F4 (the leftovers: no `~iris_*` directory; the dist-info at the target and the adapter count are the
+# agent's `check`). NOT COVERED by the engine: Python 3.14 on the leg (the agent's setup hook installs it) and the
+# launcher hand-off (`ciris-agent.exe` gone), which is the agent's `check` as well. Proven against fakes only: no
+# Windows runner has run this.
+#
+# The agent's PlatformHost must, in mode roll: `install` pip-install leg.roll["from"] (ciris-agent==2.19.1) into
+# the leg's venv and set leg.vars["site_packages"]; `launch` start `ciris-agent` with CIRIS_HOME under leg.work
+# and set leg.node_url (http://127.0.0.1:8080) and leg.vars["home"]; `health` wait for /v1/system/health.
+harness_run: 1
+run: windows_upgrade
+says: "the agent upgrades under a running server on Windows, to this branch, without losing its owner"
+components: {agent: "build:.", server: pin, client: none}
+roll:
+  component: agent
+  from: "pypi:2.19.1"
+  while_running: true
+  version: "{python} tools/dev/probe_version.py --url {node_url}/v1/system/health"
+  upgrade: "{python} -m pip install --force-reinstall --no-deps {to_bin}"
+  baseline: "{python} tools/release/check_longjump_state.py --home {home} --emit-baseline"
+  check: "{python} tools/release/check_upgrade_state.py --home {home} --baseline {baseline} --site {site_packages} --min-adapters 100"
+  leftovers: ["{site_packages}/~iris_*"]
+  upgrade_timeout_s: 600
+  ready_timeout_s: 150
+  check_timeout_s: 300
+duration_minutes: 30

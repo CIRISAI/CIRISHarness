@@ -16,6 +16,9 @@ an undeclared `build` and `edge:` are `unimplemented` by name), then by mode:
   `{model}` is the run's `model` input (`mock` or `<provider>:<model id>`). The step that runs the suites has the
   model keys `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY` and `DEEPINFRA_API_KEY` in its environment when the caller
   passes them, and no other mesh step has a secret.
+  A suite that creates a node's home names it in `homes:` (`{agent: "{work}/home"}`). Each must be under the job's
+  work directory, or the suite is refused. It is registered with the run: teardown removes it, and `fixture_out`
+  may pack it by name. A declared home that does not exist after the suite is `error`.
   A suite that starts docker containers itself names them in `containers:`, by name or as
   `label=<key>[=<value>]`. They are registered for teardown before the suite's setup, removed as soon as the suite
   ends however it ends, and removed again by teardown. With containers declared and no `docker` on the runner, the
@@ -32,7 +35,8 @@ an undeclared `build` and `edge:` are `unimplemented` by name), then by mode:
   the nodes (`api_device`, each with its node's owner session); then the suites run with `{nodes}`.
 - **`roll`**: the spec's `roll:` (a from-version from PyPI, or a fixture by `{url, sha256}`), booted until ready and
   stopped; `baseline`; the to-version on the same home, a `deny` line in its log a fail; the consumer's `check` is
-  the oracle. The `target` input is the from-version.
+  the oracle. The `target` input is the from-version. A roll that names `upgrade:` is the in-place form, which runs
+  on a platform leg instead: see [roll.md](roll.md).
   A fixture that is an artifact of another run (the `artifact` and `pick` forms, or a `target` naming one) is
   `unimplemented` through the reusable workflow, refused by `resolve` before any job starts. The workflow's token
   is `contents: read`. Downloading an artifact needs `actions: read`, and a called workflow that asks for it fails
@@ -56,21 +60,20 @@ Making one, with the run spec's `fixture_out`:
 
 ```yaml
 fixture_out:
-  home: roll                     # `roll`, or a node of the topology by name
+  home: roll                     # `roll`, a suite's `homes:` name, or a node of the topology
   name: upgrade-fixture-agent    # <name>.zip, with <name>.json beside it
   exclude: ["*.lock", "logs/*"]  # replaces the default: *.lock, LOCK, *.pid, *.sock, *.log, logs/*, */logs/*
 ```
 
-- After a roll or a topology, and only when the job's verdict is `pass`, the home is packed into
+- After a roll, a topology or the suites, and only when the job's verdict is `pass`, the home is packed into
   `<work>/fixture/<name>.zip`. Entries are sorted and their timestamps fixed, so the same home packs to the same
   bytes. Sockets, links and devices are always left out.
 - `<name>.json` holds the sha256, the size, the files packed and left out, the components, the commit
   (`GITHUB_SHA`), the repository and the run. The record's `fixture_out` member holds the same.
 - The mesh job uploads `<work>/fixture/` as the artifact `harness-fixture-<job>`, kept 14 days. Publish the zip as
   a release asset, and a later run names it by URL.
-- Only a home this run created is packed: one it registered for teardown, inside its work directory. A suite's own
-  nodes are the suite's, not the run's, so mode `suite` has no home to pack. A `fixture_out` that cannot be packed
-  makes the job `error`.
+- Only a home this run created is packed: one it registered for teardown, inside its work directory. In mode
+  `suite` that is a home a suite declared in `homes:`. A `fixture_out` that cannot be packed makes the job `error`.
 
 **A fixture is not redacted.** It is data: it holds the node's keys, its owner's credentials and whatever the run
 wrote. Make it only from a throwaway identity made for the fixture, never from a home that was a person's, and

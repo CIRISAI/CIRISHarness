@@ -16,6 +16,7 @@ A run spec declares suites by name:
         timeout_minutes: 40                   # the suite's own limit inside the mesh window (an `error` past it)
         needs: [other]                        # run only when these suites (declared before it) passed
         containers: [qa-postgres, "label=ciris.qa=1"]   # docker containers it starts: stopped and removed after it
+        homes: {agent: "{work}/home"}         # the homes it creates, by name: the run's, for fixture_out and teardown
 
 A suite with `legs:` is a PLATFORM suite (platform_leg.py runs it on the app legs, with the same `cmd`, `report`,
 `says`, `timeout_minutes`, `needs`); the mesh job runs only the suites without `legs`.
@@ -29,6 +30,12 @@ nothing), `port_lo`, `port_hi`, `seed`, and `nodes` (a JSON file of the nodes th
 started any). A slot the run has no value for is an error naming it; a slot whose component could not be installed
 makes the suite `unimplemented`, naming why. The process runs in its own process group, registered for teardown,
 with `CIRIS_NODE_IDENTITY_TTL_S` set from the mesh clock, and is stopped at the mesh deadline (an `error`).
+
+HOMES. A suite that creates a node's home (the agent's qa_runner with `env: {CIRIS_HOME: "{work}/home"}`) names it
+in `homes:`, a name per path, with the suite's slots. Each must be inside the job's work directory (refused by name
+otherwise). It is registered with the run before the suite starts, so teardown removes it and `fixture_out: {home:
+<name>}` may pack it. A declared home that does not exist after the suite is an `error`. A name is used once across
+the spec's suites, and `roll` is the roll's.
 
 CONTAINERS. A suite that starts docker containers itself (the agent's qa_runner starts postgres) names them in
 `containers:`, by name or as `label=<key>[=<value>]`. They are registered for teardown before the suite's setup
@@ -74,7 +81,8 @@ FORMATS = ("native", "junit", "json", "agent")
 EXIT = "exit"
 MESH_FORMATS = (*FORMATS, EXIT)
 SUITE_KEYS = {"cmd", "report", "format", "redact", "env", "setup", "cwd", "ports", "says", "timeout_minutes", "needs",
-              "containers"}
+              "containers", "homes"}
+HOME_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 #: A container a suite starts: a docker name, or every container carrying a label.
 CONTAINER_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}|label=[A-Za-z0-9][A-Za-z0-9_./-]*(?:=[^\s=]+)?)$")
 #: The ports CIRISServer's harness/native takes for its own nodes (harness/native/mesh.py PORT_LO, PORT_HI).
@@ -114,6 +122,7 @@ class Suite:
     timeout_minutes: Optional[float] = None
     needs: tuple = ()
     containers: tuple = ()
+    homes: dict = field(default_factory=dict)
 
     @property
     def port_range(self) -> Optional[tuple]:
@@ -159,9 +168,14 @@ def validate(name: str, body, where: str = "run spec") -> Suite:
     if not isinstance(ctrs, list) or not all(isinstance(x, str) and CONTAINER_RE.match(x) for x in ctrs):
         raise SuiteError(f"{w}: `containers` is a list of docker container names or `label=<key>[=<value>]`, "
                          f"not {ctrs!r}")
+    homes = body.get("homes") or {}
+    if not isinstance(homes, dict) or not all(isinstance(k, str) and HOME_NAME_RE.match(k) and k != "roll"
+                                              and isinstance(v, str) and v.strip() for k, v in homes.items()):
+        raise SuiteError(f"{w}: `homes` maps a name ({HOME_NAME_RE.pattern}, not `roll`) to a path under {{work}}, "
+                         f"not {homes!r}")
     return Suite(name, body["cmd"], body.get("report") or "", body["format"], tuple(red),
                  {k: str(v) for k, v in env.items()}, tuple(setup), str(body.get("cwd") or "."),
-                 tuple(ports) if ports else None, float(tm) if tm else None, tuple(needs), tuple(ctrs))
+                 tuple(ports) if ports else None, float(tm) if tm else None, tuple(needs), tuple(ctrs), dict(homes))
 
 
 def from_spec(spec: dict, where: str = "run spec") -> list[Suite]:
@@ -171,6 +185,12 @@ def from_spec(spec: dict, where: str = "run spec") -> list[Suite]:
         raise SuiteError(f"{where}: `suites` maps a suite name to {{cmd, report, format}}")
     out = [validate(str(n), b, where) for n, b in suites.items() if not (isinstance(b, dict) and "legs" in b)]
     names = [x.name for x in out]
+    seen: dict = {}
+    for x in out:
+        for h in x.homes:
+            if h in seen:
+                raise SuiteError(f"{where}: suites.{x.name}.homes names {h!r}, which suites.{seen[h]} names too")
+            seen[h] = x.name
     for x in out:
         bad = [n for n in x.needs if n not in names[:names.index(x.name)]]
         if bad:
@@ -438,12 +458,21 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
         report_glob = expand(s.report, vals, f"suites.{s.name}.report", quote=False) if s.report else ""
         setups = [shlex.split(expand(c, vals, f"suites.{s.name}.setup")) for c in s.setup]
         cenv = {k: expand(v, vals, f"suites.{s.name}.env.{k}", quote=False) for k, v in s.env.items()}
+        homes = {k: Path(expand(v, vals, f"suites.{s.name}.homes.{k}", quote=False)).resolve()
+                 for k, v in s.homes.items()}
     except UnavailableSlot as e:
         return done("unimplemented", f"suite {s.name}: {e}")
     except SuiteError as e:
         return done("error", str(e))
     if not argv:
         return done("error", f"suite {s.name}: the command is empty")
+    outside = {k: str(p) for k, p in homes.items() if not p.is_relative_to(Path(work).resolve())}
+    if outside:
+        return done("error", f"suite {s.name}: homes {outside} are outside the work directory {work}; a home the "
+                             "run registers lives under it")
+    for p in homes.values():                             # the run's from now on: teardown removes it
+        td.register_home(state_work or Path(work), p)
+    rec["homes"] = {k: str(p) for k, p in homes.items()}
     if s.containers:
         if docker is None and not td.docker_present(base_env.get("PATH")):
             return done("error", f"suite {s.name} declares containers {list(s.containers)}, and docker is not on "
@@ -501,7 +530,12 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
         return done("error", f"suite {s.name} was still running at the mesh deadline ({clock.cap.minutes} min); "
                     "stopped", log_tail=tail)
     got = read_report(s.format, report_glob, stdout, proc.returncode, strictness)
-    return done(got.pop("verdict"), got.pop("why"), log_tail=tail, **got)
+    v, why = got.pop("verdict"), got.pop("why")
+    missing = sorted(k for k, p in homes.items() if not p.is_dir())
+    if missing:
+        v = worst([v, "error"])
+        why = "; ".join(x for x in (why, f"declared home(s) {missing} do not exist after the suite") if x)
+    return done(v, why, log_tail=tail, **got)
 
 
 def _tail(log: Path, secrets=()) -> list:

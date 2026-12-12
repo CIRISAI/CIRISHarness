@@ -235,7 +235,8 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     # a roll the workflow cannot lay a home down for runs nothing: its `unimplemented` is the record's verdict
     mesh = [chunk] if holds_mesh and not legs and not engine["roll_blocked"] else []
     platform = [{"platform": p, "name": p, "runs_on": RUNS_ON[p], "mode": mode, "target": inputs["target"],
-                 "capture": inputs["capture"]} for p in legs] if holds_mesh else []
+                 "capture": inputs["capture"], **({"roll_from": roll_from} if roll_from else {})}
+                for p in legs] if holds_mesh else []
     cross = (scene_out or {}).get("cross")
     if cross:
         platform = [{**e, "cross": xr.leg_cross(cross, e["platform"])} for e in platform]

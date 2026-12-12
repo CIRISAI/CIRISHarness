@@ -151,7 +151,7 @@ version without telling you.
 | `run` | Drives an app or a node to a destination, then runs the suites. | Works |
 | `dial` | Several devices and people, across platforms, to a shared state. | Works |
 | `suite` | Your own test commands, against the pinned components. | Works |
-| `roll` | The upgrade rehearsal: an old version's data, booted by the new version. | Works |
+| `roll` | The upgrade rehearsal: an old version's data, booted by the new version; or, on a platform leg, the new version installed over the old one while it runs. | Works; on a leg proven against fakes only |
 | `cover`, `chaos` | Every case of a card; restarts and kills during a run. | Works from the command line |
 | `replay` | Runs a record again, and refuses if a card has changed the plan. | Works from the command line |
 | `scene` | A scripted scene for recordings: beats cut from the cards' plan, paced, with set texts and media. | Works on legs; a scene with two devices runs across runners and needs the secret `HARNESS_RENDEZVOUS_TOKEN` |
@@ -259,6 +259,7 @@ peer counts, for CEWP's scaling figures, are tracked in
 | [docs/own-build.md](docs/own-build.md) | Testing your own commit: the `build` section of the manifest. |
 | [docs/mesh-job.md](docs/mesh-job.md) | Suites, the built-in node provider, schedules and the upgrade rehearsal. |
 | [docs/platform-legs.md](docs/platform-legs.md) | Bringing an app up on each platform, and what your adapter supplies. |
+| [docs/roll.md](docs/roll.md) | Upgrading in place on a platform leg, while the old version runs, to the branch's own build. |
 | [docs/capture-and-ab.md](docs/capture-and-ab.md) | Stills, clips, scenes, the cut list and contact sheet, and A/B of two clients. |
 | [docs/seat-peer-memory.md](docs/seat-peer-memory.md) | The peer-memory case, its readings and its verdict, on a private seat or against the production canonical (`reach: canonical`). |
 | [docs/reference.md](docs/reference.md) | Every command and every module. |

@@ -11,7 +11,7 @@ keeps it.
 MAKING ONE. The run spec names a home the run created:
 
     fixture_out:
-      home: roll                       # `roll` (the roll's home), or a node of the topology by name
+      home: roll                       # `roll` (the roll's home), a suite's `homes:` name, or a topology node
       name: upgrade-fixture-agent      # the zip's name: <name>.zip, with <name>.json beside it
       exclude: ["*.lock", "logs/*"]    # replaces the default list below; sockets and other non-files always go
 
@@ -163,9 +163,14 @@ def validate_out(doc, where: str = "run spec") -> dict:
     return doc
 
 
-def home_of(work: Path, name: str) -> Path:
-    """The home a `fixture_out.home` names: `roll`, or a node of the native topology."""
-    return Path(work) / "roll" / "home" if name == "roll" else Path(work) / "nodes" / name / "home"
+def home_of(work: Path, name: str, named: Optional[dict] = None) -> Path:
+    """The home a `fixture_out.home` names: `roll`, a suite's declared home (`named`), or a node of the native
+    topology."""
+    if name == "roll":
+        return Path(work) / "roll" / "home"
+    if named and name in named:
+        return Path(named[name])
+    return Path(work) / "nodes" / name / "home"
 
 
 def _excluded(rel: str, patterns) -> Optional[str]:

@@ -62,6 +62,11 @@ adapter has no `ai` part is `unimplemented` by name. It never falls back to mock
 environment, never the command line), `provider` and `model`. The record's `model` member says what was asked,
 what the key check found, and which model answered, or that the record carries only what was asked.
 
+MODE ROLL (roll_leg.py): the in-place long jump. The host installs and runs the from-version (`leg.roll["from"]`),
+the consumer's `upgrade` replaces it while it serves (or after `stop`), and the engine checks the to-version answers,
+the leftovers are gone and the consumer's `check` holds. The to-version may be the branch's own build, on a runner
+like the build's.
+
 THE LOG GATE (log_gate.py). When the consumer declares one with `legs:` logs, each of those that exists as the
 mesh clock starts is measured, and before teardown what was written after that is read for deny lines (the
 record's `log gate` row: a deny line `fail`, a log it could not read `error`). Its slots are the leg suites'.
@@ -139,7 +144,7 @@ CEILING_S = {"boot": capped.BRINGUP_MINUTES * 60, "install": capped.BRINGUP_MINU
 #: The first run's limit, before the mesh deadline cuts it shorter.
 FIRST_RUN_LIMIT_S = 30 * 60
 #: Modes a platform leg runs; every other mode is `unimplemented` on a leg.
-LEG_MODES = ("run", "suite", "scene")
+LEG_MODES = ("run", "suite", "scene", "roll")
 DECLARATION_VERSION = 1
 DECLARATION_KEYS = {"harness_legs", "java", "legs"}
 LEG_KEYS = {"build", "cwd", "why", "limits"}
@@ -183,6 +188,8 @@ class Leg:
     model: dict = field(default_factory=dict)
     #: set by the host's `ai` part: the agent the with-AI first run's post-conditions read
     agent_url: str = ""
+    #: set by the engine in mode roll (roll_leg.py): {component, from, to, while_running}; the host installs `from`
+    roll: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.platform not in KIND:
@@ -432,6 +439,10 @@ class Request:
     cross: dict = field(default_factory=dict)
     #: the run spec's `model:` rules (with_ai.validate): required, key_check
     model_rules: dict = field(default_factory=dict)
+    #: mode roll (roll_leg.py): the spec's `roll:`, the from-version resolve decided, and this leg's runner
+    roll: dict = field(default_factory=dict)
+    roll_from: dict = field(default_factory=dict)
+    runs_on: str = ""
 
 
 class LegRun:
@@ -493,7 +504,7 @@ class LegRun:
                "in_step": self.current or None, "test_url": self.leg.test_url, "node_url": self.leg.node_url,
                "info": self.leg.info, "limits_s": self.limits, "mesh": self.clock.as_record(),
                "capture": {"value": self.req.capture, "dir": str(self.capture_dir)} if self.req.capture != "none"
-               else None, "model": self.model_doc}
+               else None, "model": self.model_doc, "roll": self.leg.roll or None}
         comps = comp.from_env()
         if comps is not None:
             doc["components"] = comps
@@ -640,6 +651,10 @@ class LegRun:
         if r.mode == "scene":
             self.run_scene()
             return
+        if r.mode == "roll":
+            from ciris_harness import roll_leg  # noqa: PLC0415
+            roll_leg.run(self)
+            return
         if r.mode == "run":
             if not r.target:
                 self.mode.append({"name": "first run", "verdict": "error", "seconds": 0,
@@ -731,6 +746,10 @@ class LegRun:
         self.mode.append({"name": "model", "verdict": got["verdict"], "seconds": 0, "detail": got["detail"]})
         self.write()
         return got["verdict"] == "pass"
+
+    def _decide_roll(self) -> bool:
+        from ciris_harness import roll_leg  # noqa: PLC0415
+        return roll_leg.decide(self)
 
     def ai_step(self) -> StepResult:
         """The host's `ai` part, after `entry`, bounded like a step (the `entry` step's limit)."""
@@ -887,6 +906,8 @@ class LegRun:
                 pass                                    # the media row says why; nothing is brought up
             elif not self.decide_model():
                 pass                                    # the model row says why; nothing is brought up
+            elif not self._decide_roll():
+                pass                                    # the roll plan row says why; nothing is brought up
             else:
                 for name in STEPS:
                     if name == CLOCK_STEP and self.req.cross and self.barrier().outcome != PASS:
@@ -1063,7 +1084,9 @@ def cmd_run(args) -> int:
                       variant=chunk.get("variant") or {}, seed=str(chunk.get("seed", "")),
                       cross=chunk.get("cross") or {},
                       model_rules=with_ai.validate((spec or {}).get("model") or {}, str(spec_path or "run spec"))
-                      if (spec or {}).get("model") else {})
+                      if (spec or {}).get("model") else {},
+                      roll=((spec or {}).get("roll") or {}) if chunk.get("mode") == "roll" else {},
+                      roll_from=chunk.get("roll_from") or {}, runs_on=str(chunk.get("runs_on") or ""))
         gate = lg.for_run(cfg.log_gate, spec, Path.cwd())
         host = _host(platform)
         run = LegRun(host, _leg(args, platform), req, records, capped.MeshClock.from_env(),

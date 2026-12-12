@@ -176,6 +176,9 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
         doc = spec.get("roll")
         if not doc:
             return {"verdict": "error", "failure": "mode roll needs `roll:` in the run spec"}
+        if rl.in_place(doc):
+            return {"verdict": "unimplemented", "failure": "an in-place roll (`roll.upgrade`) runs on a platform "
+                    "leg, whose host runs the from-version: name the leg with the `platforms` input"}
         name = doc.get("component", "server")
         installed = installer(idents, work, local=local)
         frm = None
@@ -377,7 +380,8 @@ def _fixture_into(out: dict, spec: dict, work: Path, env: dict) -> None:
     meta = {"home": want["home"], "components": comp.from_env(env), "commit": env.get("GITHUB_SHA") or None,
             "repository": env.get("GITHUB_REPOSITORY") or None, "run": env.get("GITHUB_RUN_ID") or None}
     try:
-        doc = fxm.pack(fxm.home_of(work, want["home"]), work / "fixture", want["name"],
+        named = {n: p for r in out.get("suites") or [] for n, p in (r.get("homes") or {}).items()}
+        doc = fxm.pack(fxm.home_of(work, want["home"], named), work / "fixture", want["name"],
                        created=td.registered_homes(work), work=work,
                        exclude=want.get("exclude", list(fxm.DEFAULT_EXCLUDE)), meta=meta)
         out["fixture_out"] = {"status": "packed", **doc}
