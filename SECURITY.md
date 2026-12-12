@@ -34,8 +34,9 @@ means the engine code that runs is whatever that commit contains.
 
 **Secrets.** The workflow never uses `secrets: inherit`. It declares four optional secrets by name
 (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPINFRA_API_KEY`, `MEDIA_TOKEN`) and receives only the ones your
-caller passes. The model provider keys are set in the environment of the `platform` job only, for your app and your
-node to use. Nothing in the workflow or the engine sends a secret anywhere else.
+caller passes. The model provider keys are set in the environment of the `platform` job, for your app and your
+node to use, and of the one `mesh` step that runs your suites (a suite's `{model}` names the provider; the key is
+read from the environment). No other step of the `mesh` job has a secret, and a test holds the workflow to that. Nothing in the workflow or the engine sends a secret anywhere else.
 
 **The token.** Jobs get `contents: read` (the workflow sets it at the top level). `GH_TOKEN` is set from
 `github.token` in the jobs that read release assets or artifacts. Checkouts do not persist the token in `.git/config`.

@@ -5,7 +5,7 @@ The manifest's `log_gate` member names the file; a run spec's `log_gate:` replac
 the same members, or a path to such a file, relative to the consumer's checkout). JSON or YAML:
 
     harness_log_gate: 1
-    says: "no new ERROR or CRITICAL line, outside the incidents QA drives on purpose"
+    says: "no new ERROR or CRITICAL line, outside the incidents QA drives on purpose"   # and `$comment`: free text
     mesh: ["{work}/nodes/*/*.log"]                   # read after the mesh job's suites or topology
     roll: ["{roll}/to.log"]                          # read after a roll
     legs: ["{incidents_log}"]                        # read on every platform leg, before its teardown
@@ -52,7 +52,7 @@ from ciris_harness import run_record as rr
 
 GATE_VERSION = 1
 PLACES = ("mesh", "roll", "legs")
-GATE_KEYS = {"harness_log_gate", "says", "deny", "allow", "max_lines", "line_width", *PLACES}
+GATE_KEYS = {"harness_log_gate", "says", "$comment", "deny", "allow", "max_lines", "line_width", *PLACES}
 MAX_LINES, MAX_LINES_CEILING = 20, 200
 LINE_WIDTH, LINE_WIDTH_CEILING = 300, 2000
 NAME = "log gate"

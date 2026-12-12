@@ -166,16 +166,18 @@ A mesh started in CI reaches real networks, so every mesh has a time limit:
 - Every node is started with an identity that expires shortly after the limit, so a node that escapes teardown
   cannot linger on the network.
 - Teardown always runs, even when the run failed or was cancelled.
-- One mesh per repository runs at a time. Others wait in a queue.
+- One mesh per repository runs at a time. Others wait in a queue. A run in mode `gate` or `plan` holds no mesh and
+  does not wait.
 
 ## Security
 
 - The reusable workflow asks for `contents: read` and nothing more.
 - Secrets are passed one by one, by name: three optional model API keys and one media token. It never uses
-  `secrets: inherit`.
+  `secrets: inherit`. The model keys reach only the platform legs and the one mesh step that runs the suites.
 - Nothing a person types into an input is pasted into a shell line.
 - Build and test commands from your manifest are run as a list of arguments, not through a shell.
-- Suite reports are scrubbed of tokens and passwords before they are stored, both by field name and by value.
+- Suite reports, and the log lines the log gate keeps, are scrubbed of tokens and passwords before they are
+  stored, both by field name and by value.
 - Every third-party action is pinned to a full commit SHA, and no checkout keeps the token in `.git/config`.
 
 How to report a vulnerability, and what the workflow does with your code and secrets: [SECURITY.md](SECURITY.md).

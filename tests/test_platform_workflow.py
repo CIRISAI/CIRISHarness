@@ -175,3 +175,9 @@ def test_the_agent_s_spec_and_declaration_are_ones_the_engine_takes():
     assert argv[3:5] == ["auth", "agent"]
     decl = pl.load_declaration(AGENT / "legs" / "harness_legs.yaml")
     assert set(decl["legs"]) == set(pl.PLATFORMS)
+    modular = pl.platform_suites(spec, "linux")["modular"]
+    assert (modular["format"], modular["report"]) == ("agent", "{evidence}/qa/qa_report_*.json")
+    from ciris_harness import log_gate as lg
+    gate = lg.load(AGENT / "log_gate.json")                    # the manifest's log_gate, for every leg
+    assert gate.logs("legs") == ["{incidents_log}"] and not gate.logs("mesh") and not gate.logs("roll")
+    assert gate.denies("2026 - ERROR - db locked") and not gate.denies("2026 - ERROR - [VALIDATE_LLM] bad url")

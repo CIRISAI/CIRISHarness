@@ -26,6 +26,32 @@ the leg's `{placeholders}` (`{name*}` for a word list, one argument each) and ma
 step of the job has its own `timeout-minutes`, so a hang ends in a step and the records and the evidence still
 upload (14 days).
 
+A leg suite's verdict comes from its report, read as the mesh reads one (the same function):
+
+- `format:` is `native`, `agent`, `junit` or `json`, and `report:` names the file (a glob; the newest match is read).
+  The leg's record keeps each case's result under `tests`, and the agent's incidents gate under `incidents`. A
+  SKIP is `unimplemented`. The agent's CANNOT CERTIFY is `error`.
+- `format: exit` means the exit code is the verdict: 0 is pass, anything else fail. It is the default when no
+  `report:` is named, so a suite without one runs as before.
+- A `report:` with no `format:` is refused, and so is a report format with no `report:`.
+- A named report that is not there after the suite is `error`, with the suite's last lines.
+- Everything stored is redacted by key, by value and by the suite's `redact:` names.
+
+```yaml
+suites:
+  modular:
+    legs: all
+    cmd: "{python} -m tools.qa_runner {target*} --json --report-dir {evidence}/qa"
+    report: "{evidence}/qa/qa_report_*.json"
+    format: agent
+```
+
+The log gate (see [mesh-job.md](mesh-job.md#the-log-gate)) runs on a leg when its `legs:` list names logs. Each of
+those logs that exists when the mesh clock starts (before the host's `node`) is measured, and only what is written
+after that is read. A desktop home's incidents from an earlier run are not this run's. The gate reads the logs
+after the mode and before the host's teardown, since the host may move or delete them. A leg that never reached its
+`node` step is not gated. The gate's row is a `log gate` line on the board.
+
 Mode `scene` runs the run spec's scene on the leg's device, its media fetched and checked before `boot`. With
 `capture`, the leg also takes stills and clips and leaves a cut list and a contact sheet, uploaded as
 `harness-capture-<leg>` and `harness-clips-<leg>`. In an A/B run each platform has two legs, `<platform>-a` and

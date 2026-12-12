@@ -1,0 +1,46 @@
+{
+  "harness_log_gate": 1,
+  "$comment": "CIRISAgent tools/qa_runner/expected_incidents.json (manifest member log_gate). The incidents gate of tools/qa_runner/runner.py (_has_incidents_occurred), read by the engine: an ERROR or CRITICAL line written after the node started, outside EXPECTED_QA_INCIDENT_PATTERNS (here as `allow`, each escaped as a regex; the 31 entries of CIRISAgent 69b761e), fails the leg; a missing incidents log is `error` (the qa_runner's NOT CERTIFIED). Legs only: the agent's mesh suites and its long jump surface ERROR lines without failing on them, so they name no log here. NOT COVERED: the qa_runner's WARNING-flood rule (the same WARNING 50 times).",
+  "says": "no new ERROR or CRITICAL line in the incidents log, outside the incidents QA drives on purpose",
+  "legs": [
+    "{incidents_log}"
+  ],
+  "deny": [
+    "ERROR",
+    "CRITICAL"
+  ],
+  "allow": [
+    "MOCK_MODULE_LOADED",
+    "MOCK LLM",
+    "RUNTIME SHUTDOWN",
+    "SYSTEM SHUTDOWN",
+    "GRACEFUL SHUTDOWN",
+    "\\[SIGNAL\\]",
+    "Edge already exists",
+    "duplicate edge",
+    "TSDB consolidation",
+    "\\[VALIDATE_LLM\\]",
+    "MANIFEST_CACHE MISS",
+    "check_full: manifest integrity verification FAILED",
+    "get_ed25519_public_key: no key loaded",
+    "Error when creating a TCTI context",
+    "TPM: failed to create context",
+    "Invalid target state",
+    "qa_manifest_test_",
+    "ciris_adapters\\.mcp_common' has no attribute 'Adapter'",
+    "No consent found for user user_dsar",
+    "WBD deferral rejected: Status 404",
+    "ciris_verify_run_attestation: TIMEOUT",
+    "Attestation in progress \\- sign_ed25519 blocked",
+    "Config validation failed: Configuration is empty",
+    "No channel context found for thought thought_dream_",
+    "Failed to transition from AgentState\\.WORK to AgentState\\.WORK",
+    "\\[MOCK_LLM\\] No user_input found in context",
+    "\\[TOOL_CACHE\\] CIRISVerifyService: No get_all_tool_info",
+    "Reddit credentials are not configured",
+    "\\[LLM_IN_FLIGHT_BUDGET\\]",
+    "IDENTITY PROFILE UNANCHORED \\(profile_unanchored\\)",
+    "LLM provider in\\-flight budget full"
+  ],
+  "max_lines": 20
+}
