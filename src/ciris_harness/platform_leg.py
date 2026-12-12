@@ -51,6 +51,10 @@ refused. A named report that is not there after the suite is an `error`, with th
 Any other mode is `unimplemented` by name, never a pass, and so is `run` with a model other than `mock`: the
 engine's card first run drives the node-only wizard, and the with-AI one needs the agent installed (the `ai` job).
 
+THE LOG GATE (log_gate.py). When the consumer declares one with `legs:` logs, each of those that exists as the
+mesh clock starts is measured, and before teardown what was written after that is read for deny lines (the
+record's `log gate` row: a deny line `fail`, a log it could not read `error`). Its slots are the leg suites'.
+
 THE RECORD is written after every step, so a leg killed mid-step (the job's limit, a lost runner) still leaves a
 record that names the step it was in, as an `error`. The board line is one line a reader scans five of.
 
@@ -90,6 +94,7 @@ from ciris_harness import components as comp
 from ciris_harness import fetch_retry
 from ciris_harness import harness_config as hc
 from ciris_harness import harness_ports as ports
+from ciris_harness import log_gate as lg
 from ciris_harness import run_record as rr
 from ciris_harness import stills
 from ciris_harness import suite as su
@@ -417,8 +422,11 @@ class LegRun:
                  limits: Optional[dict] = None, root: Optional[Path] = None,
                  command: Optional[Callable] = None, now: Callable[[], float] = time.monotonic,
                  capture_dir: Optional[Path] = None, media_fetch: Optional[Callable] = None,
-                 rendezvous=None, address: Optional[dict] = None):
+                 rendezvous=None, address: Optional[dict] = None, log_gate: Optional[lg.Gate] = None):
         self.host, self.leg, self.req, self.clock = host, leg, req, clock
+        #: the consumer's log gate (log_gate.py); its `legs:` logs are measured at the node and read before teardown
+        self.log_gate = log_gate
+        self._gate_base: dict = {}
         self.records, self.root = Path(records), Path(root) if root else Path.cwd()
         #: where the leg's stills (and clips) go; uploaded as its own artifact, never under the records
         self.capture_dir = Path(capture_dir) if capture_dir else self.records.parent / "capture"
@@ -485,6 +493,7 @@ class LegRun:
     def step(self, name: str) -> StepResult:
         limit = float(self.limits[name])
         if name == CLOCK_STEP:
+            self._gate_base = lg.baseline(self.log_gate, "legs", self._values())
             self.clock.start()
             env = self.clock.node_env()
             self.leg.node_env = {capped.IDENTITY_TTL_ENV: env[capped.IDENTITY_TTL_ENV]}
@@ -707,6 +716,19 @@ class LegRun:
         self._capture_rows(res["verdict"])
         self.write()
 
+    def gate(self) -> None:
+        """The log gate on this leg, before teardown (the host may move or delete the logs): only when the mesh
+        clock started, so a leg that never reached its node is not also told its logs are missing."""
+        if self.log_gate is None or self.clock.started is None:
+            return
+        try:
+            row = lg.scan(self.log_gate, "legs", self._values(), self._gate_base, rr.env_secrets(os.environ))
+        except Exception as e:  # noqa: BLE001 — the gate's own failure is the leg's error, by name
+            row = {"name": lg.NAME, "verdict": "error", "seconds": 0, "detail": f"{type(e).__name__}: {e}"}
+        if row is not None:
+            self.mode.append(row)
+            self.write()
+
     def barrier(self) -> StepResult:
         """A scene across runners: every device's leg ready before ANY mesh clock starts (crossrun.barrier). It
         is bring-up, bounded by what is left of the bring-up budget."""
@@ -807,6 +829,7 @@ class LegRun:
             self.mode.append({"name": "engine", "verdict": "error", "seconds": 0, "detail": f"{type(e).__name__}: {e}"})
         finally:
             self.current = ""
+            self.gate()
             self.teardown()
             self.clock.end("deadline" if any(m["name"] == "deadline" for m in self.mode) else "done")
             doc = self.write()
@@ -968,9 +991,10 @@ def cmd_run(args) -> int:
                       arm=chunk.get("arm", ""), name=chunk.get("name", ""), client=chunk.get("client") or {},
                       variant=chunk.get("variant") or {}, seed=str(chunk.get("seed", "")),
                       cross=chunk.get("cross") or {})
+        gate = lg.for_run(cfg.log_gate, spec, Path.cwd())
         host = _host(platform)
         run = LegRun(host, _leg(args, platform), req, records, capped.MeshClock.from_env(),
-                     limits=limits_for(platform, decl), capture_dir=Path(args.capture_dir))
+                     limits=limits_for(platform, decl), capture_dir=Path(args.capture_dir), log_gate=gate)
     except (hc.HarnessError, run_spec.SpecError, capture.CaptureError, ValueError) as e:
         doc = _write(records, platform or "unknown", "error", f"{type(e).__name__}: {e}")
         print(doc["board"], file=sys.stderr)

@@ -41,6 +41,7 @@ from ciris_harness import harness_config as hc
 from ciris_harness import native
 from ciris_harness import peer_churn as pc
 from ciris_harness import roll as rl
+from ciris_harness import log_gate as lg
 from ciris_harness import run_spec
 from ciris_harness import scene as sc
 from ciris_harness import suite as su
@@ -194,6 +195,10 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     if late:
         raise ResolveFailure("; ".join(late))
     mode = inputs["mode"]
+    try:                                          # the log gate is refused here, by name, not at the run's end
+        gate = lg.for_run(cfg.log_gate, spec, root)
+    except lg.LogGateError as e:
+        raise ResolveFailure(f"log gate: {e}") from None
     engine = mesh_checks(inputs, spec, root)
     case = case_checks(inputs, spec, cap.minutes)
     legs = platforms_of(inputs["platforms"])
@@ -254,6 +259,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         "unused_spec_keys": run_spec.unused(spec), "display_names": run_spec.display_names(spec),
         "strictness": inputs["strictness"], "capture": inputs["capture"], "evidence": inputs["evidence"],
         "roll_from": roll_from, "case": case, "ab": ab_plan, "scene": scene_out,
+        "log_gate": gate.as_dict() if gate else None,
         "unimplemented": not_yet(inputs) + shots + scene_later + (engine["unimplemented"] if holds_mesh and not legs else [])
         + [f"component {c.name}: {c.note}" for c in resolved.values() if c.status == comp.UNIMPLEMENTED],
     }

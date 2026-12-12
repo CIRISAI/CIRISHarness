@@ -13,8 +13,9 @@
 
 Validated strictly, like the manifest: an unknown key, a key of the wrong shape, or a still naming a device the spec
 does not have fails by name. Only what this engine USES is checked in depth (components, duration, schedule,
-devices, stills, capture, ab, the scene's beats/pace/content/media (scene.py), and peer_churn.py's `scenario` and
-`known_red`); the rest of the schema (§2.3 and §7-8 of the requirements: faults, model, log_gate, budget, nodes,
+devices, stills, capture, ab, the scene's beats/pace/content/media (scene.py), peer_churn.py's `scenario` and
+`known_red`, and `log_gate` (log_gate.py)); the rest of the schema (§2.3 and §7-8 of the requirements: faults,
+model, budget, nodes,
 repeat, seed, outputs) is admitted by name so a spec written for a later engine is refused only for what is wrong,
 and a key this engine does not act on is listed in `unused()`.
 
@@ -39,7 +40,7 @@ KEYS = {
     "harness_run": "check", "run": "check", "dial": "check", "scene": "check", "says": "check",
     "components": "check", "topology": "check", "reach": "check", "nodes": "admit", "devices": "check",
     "assert": "check", "texts": "check", "suites": "check", "roll": "check", "faults": "admit", "model": "admit",
-    "log_gate": "admit", "budget": "admit", "known_red": "check", "scenario": "check",
+    "log_gate": "check", "budget": "admit", "known_red": "check", "scenario": "check",
     "duration_minutes": "check",
     "schedule": "check", "repeat": "admit", "seed": "admit", "content": "check", "media": "check",
     "pace": "check", "beats": "check", "capture": "check", "ab": "check", "outputs": "admit", "stills": "check",
@@ -147,6 +148,7 @@ def _engine_parts(where: str, doc: dict) -> None:
     """The members other modules own, checked by them, each refusal a SpecError naming the member: `suites`
     (suite.py), `roll` (roll.py), `topology` (native.py, when it is inline), and the port plan across them."""
     from ciris_harness import components as comp  # noqa: PLC0415
+    from ciris_harness import log_gate as lg  # noqa: PLC0415
     from ciris_harness import native  # noqa: PLC0415
     from ciris_harness import peer_churn as pc  # noqa: PLC0415
     from ciris_harness import roll as rl  # noqa: PLC0415
@@ -164,12 +166,17 @@ def _engine_parts(where: str, doc: dict) -> None:
             if t is not None:
                 raise SpecError(f"{where}: `scenario` boots its own seat and peers; it takes no `topology`")
             pc.settings(doc["scenario"])
+        if isinstance(doc.get("log_gate"), dict):
+            lg.validate(doc["log_gate"], f"{where}: log_gate")
+        elif "log_gate" in doc and not (isinstance(doc["log_gate"], str) and doc["log_gate"].strip()):
+            raise SpecError(f"{where}: `log_gate` is a mapping (deny, allow, the logs) or a path to a log gate file")
         if "known_red" in doc:
             if isinstance(doc["known_red"], list):
                 pc.known_red_entries({"known_red": doc["known_red"]})
             elif not isinstance(doc["known_red"], str):
                 raise SpecError(f"{where}: `known_red` is a list of {{case, issue, versions}} or a file of them")
-    except (su.SuiteError, rl.RollError, native.TopologyError, comp.ResolveError, pc.ChurnError) as e:
+    except (su.SuiteError, rl.RollError, native.TopologyError, comp.ResolveError, pc.ChurnError,
+            lg.LogGateError) as e:
         raise SpecError(f"{where}: {e}" if not str(e).startswith(where) else str(e)) from None
     bad = native.port_problems({s.name: s.port_range for s in suites})
     if bad:

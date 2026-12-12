@@ -28,6 +28,8 @@ for a URL) and unpacked there. `prepare` runs. (2) `baseline` runs and its `BASE
 to-version (the run's own component, installed by the mesh job; `{bin}` is its console script, or the consumer's
 command when `to_boot.cmd` names none) boots the same home; a `deny` pattern in its log is a FAIL naming the line,
 never-ready is a FAIL, and ready is then stopped. (4) `check` runs with `{baseline}`; exit 0 is the pass.
+`deny` is read while the to-version boots (case-insensitive) and stops it at the first match; the log gate
+(log_gate.py, its `roll:` logs) reads the logs after the roll, with the consumer's allow list.
 
 The mesh clock starts at the first boot. Every process is in its own group, registered for teardown, and the home
 is under the work directory. Slots: {bin}, {python}, {home}, {port} (a free port from the native provider's plan),
@@ -52,6 +54,7 @@ from typing import Callable, Optional
 
 from ciris_harness import components as comp
 from ciris_harness import install as inst
+from ciris_harness import log_gate as lg
 from ciris_harness import native
 from ciris_harness import run_record as rr
 from ciris_harness import suite as su
@@ -99,14 +102,10 @@ def validate(doc, where: str = "run spec") -> dict:
             raise RollError(f"{w}: `boot.cmd` (or `{side}_boot.cmd`) says how the {side}-version boots")
         if not (b.get("ready") or b.get("ready_url")):
             raise RollError(f"{w}: the {side}-version needs `ready` (a log pattern) or `ready_url` to say it is up")
-    deny = doc.get("deny") or []
-    if not isinstance(deny, list) or not all(isinstance(x, str) and x for x in deny):
-        raise RollError(f"{w}.deny is a list of patterns")
-    for x in deny:
-        try:
-            re.compile(x)
-        except re.error as e:
-            raise RollError(f"{w}.deny {x!r} is not a pattern ({e})") from None
+    try:                                            # the log gate's own compiler: one rule for a pattern
+        lg.compile_patterns(doc.get("deny") or [], f"{w}.deny", re.I)
+    except lg.LogGateError as e:
+        raise RollError(str(e)) from None
     setup = doc.get("setup") or []
     if not isinstance(setup, list) or not all(isinstance(x, str) and x.strip() for x in setup):
         raise RollError(f"{w}.setup is a list of commands")
@@ -208,7 +207,7 @@ def boot(side: str, b: dict, values: dict, env: dict, root: Path, log: Path, sta
                       for k, v in (b.get("env") or {}).items()}}
     ready = re.compile(b["ready"]) if b.get("ready") else None
     url = su.expand(b["ready_url"], values, f"roll.{side}.ready_url", quote=False) if b.get("ready_url") else ""
-    deny_rx = [re.compile(x, re.I) for x in deny]
+    deny_rx = lg.compile_patterns(list(deny), f"roll.{side}.deny", re.I) if deny else []
     timeout = float(b.get("timeout_s") or DEFAULT_TIMEOUT_S)
     log.parent.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()

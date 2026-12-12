@@ -69,6 +69,7 @@ ENGINE_MODULES = (
     "roll",               # mode roll: the long jump (a from-version's home booted by the to-version)
     "peer_churn",         # the seat_peer_memory case: throwaway peers against one seat, its heap read (CIRISEdge#1117)
     "build",              # the `build` job: the consumer's own build of a component, checked, hashed and handed on
+    "log_gate",           # the log gate (H6): named logs read for deny lines after a mesh, a roll or a leg
 )
 #: The package the engine modules live in.
 ENGINE_PACKAGE = "ciris_harness"
