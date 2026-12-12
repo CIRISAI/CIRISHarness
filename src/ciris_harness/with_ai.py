@@ -1,0 +1,140 @@
+"""The with-AI first run's model: which provider, which named secret carries its key, whether that key is there and
+whether the provider takes it. Decided BEFORE a leg is brought up, so a run that cannot be with-AI never boots an
+emulator to find out, and never falls back to `mock` and passes (issue #13 row B9).
+
+    model: openrouter:qwen/qwen3.6-35b-a3b                    # the workflow's `model` input (resolve checks its form)
+
+A run spec may say how the run treats it (the model itself is always the input):
+
+    model:
+      required: true                         # a missing key is an `error`, not `unimplemented`
+      key_check: provider                    # provider (default) | none | a command line (the consumer's own check)
+
+THE PROVIDERS the workflow has a named secret for, and nothing else: `openrouter` (OPENROUTER_API_KEY), `anthropic`
+(ANTHROPIC_API_KEY), `deepinfra` (DEEPINFRA_API_KEY). Another provider has no way to receive a key through the
+reusable workflow, so it is `unimplemented`, naming that.
+
+THE OUTCOMES, in order:
+  * a provider with no named secret: `unimplemented`;
+  * the key's secret empty or absent: `unimplemented`, naming the secret; `error` when `required: true`;
+  * `key_check: provider`: the provider's own key endpoint is asked once, before bring-up. HTTP 401 or 403 is
+    `error` (the provider refused the key: the product did nothing wrong). An answer that is neither (a 404 from a
+    moved endpoint, a 5xx, no network) is recorded as `unchecked` and the run goes on; the first run then shows
+    whether the key works. DeepInfra has no endpoint that refuses a bad key without spending, so it is
+    `unchecked`;
+  * `key_check: <command>`: the consumer's command, run with the key in its environment. Exit 0 goes on, exit 1 is
+    `fail` (the consumer says a refusal is the product's), anything else `error`;
+  * `key_check: none`: nothing is asked.
+The key itself is never written anywhere: not in the record, the leg document, or a command line.
+"""
+
+from __future__ import annotations
+
+import shlex
+import subprocess
+import urllib.error
+import urllib.request
+from typing import Callable, Optional
+
+PROVIDER_SECRETS = {"openrouter": "OPENROUTER_API_KEY", "anthropic": "ANTHROPIC_API_KEY",
+                    "deepinfra": "DEEPINFRA_API_KEY"}
+#: The provider's own endpoint that answers 401/403 to a key it refuses, and how the key is sent.
+KEY_ENDPOINTS = {
+    "openrouter": ("https://openrouter.ai/api/v1/key", lambda k: {"Authorization": f"Bearer {k}"}),
+    "anthropic": ("https://api.anthropic.com/v1/models",
+                  lambda k: {"x-api-key": k, "anthropic-version": "2023-06-01"}),
+}
+MODEL_KEYS = {"required", "key_check"}
+KEY_CHECK_TIMEOUT_S = 20
+
+
+class ModelError(ValueError):
+    """A run spec's `model:` that cannot be used; the message names the member."""
+
+
+def validate(doc, where: str = "run spec") -> dict:
+    """The spec's `model:`, a mapping of MODEL_KEYS (the model itself is the workflow's `model` input)."""
+    w = f"{where}: model"
+    if not isinstance(doc, dict):
+        raise ModelError(f"{w} is a mapping of {sorted(MODEL_KEYS)}; the model itself is the `model` input")
+    bad = sorted(set(doc) - MODEL_KEYS)
+    if bad:
+        raise ModelError(f"{w}: unknown member(s) {bad}; a model has {sorted(MODEL_KEYS)}")
+    if "required" in doc and not isinstance(doc["required"], bool):
+        raise ModelError(f"{w}.required is true or false, not {doc['required']!r}")
+    kc = doc.get("key_check", "provider")
+    if not isinstance(kc, str) or not kc.strip():
+        raise ModelError(f"{w}.key_check is `provider`, `none` or a command line, not {kc!r}")
+    return doc
+
+
+def split(model: str) -> tuple[str, str]:
+    provider, _, mid = str(model).partition(":")
+    return provider, mid
+
+
+def _http(url: str, headers: dict, timeout: float) -> int:
+    req = urllib.request.Request(url, headers={"User-Agent": "ciris-harness", **headers})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 — https constants above
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def decide(model: str, env: dict, rules: Optional[dict] = None, http: Callable = _http,
+           run: Optional[Callable] = None) -> dict:
+    """{verdict, detail, provider, id, secret, key_check}: whether a with-AI run may go on (verdict `pass`), or why
+    not. `env` holds the key; nothing returned contains it."""
+    rules = rules or {}
+    provider, mid = split(model)
+    out = {"asked": model, "provider": provider, "id": mid, "secret": PROVIDER_SECRETS.get(provider),
+           "required": bool(rules.get("required")), "key_check": None}
+    if out["secret"] is None:
+        return {**out, "verdict": "unimplemented",
+                "detail": f"model {model!r}: provider {provider!r} has no named secret in the reusable workflow "
+                          f"({', '.join(f'{p}: {s}' for p, s in PROVIDER_SECRETS.items())})"}
+    key = env.get(out["secret"]) or ""
+    if not key:
+        return {**out, "verdict": "error" if out["required"] else "unimplemented",
+                "detail": f"model {model!r}: the secret {out['secret']} is not set, so there is no key to run "
+                          "with-AI; the run does not fall back to mock"
+                          + (" (the run spec marks the model required)" if out["required"] else "")}
+    how = str(rules.get("key_check") or "provider").strip()
+    if how == "none":
+        return {**out, "key_check": "none", "verdict": "pass", "detail": f"{out['secret']} is set; not checked"}
+    if how == "provider":
+        ep = KEY_ENDPOINTS.get(provider)
+        if ep is None:
+            return {**out, "key_check": "unchecked", "verdict": "pass",
+                    "detail": f"{out['secret']} is set; {provider} has no endpoint that refuses a key without "
+                              "spending, so it is unchecked"}
+        try:
+            code = http(ep[0], ep[1](key), KEY_CHECK_TIMEOUT_S)
+        except (urllib.error.URLError, OSError) as e:
+            return {**out, "key_check": "unchecked", "verdict": "pass",
+                    "detail": f"{out['secret']} is set; {provider} did not answer the key check ({type(e).__name__})"}
+        if code in (401, 403):
+            return {**out, "key_check": "refused", "verdict": "error",
+                    "detail": f"{provider} refused the key in {out['secret']} (HTTP {code}): the provider said no "
+                              "before anything ran, which is not the product's failure"}
+        if 200 <= code < 300:
+            return {**out, "key_check": "accepted", "verdict": "pass",
+                    "detail": f"{provider} accepted the key in {out['secret']}"}
+        return {**out, "key_check": "unchecked", "verdict": "pass",
+                "detail": f"{out['secret']} is set; {provider}'s key check answered HTTP {code}, neither yes nor no"}
+    argv = shlex.split(how)
+    try:
+        rc = (run or _run)(argv, {**env})
+    except (OSError, subprocess.SubprocessError) as e:
+        return {**out, "key_check": "consumer", "verdict": "error",
+                "detail": f"the consumer's key check did not run ({type(e).__name__}: {e})"}
+    if rc == 0:
+        return {**out, "key_check": "consumer", "verdict": "pass", "detail": "the consumer's key check passed"}
+    return {**out, "key_check": "consumer", "verdict": "fail" if rc == 1 else "error",
+            "detail": f"the consumer's key check exited {rc}" + (" (it counts a refused key as the product's)"
+                                                                  if rc == 1 else "")}
+
+
+def _run(argv: list, env: dict) -> int:
+    return subprocess.run(argv, env=env, capture_output=True, timeout=120).returncode

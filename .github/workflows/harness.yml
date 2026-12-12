@@ -342,9 +342,6 @@ jobs:
       CIRIS_TRACE_RUN_KIND: qa
       # The host downloads the run's server binary (release assets) with it: the caller's token, read-only.
       GH_TOKEN: ${{ github.token }}
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         timeout-minutes: 10
@@ -409,8 +406,13 @@ jobs:
       - name: Bring the leg up and run it (the clock starts at the first node)
         if: steps.decl.outputs.declared == 'true'
         timeout-minutes: 100
+        # The model keys, named one by one, on this step only: the with-AI first run's key check and its `api_key`
+        # text (read from the environment, never a command line), and a suite's `{model}` (with_ai.py).
         env:
           HARNESS_RENDEZVOUS_TOKEN: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
         run: ciris-harness platform run --leg "$HARNESS_LEG" --records records --evidence evidence --capture-dir capture --work "$HARNESS_WORK"
       - name: Teardown
         if: always()

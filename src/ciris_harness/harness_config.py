@@ -70,6 +70,7 @@ ENGINE_MODULES = (
     "peer_churn",         # the seat_peer_memory case: throwaway peers against one seat, its heap read (CIRISEdge#1117)
     "build",              # the `build` job: the consumer's own build of a component, checked, hashed and handed on
     "log_gate",           # the log gate (H6): named logs read for deny lines after a mesh, a roll or a leg
+    "with_ai",            # the with-AI first run's model: its provider's named secret, present and taken, or why not
 )
 #: The package the engine modules live in.
 ENGINE_PACKAGE = "ciris_harness"

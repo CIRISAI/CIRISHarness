@@ -21,6 +21,7 @@ from ciris_harness import platform_leg as pl
 
 ROOT = Path(__file__).resolve().parents[1]
 WF = ROOT / ".github" / "workflows" / "harness.yml"
+MODEL_KEYS = ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "DEEPINFRA_API_KEY")
 RETENTION_DAYS = 14
 HOOK = ".github/actions/harness-platform"
 
@@ -90,6 +91,17 @@ def problems(job: dict, text: str) -> list[str]:
         out.append("no build step (the consumer's declared command, through retry-on-fetch)")
     if (job.get("strategy") or {}).get("fail-fast") is not False:
         out.append("fail-fast is on: one red leg would cancel the other four")
+    # THE MODEL KEYS reach only the step that runs the leg, each its own named secret (with_ai.py).
+    if any("secrets." in str(v) for v in (job.get("env") or {}).values()):
+        out.append("the platform job carries a secret at job level")
+    for s in steps:
+        names = {k for k, v in (s.get("env") or {}).items() if "secrets." in str(v)}
+        if s in leg:
+            for k in MODEL_KEYS:
+                if str((s.get("env") or {}).get(k)).replace(" ", "") != f"${{{{secrets.{k}}}}}":
+                    out.append(f"the leg step does not receive {k} as its own named secret")
+        elif names - {"HARNESS_RENDEZVOUS_TOKEN"} or ("secrets." in str(s.get("with") or {})):
+            out.append(f"a step other than the leg's carries a model secret: {s.get('name') or s.get('uses')}")
     return out
 
 
@@ -126,6 +138,12 @@ def test_each_rule_is_shown_red_once(job, text):
     plant(lambda j: step(j, HOOK).update({"if": "steps.decl.outputs.declared == 'true'"}), "consumer's hook does not")
     plant(lambda j: j["strategy"].update({"fail-fast": True}), "fail-fast is on")
     plant(lambda j: None, "secrets: inherit", text + "\n    secrets: inherit\n")
+    plant(lambda j: j["env"].update(OPENROUTER_API_KEY="${{ secrets.OPENROUTER_API_KEY }}"),
+          "carries a secret at job level")
+    plant(lambda j: step(j, "platform run")["env"].pop("ANTHROPIC_API_KEY"),
+          "does not receive ANTHROPIC_API_KEY as its own named secret")
+    plant(lambda j: step(j, "platform build").setdefault("env", {}).update(K="${{ secrets.DEEPINFRA_API_KEY }}"),
+          "a step other than the leg's carries a model secret")
 
 
 def test_the_leg_reads_its_inputs_and_the_cap_from_the_environment(job):

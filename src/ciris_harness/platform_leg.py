@@ -48,8 +48,19 @@ leg's record (`tests`, and the agent's `incidents`), redacted by key, by value a
 `format: exit` says the exit code is the verdict (exit 0 pass, anything else fail); it is the default when no
 `report:` is named. A `report:` with no `format:` is refused (say which), and a report format with no `report:` is
 refused. A named report that is not there after the suite is an `error`, with the suite's last lines.
-Any other mode is `unimplemented` by name, never a pass, and so is `run` with a model other than `mock`: the
-engine's card first run drives the node-only wizard, and the with-AI one needs the agent installed (the `ai` job).
+Any other mode is `unimplemented` by name, never a pass.
+
+THE WITH-AI FIRST RUN (with_ai.py). Mode `run` with a model other than `mock` (`<provider>:<model id>`) is decided
+BEFORE bring-up: a provider with no named secret, or its secret absent, is `unimplemented` naming the secret
+(`error` when the run spec's `model.required` is true), a key the provider refuses is `error`, and a host whose
+adapter has no `ai` part is `unimplemented` by name. It never falls back to mock. Then, after `entry`, the host's
+`ai(leg, timeout_s)` readies the with-AI path (the agent installed or embedded; it may set `leg.agent_url`, and
+`leg.info["model_answered"]` when its app or node says which model answered). The host reads the model from
+`leg.model` ({asked, provider, id, secret, required}; never the key) and the key from the environment variable
+`leg.model["secret"]` names. The first run is the card run to `target` (the consumer's with-AI destination, such as
+`new_id_with_agent`) in card mode `agent` (HARNESS_CARD_MODE overrides), with the texts `api_key` (from the
+environment, never the command line), `provider` and `model`. The record's `model` member says what was asked,
+what the key check found, and which model answered, or that the record carries only what was asked.
 
 THE LOG GATE (log_gate.py). When the consumer declares one with `legs:` logs, each of those that exists as the
 mesh clock starts is measured, and before teardown what was written after that is read for deny lines (the
@@ -98,6 +109,7 @@ from ciris_harness import log_gate as lg
 from ciris_harness import run_record as rr
 from ciris_harness import stills
 from ciris_harness import suite as su
+from ciris_harness import with_ai
 
 PLATFORMS = ("linux", "windows", "macos", "android", "ios")
 #: The directory this engine is imported from, so a command the leg starts runs the same engine.
@@ -166,6 +178,11 @@ class Leg:
     vars: dict = field(default_factory=dict)
     #: set by the host: what the record should say about this leg (artifact, versions, ...)
     info: dict = field(default_factory=dict)
+    #: set by the engine on a with-AI leg: {asked, provider, id, secret, required}. The key is in the environment
+    #: variable `secret` names, never here.
+    model: dict = field(default_factory=dict)
+    #: set by the host's `ai` part: the agent the with-AI first run's post-conditions read
+    agent_url: str = ""
 
     def __post_init__(self) -> None:
         if self.platform not in KIND:
@@ -413,6 +430,8 @@ class Request:
     seed: str = ""
     #: a scene across runners (crossrun.py): {run, coordinator, devices, device, role}
     cross: dict = field(default_factory=dict)
+    #: the run spec's `model:` rules (with_ai.validate): required, key_check
+    model_rules: dict = field(default_factory=dict)
 
 
 class LegRun:
@@ -439,6 +458,8 @@ class LegRun:
         self.command, self.now = command, now
         self.steps: list[StepResult] = []
         self.mode: list[dict] = []
+        #: a with-AI leg's `model` member (decide_model, _model_answered); None on a leg without one
+        self.model_doc: Optional[dict] = None
         self.current = ""
         self._torn = threading.Lock()
         self._teardown: Optional[StepResult] = None
@@ -472,7 +493,7 @@ class LegRun:
                "in_step": self.current or None, "test_url": self.leg.test_url, "node_url": self.leg.node_url,
                "info": self.leg.info, "limits_s": self.limits, "mesh": self.clock.as_record(),
                "capture": {"value": self.req.capture, "dir": str(self.capture_dir)} if self.req.capture != "none"
-               else None}
+               else None, "model": self.model_doc}
         comps = comp.from_env()
         if comps is not None:
             doc["components"] = comps
@@ -619,25 +640,27 @@ class LegRun:
         if r.mode == "scene":
             self.run_scene()
             return
-        if r.mode == "run" and r.model != "mock":
-            self.mode.append({"name": "model", "verdict": "unimplemented", "seconds": 0,
-                              "detail": f"model {r.model!r}: the card first run drives the node-only wizard; a "
-                                        "with-AI first run needs the agent installed and the wizard's AI step (the "
-                                        "`ai` job, requirements §2.4 item 6), not in the engine"})
-            return
         if r.mode == "run":
             if not r.target:
                 self.mode.append({"name": "first run", "verdict": "error", "seconds": 0,
                                   "detail": "mode `run` on a platform leg needs `target`: the destination to reach"})
                 return
+            ai = self.with_ai()
+            if ai and self.ai_step().outcome != PASS:
+                return
             # The card context's `mode` is a fact of the BUILD the host launched (an iOS app that embeds the agent's
             # runtime shows the "Your agent" step even on a node-only leg): the host says so in HARNESS_CARD_MODE.
-            card_mode = os.environ.get("HARNESS_CARD_MODE", "").strip() or "node"
+            card_mode = os.environ.get("HARNESS_CARD_MODE", "").strip() or ("agent" if ai else "node")
             argv = [sys.executable, "-m", "ciris_harness", "run", r.target, "--mode", card_mode,
                     "--test-url", self.leg.test_url,
                     "--record", str(self.records / f"first_run-{self.leg.platform}.json")]
             if self.leg.node_url:
                 argv += ["--node-url", self.leg.node_url]
+            if ai:
+                argv += ["--text-env", f"api_key={self.leg.model['secret']}", "--text",
+                         f"provider={self.leg.model['provider']}", "--text", f"model={self.leg.model['id']}"]
+                if self.leg.agent_url:
+                    argv += ["--agent-url", self.leg.agent_url]
             if r.strictness != "strict":
                 argv.append("--lenient")
             stills_dir = None
@@ -650,6 +673,8 @@ class LegRun:
             res = self._run(f"first run {r.target}", argv, self._remaining(FIRST_RUN_LIMIT_S),
                             self.leg.evidence / "first_run.log")
             self.mode.append(res)
+            if ai:
+                self._model_answered()
             self._capture_rows(res["verdict"])
             self.write()
             if res["verdict"] != "pass":
@@ -682,6 +707,50 @@ class LegRun:
             self.mode.append({"name": "suites", "verdict": "error", "seconds": 0,
                               "detail": "mode `suite`, and the run spec declares no suite for this leg "
                                         "(`suites.<name>.legs`)"})
+
+    # ── the with-AI first run (with_ai.py) ───────────────────────────────────
+
+    def with_ai(self) -> bool:
+        """Mode `run` with a model other than mock (decided in `decide_model` before bring-up)."""
+        return self.req.mode == "run" and self.req.model not in ("", "mock")
+
+    def decide_model(self, env: Optional[dict] = None, http: Optional[Callable] = None) -> bool:
+        """Before bring-up: the provider's secret present and taken, and a host that can run with-AI. False stops
+        the leg before anything boots; the `model` row says why."""
+        if not self.with_ai():
+            return True
+        kw = {"http": http} if http else {}
+        got = with_ai.decide(self.req.model, dict(os.environ if env is None else env), self.req.model_rules, **kw)
+        if got["verdict"] == "pass" and not callable(getattr(self.host, "ai", None)):
+            got = {**got, "verdict": "unimplemented",
+                   "detail": f"the host's platform adapter for {self.leg.platform} has no `ai` part, so it cannot "
+                             "ready the with-AI path; the run does not fall back to mock"}
+        self.leg.model = {k: got[k] for k in ("asked", "provider", "id", "secret", "required")}
+        self.model_doc = {**self.leg.model, "key_check": got["key_check"], "answered": None,
+                          "answered_says": "not run"}
+        self.mode.append({"name": "model", "verdict": got["verdict"], "seconds": 0, "detail": got["detail"]})
+        self.write()
+        return got["verdict"] == "pass"
+
+    def ai_step(self) -> StepResult:
+        """The host's `ai` part, after `entry`, bounded like a step (the `entry` step's limit)."""
+        limit = min(float(self.limits["entry"]), max(1.0, self.clock.remaining_s()))
+        self.current = "ai"
+        self.write()
+        t0 = self.now()
+        outcome, detail = bounded(self.host.ai, limit, self.leg, limit)
+        res = StepResult("ai", outcome, detail, round(self.now() - t0, 1), limit)
+        self.current = ""
+        self.steps.append(res)
+        self.write()
+        return res
+
+    def _model_answered(self) -> None:
+        said = self.leg.info.get("model_answered")
+        self.model_doc["answered"] = str(said) if said else None
+        self.model_doc["answered_says"] = (
+            "the host read it from the app or the node" if said else
+            "the host's seam does not say which model answered; this record carries only what was asked")
 
     def run_scene(self) -> None:
         """Mode `scene` (scene.py): the run spec's scene on this leg's device, its stills and cut list in the
@@ -816,6 +885,8 @@ class LegRun:
         try:
             if self.req.mode == "scene" and self.req.spec and not self.fetch_media():
                 pass                                    # the media row says why; nothing is brought up
+            elif not self.decide_model():
+                pass                                    # the model row says why; nothing is brought up
             else:
                 for name in STEPS:
                     if name == CLOCK_STEP and self.req.cross and self.barrier().outcome != PASS:
@@ -990,7 +1061,9 @@ def cmd_run(args) -> int:
                           Path.cwd()) else str(spec_path or ""), device=device or "",
                       arm=chunk.get("arm", ""), name=chunk.get("name", ""), client=chunk.get("client") or {},
                       variant=chunk.get("variant") or {}, seed=str(chunk.get("seed", "")),
-                      cross=chunk.get("cross") or {})
+                      cross=chunk.get("cross") or {},
+                      model_rules=with_ai.validate((spec or {}).get("model") or {}, str(spec_path or "run spec"))
+                      if (spec or {}).get("model") else {})
         gate = lg.for_run(cfg.log_gate, spec, Path.cwd())
         host = _host(platform)
         run = LegRun(host, _leg(args, platform), req, records, capped.MeshClock.from_env(),
