@@ -238,6 +238,7 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
               "topology": topo_src if isinstance(topo_src, str) else "",
               "known_red_flag": "--include-known-red" if chunk.get("include_known_red") else "",
               "seed": str(chunk.get("seed") or ""), "port_lo": "", "port_hi": "",
+              "model": str(chunk.get("model") or env.get("HARNESS_MODEL") or "mock"),
               "nodes": su.Unavailable("the native provider started no nodes in this run")}
     out: dict = {"installed": {k: v.as_dict() for k, v in installed.items()}, "suites": [], "unimplemented": []}
     verdicts: list = []

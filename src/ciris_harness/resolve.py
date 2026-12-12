@@ -228,7 +228,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     chunk = {"chunk": inputs["target"] or "all", "mode": mode,
              "spec": str(spec_path.relative_to(root)) if spec_path else "", "target": inputs["target"],
              "topology": inputs["topology"], "strictness": inputs["strictness"],
-             "include_known_red": inputs["include_known_red"], "seed": inputs["seed"]}
+             "include_known_red": inputs["include_known_red"], "seed": inputs["seed"], "model": inputs["model"]}
     if roll_from:
         chunk["roll_from"] = roll_from
     # a roll the workflow cannot lay a home down for runs nothing: its `unimplemented` is the record's verdict

@@ -15,17 +15,26 @@ A run spec declares suites by name:
         cwd: "."                              # relative to the consumer's checkout
         timeout_minutes: 40                   # the suite's own limit inside the mesh window (an `error` past it)
         needs: [other]                        # run only when these suites (declared before it) passed
+        containers: [qa-postgres, "label=ciris.qa=1"]   # docker containers it starts: stopped and removed after it
 
 A suite with `legs:` is a PLATFORM suite (platform_leg.py runs it on the app legs, with the same `cmd`, `report`,
 `says`, `timeout_minutes`, `needs`); the mesh job runs only the suites without `legs`.
 
 THE COMMAND is split like a shell line (`shlex`) and run with no shell. `{name}` slots are filled from the run:
-`target`, `work` (the suite's own empty directory), `server_bin`, `server_python`, `agent_bin`, `agent_python`
+`target`, `model` (the run's `model` input: `mock` or `<provider>:<model id>`; the model keys OPENROUTER_API_KEY,
+ANTHROPIC_API_KEY and DEEPINFRA_API_KEY are in the suite's environment when the caller passed them), `work` (the
+suite's own empty directory), `server_bin`, `server_python`, `agent_bin`, `agent_python`
 (from components.install), `topology`, `known_red_flag` (`--include-known-red` when the run asked for it, else
 nothing), `port_lo`, `port_hi`, `seed`, and `nodes` (a JSON file of the nodes the native provider started, when it
 started any). A slot the run has no value for is an error naming it; a slot whose component could not be installed
 makes the suite `unimplemented`, naming why. The process runs in its own process group, registered for teardown,
 with `CIRIS_NODE_IDENTITY_TTL_S` set from the mesh clock, and is stopped at the mesh deadline (an `error`).
+
+CONTAINERS. A suite that starts docker containers itself (the agent's qa_runner starts postgres) names them in
+`containers:`, by name or as `label=<key>[=<value>]`. They are registered for teardown before the suite's setup
+runs, removed (`docker rm -f`) as soon as the suite ends however it ends, and again by teardown at the deadline or
+in the job's `always()` step. A suite that declares containers on a runner with no `docker` is an `error` by name,
+and does not run.
 
 THE VERDICT (requirements §2.6). native: PASS pass, SKIPPED unimplemented (with its reason), FAIL fail, BROKEN and
 CRASH error, UNREALIZABLE (exit 2) error; exit: exit 0 pass, anything else fail (a check that writes no report,
@@ -47,6 +56,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -63,7 +73,10 @@ FORMATS = ("native", "junit", "json", "agent")
 #: The exit code is the verdict: a check that writes no report.
 EXIT = "exit"
 MESH_FORMATS = (*FORMATS, EXIT)
-SUITE_KEYS = {"cmd", "report", "format", "redact", "env", "setup", "cwd", "ports", "says", "timeout_minutes", "needs"}
+SUITE_KEYS = {"cmd", "report", "format", "redact", "env", "setup", "cwd", "ports", "says", "timeout_minutes", "needs",
+              "containers"}
+#: A container a suite starts: a docker name, or every container carrying a label.
+CONTAINER_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}|label=[A-Za-z0-9][A-Za-z0-9_./-]*(?:=[^\s=]+)?)$")
 #: The ports CIRISServer's harness/native takes for its own nodes (harness/native/mesh.py PORT_LO, PORT_HI).
 NATIVE_PORTS = (4600, 4799)
 STATUSES = ("pass", "fail", "unimplemented", "error")
@@ -100,6 +113,7 @@ class Suite:
     ports: Optional[tuple] = None
     timeout_minutes: Optional[float] = None
     needs: tuple = ()
+    containers: tuple = ()
 
     @property
     def port_range(self) -> Optional[tuple]:
@@ -141,9 +155,13 @@ def validate(name: str, body, where: str = "run spec") -> Suite:
     needs = body.get("needs") or []
     if not isinstance(needs, list) or not all(isinstance(x, str) for x in needs):
         raise SuiteError(f"{w}: `needs` is a list of suite names")
+    ctrs = body.get("containers") or []
+    if not isinstance(ctrs, list) or not all(isinstance(x, str) and CONTAINER_RE.match(x) for x in ctrs):
+        raise SuiteError(f"{w}: `containers` is a list of docker container names or `label=<key>[=<value>]`, "
+                         f"not {ctrs!r}")
     return Suite(name, body["cmd"], body.get("report") or "", body["format"], tuple(red),
                  {k: str(v) for k, v in env.items()}, tuple(setup), str(body.get("cwd") or "."),
-                 tuple(ports) if ports else None, float(tm) if tm else None, tuple(needs))
+                 tuple(ports) if ports else None, float(tm) if tm else None, tuple(needs), tuple(ctrs))
 
 
 def from_spec(spec: dict, where: str = "run spec") -> list[Suite]:
@@ -393,7 +411,7 @@ def _stop_group(proc: subprocess.Popen, grace: float = 10.0) -> None:
 
 def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[dict] = None,
         strictness: str = "strict", secrets=(), state_work: Optional[Path] = None,
-        on_start: Optional[Callable[[], None]] = None) -> dict:
+        on_start: Optional[Callable[[], None]] = None, docker: Optional[Callable] = None) -> dict:
     """Run one suite and return its record member (already redacted). `values` fill the slots (`work` is set
     here); `clock` is the mesh clock (started when the command starts, unless already running); `state_work` is
     where teardown's state lives."""
@@ -408,8 +426,12 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
     rec: dict = {"suite": s.name, "format": s.format, "cmd": s.cmd, "started": None, "seconds": None,
                  "exit": None, "ports": list(s.port_range) if s.port_range else None}
 
+    registered: list = []
+
     def done(v: str, why: str, **more) -> dict:
         rec.update({"verdict": v, "why": why, **more})
+        if registered:                                   # however the suite ended, its containers go now
+            rec["containers"] = td.remove_containers(registered, docker)
         return rr.scrub(rec, secrets, s.redact)  # type: ignore[return-value]
     try:
         argv = shlex.split(expand(s.cmd, vals, f"suites.{s.name}.cmd"))
@@ -422,6 +444,12 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
         return done("error", str(e))
     if not argv:
         return done("error", f"suite {s.name}: the command is empty")
+    if s.containers:
+        if docker is None and not td.docker_present(base_env.get("PATH")):
+            return done("error", f"suite {s.name} declares containers {list(s.containers)}, and docker is not on "
+                                 "this runner")
+        td.register_containers(state_work or Path(work), s.containers)
+        registered.extend(s.containers)
     cwd = (Path(root) / s.cwd).resolve()
     log = sw.parent / f"{s.name}.log"
     out_env = {**base_env, **cenv, "HARNESS_SUITE": s.name, "HARNESS_SUITE_WORK": str(sw)}
