@@ -273,46 +273,10 @@ device from one process instead.
 
 ### A scene across runners
 
-The engine already had the parts: a coordinator walks the plan, and a worker on each other device's machine performs
-that device's steps (`card_coordinator.py`). The workflow now wires them.
-
-1. **Resolve** lays the scene over the legs. Every device the beats drive needs its own leg, and every leg must run
-   one of those devices. Anything else is refused, by name. The device of the first beat is the coordinator. The
-   others are workers. In an A/B run each arm is its own group, so arm A's legs never answer arm B's.
-2. **The mailbox.** A step of the resolve job opens one issue in the consumer's repository for the run. Every leg
-   gets its address. The verdict job deletes its comments and closes it, whatever happened.
-3. **The barrier.** Each leg, after `install` and before its mesh clock, says it is ready and waits for the others.
-   An emulator can take 20 minutes longer than a desktop. Without the barrier the fastest leg's mesh time would run
-   out while it waited. The wait counts as bring-up, within its 45 minutes. A device that never comes is an
-   `error`, by name, and that leg starts no node.
-4. **The roles.** After `entry`, the coordinator leg runs `scene run --remote <devices>`. Each worker leg runs
-   `ciris-harness worker`: it applies its device's display name, takes its device's stills and clip, writes
-   `worker-<platform>.json`, and ends when the coordinator says stop. A worker that is never stopped is an `error`.
-
-#### The mailbox needs a token, and how it gets one
-
-A GitHub runner takes no inbound connection, so legs cannot reach each other directly. Every runner can reach the
-GitHub API. An issue used as a mailbox is fast enough: about 1 to 3 seconds a hop, and an added device takes about
-25 hops. (`card_coordinator.py` lists the other options measured, and why each was rejected.)
-
-Writing to an issue needs a token with that right. There were two ways:
-
-| | job permission `issues: write` | a named secret (chosen) |
-|---|---|---|
-| New secret | None: the workflow's own token. | `HARNESS_RENDEZVOUS_TOKEN`: a fine-grained token, Issues read and write, on the consumer's repository only. |
-| Callers | A called workflow cannot hold more than its caller grants. Every caller would have to grant `issues: write`, including the server's, agent's and edge's, which never run a scene. | Nothing changes for a caller that never runs a scene across runners. |
-| Where the right sits | In every job's token, including the jobs that run the consumer's own build and suites. | Only in the steps that use it: opening the mailbox, the leg's run step, closing the mailbox. |
-| Cost | Wider rights, everywhere. | A person creates the token and rotates it. |
-
-Without the secret, a scene across runners ends `unimplemented`, naming the secret. The issue route keeps its
-limits: the token's hourly API budget, an API outage, and one closed issue per run.
-
-A caller passes it like the other secrets:
-
-```yaml
-    secrets:
-      HARNESS_RENDEZVOUS_TOKEN: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN }}
-```
+A scene whose beats drive two devices on two runners uses the mailbox, the barrier and the secret
+`HARNESS_RENDEZVOUS_TOKEN`, as a dial across runners does. The device of the first beat coordinates; each other
+device's leg is a worker that takes its own stills and clip. All of it, including why the token is a named secret
+and not `issues: write`, is in [cross-runner.md](cross-runner.md).
 
 ## Clips
 

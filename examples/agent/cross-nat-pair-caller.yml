@@ -1,0 +1,32 @@
+# CIRISAgent: .github/workflows/cross-nat-pair.yml as a caller of the harness (spec: examples/agent/cross_nat_pair.yaml).
+#
+# The original, and what this caller does with it:
+#   push to nat-pair/** with .nat-peer/request.json (server tag or wheel)
+#                                    -> workflow_dispatch with `server` (a tag, or wheel:<url>#sha256=<hex>)
+#   two jobs, one runner each, each its own NAT
+#                                    -> mode dial, no topology: two mesh chunks, node-a and node-b, a runner each
+#   contacts swapped through run artifacts (actions: read)
+#                                    -> the mailbox issue, with the named secret HARNESS_RENDEZVOUS_TOKEN below
+#                                       (Issues read and write on this repository only); contents: read is all the
+#                                       workflow asks for
+#   nat_peer.py halves, the direct link within 300 s, the 2 s round trip, calls
+#                                    -> the agent's nat_peer as the suites `announce` and `meet`, one per node
+#   check_direct_links.py over both nodes' logs
+#                                    -> the joint check `direct_links`, in the verdict job
+#   (a one-sided or relayed link reads as a log line)
+#                                    -> `nat: {claim: direct}`: pass only when each node itself reports a direct link
+name: cross-nat-pair (harness)
+on:
+  workflow_dispatch:
+    inputs:
+      server: {type: string, default: pin, description: "a server tag, or wheel:<url>#sha256=<hex>"}
+jobs:
+  pair:
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.4.0
+    permissions: {contents: read}
+    with:
+      spec: cross_nat_pair
+      mode: dial
+      server: ${{ inputs.server }}
+    secrets:
+      HARNESS_RENDEZVOUS_TOKEN: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN }}

@@ -409,3 +409,29 @@ def test_a_planned_node_chunk_with_no_record_is_an_error_by_name(tmp_path):
     got = v.merge(tmp_path, {"resolve": "success", "mesh": "failure", "platform": "skipped"},
                   {"mesh": plan, "platform": "[]"})
     assert got["verdict"] == "error" and "(chunk node-b): error (resolve planned the node chunk node-b" in got["why"]
+
+
+# ─── the agent's examples ────────────────────────────────────────────────────
+
+EX = Path(__file__).resolve().parents[1] / "examples" / "agent"
+
+
+@pytest.mark.parametrize("spec, platforms, chunks, legs", [
+    ("cross_nat_pair", "none", ["node-a", "node-b"], []),
+    ("linux_android_chat", "linux android", [], ["linux", "android"]),
+])
+def test_the_agent_s_examples_resolve_across_runners(consumer, spec, platforms, chunks, legs):
+    doc = yaml.safe_load((EX / f"{spec}.yaml").read_text(encoding="utf-8"))
+    doc["components"]["agent"] = "none"                    # the fake reads know no agent release
+    (consumer / "runs" / f"{spec}.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
+    out = go(consumer, spec=spec, platforms=platforms)
+    assert [c["chunk"] for c in out["mesh"]] == chunks and [p["platform"] for p in out["platform"]] == legs
+    assert out["joint"] and not out["unimplemented"]
+
+
+def test_the_agent_s_cross_nat_caller_uses_known_inputs_and_only_the_named_secret():
+    wf = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github" / "workflows" / "harness.yml").read_text())
+    (job,) = yaml.safe_load((EX / "cross-nat-pair-caller.yml").read_text(encoding="utf-8"))["jobs"].values()
+    assert job["permissions"] == {"contents": "read"} and set(job["with"]) <= set(wf[True]["workflow_call"]["inputs"])
+    assert set(job["secrets"]) == {xr.TOKEN_ENV} <= set(wf[True]["workflow_call"]["secrets"])
+    assert job["uses"].endswith(f"@v{__import__('ciris_harness').__version__}")

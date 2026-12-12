@@ -1,0 +1,33 @@
+# CIRISAgent's cross-nat-pair.yml as a dial across runners (docs/cross-runner.md; issue #13 rows D1-D8).
+# Two nodes, each on a runner of its own behind its own NAT, started as a shipped install starts, trade contacts
+# through the run's mailbox and run the agent's nat_peer half. A joint check reads both nodes' logs.
+#
+# The agent's tools named here (nat_peer's announce/meet split, check_direct_links over a records directory) are
+# CIRISAgent's to provide; nat_peer.py and check_direct_links.py exist there today in the one-runner shape.
+harness_run: 1
+dial: nat_pair
+says: "two nodes on two runners, two NATs, meet through the canonical and punch a direct link"
+components: {server: pin, agent: none, client: none}
+duration_minutes: 20
+devices:
+  a: {platform: api}
+  b: {platform: api}
+suites:
+  announce:
+    cmd: "python3 -m tools.qa_runner.nat_peer announce --node {node_url} --me {device} --out {outputs}"
+    format: exit
+    outputs: [contact]
+  meet:
+    cmd: "python3 -m tools.qa_runner.nat_peer meet --node {node_url} --me {device} --peer-dir {inputs} --add-by code --report {work}/result.json"
+    format: json
+    report: "{work}/result.json"
+    inputs: [contact]
+    needs: [announce]
+    timeout_minutes: 15
+nat: {claim: direct}
+joint:
+  direct_links:
+    cmd: "python3 tools/qa_runner/check_direct_links.py --logs {records} --report {work}/links.json"
+    format: json
+    report: "{work}/links.json"
+    needs: {a: "suite meet", b: "suite meet"}
