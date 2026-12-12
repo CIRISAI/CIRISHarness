@@ -13,16 +13,16 @@
 
 Validated strictly, like the manifest: an unknown key, a key of the wrong shape, or a still naming a device the spec
 does not have fails by name. Only what this engine USES is checked in depth (components, duration, schedule,
-devices, stills, and peer_churn.py's `scenario` and `known_red`); the rest of the schema (§2.3 and §7-8 of the
-requirements: suites, faults, model, log_gate, budget, scene, content, media, pace, beats, capture, ab) is admitted
-by name so a spec written for a later engine is refused only for what is wrong, and a key this engine does not act
-on is listed in `unused()`.
+devices, stills, capture, ab, the scene's beats/pace/content/media (scene.py), and peer_churn.py's `scenario` and
+`known_red`); the rest of the schema (§2.3 and §7-8 of the requirements: faults, model, log_gate, budget, nodes,
+repeat, seed, outputs) is admitted by name so a spec written for a later engine is refused only for what is wrong,
+and a key this engine does not act on is listed in `unused()`.
 
 DISPLAY NAMES (Eric, 2026-12-10). A device may set `display_name`: the name the app shows for a marketing clip. The
 label that marks a device as a CI device on the network (`qa-<run>-<platform>-<device>`, card_reach.test_name) is
-not changed by it. The name is validated here and written into the run record and the stills manifest; applying it
-in the app needs a test-mode switch the client does not have yet, so `display_names()` reports each one as
-`unimplemented` with that reason.
+not changed by it. The name is validated here and written into the run record and the stills manifest. A run that
+drives the device applies it through the host's optional `display_name` part (capture.apply_display_names); before
+the run, and without the part, `display_names()` reports it `unimplemented` with that reason.
 """
 
 from __future__ import annotations
@@ -41,19 +41,22 @@ KEYS = {
     "assert": "check", "texts": "check", "suites": "check", "roll": "check", "faults": "admit", "model": "admit",
     "log_gate": "admit", "budget": "admit", "known_red": "check", "scenario": "check",
     "duration_minutes": "check",
-    "schedule": "check", "repeat": "admit", "seed": "admit", "content": "admit", "media": "admit",
-    "pace": "admit", "beats": "admit", "capture": "admit", "ab": "admit", "outputs": "admit", "stills": "check",
+    "schedule": "check", "repeat": "admit", "seed": "admit", "content": "check", "media": "check",
+    "pace": "check", "beats": "check", "capture": "check", "ab": "check", "outputs": "admit", "stills": "check",
 }
 DEVICE_KEYS = {"platform", "destination", "answers", "of", "mode", "texts", "bindings", "media", "window", "person",
                "display_name", "api"}
 STILL_KEYS = {"name", "device", "after", "caption"}
 COMPONENT_NAMES = ("server", "agent", "client", "edge")
+#: The `capture` values (capture.VALUES; the input's, which the spec may set when the input is left at none).
+CAPTURE_VALUES = ("none", "stills", "clips", "marketing")
 IDENT = re.compile(r"^[a-z][a-z0-9_]*$")
 #: Printable, no control characters, at most 64 (the server's device-label bound).
 DISPLAY_NAME_MAX = 64
 TEST_LABEL_PREFIX = "qa-"
-DISPLAY_NAME_UNIMPLEMENTED = ("the app has no test-mode switch for a display name yet (client Kotlin, a sibling of "
-                              "H22's ground and locale switches); the device keeps its test label")
+DISPLAY_NAME_UNIMPLEMENTED = ("not applied by the spec: a run that drives the device applies it through the host's "
+                              "`display_name` part (capture.apply_display_names); without the part it stays "
+                              "unimplemented, and the device keeps its test label")
 
 
 class SpecError(ValueError):
@@ -123,6 +126,19 @@ def validate(doc, where: str = "run spec") -> dict:
         if "display_name" in body:
             _display_name(where, d, body["display_name"])
     _stills(where, doc.get("stills"), devices)
+    from ciris_harness import scene  # noqa: PLC0415
+    try:
+        scene.validate(doc, where)
+    except scene.SceneError as e:
+        raise SpecError(str(e)) from None
+    if "ab" in doc:
+        from ciris_harness import ab  # noqa: PLC0415
+        try:
+            ab.from_spec(doc["ab"])
+        except ab.AbError as e:
+            raise SpecError(f"{where}: {e}") from None
+    if "capture" in doc and doc["capture"] not in CAPTURE_VALUES:
+        raise SpecError(f"{where}: `capture` is one of {list(CAPTURE_VALUES)}, not {doc['capture']!r}")
     _engine_parts(where, doc)
     return doc
 

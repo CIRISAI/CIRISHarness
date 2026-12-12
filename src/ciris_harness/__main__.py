@@ -8,6 +8,9 @@
     ciris-harness platform run --leg '{"platform": "ios"}'     # one platform leg through the host's bring-up (H11)
     ciris-harness build --records records --out "$RUNNER_TEMP/harness-build"   # the consumer's own build ($HARNESS_BUILD)
     ciris-harness retry-on-fetch -- ./gradlew assemble         # a build retried only when it failed to fetch
+    ciris-harness scene plan runs/two_phones.yaml              # a scene's beats, from the cards (scene run drives it)
+    ciris-harness capture sheet --dir capture                  # a capture directory's contact sheet and cuts.csv
+    ciris-harness ab compare --records records --capture capture --out ab   # an A/B run's two arms side by side
     ciris-harness verdict --merge records/ --github-output "$GITHUB_OUTPUT"
     ciris-harness --version
 
@@ -24,7 +27,8 @@ from ciris_harness import __version__
 #: tool name -> the engine module whose main() it runs
 TOOLS = {"resolve": "resolve", "components": "components", "mesh": "mesh", "teardown": "teardown",
          "verdict": "verdict", "platform": "platform_leg", "retry-on-fetch": "fetch_retry", "install": "install",
-         "build": "build"}
+         "build": "build", "ab": "ab", "scene": "scene", "capture": "capture",
+         "rendezvous": "crossrun"}
 
 
 def main(argv: list[str] | None = None) -> int:

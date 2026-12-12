@@ -29,7 +29,8 @@ def records(tmp_path: Path, **docs) -> Path:
 
 
 def ok(cmd: str) -> dict:
-    return {"command": cmd, "verdict": "pass"}
+    # a platform leg's record names its platform (platform_leg writes it): the verdict accounts for each planned leg
+    return {"command": cmd, "verdict": "pass", **({"platform": "linux"} if cmd == "platform" else {})}
 
 
 ALL_RAN = {"resolve": "success", "gate": "success", "build": "skipped", "mesh": "success", "platform": "success"}
@@ -113,3 +114,52 @@ def test_the_workflow_passes_every_job_and_every_plan():
     for job in ("build", "mesh", "platform"):
         assert f'--planned "{job}=$' in step["run"] and f"needs.resolve.outputs.{job}" in str(step["env"])
     assert '--planned "gate=true"' in step["run"]
+
+
+# ─── each planned leg, by name, and an A/B run's comparison ─────────────────
+
+def leg_record(tmp_path: Path, name: str, platform: str, verdict: str = "pass", arm: str = "") -> None:
+    d = tmp_path / f"harness-records-platform-{name}"
+    d.mkdir(parents=True, exist_ok=True)
+    doc = {"command": "platform", "platform": platform, "verdict": verdict, **({"arm": arm, "leg": name} if arm else {})}
+    (d / f"platform-{platform}.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+AB_LEGS = json.dumps([{"platform": "android", "name": f"android-{a}", "arm": a} for a in "ab"])
+
+
+def test_an_a_b_run_accounts_for_both_arms_of_a_platform_by_leg_name(tmp_path):
+    records(tmp_path, resolve=ok("resolve"), ab={"command": "ab", "verdict": "pass"})
+    leg_record(tmp_path, "android-a", "android", "fail", "a")
+    got = v.merge(tmp_path, {**ALL_RAN, "mesh": "skipped", "platform": "failure"},
+                  {**PLAN, "mesh": "[]", "platform": AB_LEGS, "ab": '{"seed": "1"}'})
+    assert got["verdict"] == "error" and "(leg android-b): error (resolve planned the leg android-b" in got["why"]
+    leg_record(tmp_path, "android-b", "android", "pass", "b")
+    got = v.merge(tmp_path, {**ALL_RAN, "mesh": "skipped", "platform": "failure"},
+                  {**PLAN, "mesh": "[]", "platform": AB_LEGS, "ab": '{"seed": "1"}'})
+    assert got["verdict"] == "fail" and "(leg " not in got["why"]
+
+
+def test_an_a_b_run_without_its_comparison_is_an_error_and_a_plain_run_needs_none(tmp_path):
+    records(tmp_path, resolve=ok("resolve"))
+    leg_record(tmp_path, "android-a", "android", arm="a")
+    leg_record(tmp_path, "android-b", "android", arm="b")
+    plan = {**PLAN, "mesh": "[]", "platform": AB_LEGS}
+    run = {**ALL_RAN, "mesh": "skipped"}
+    got = v.merge(tmp_path, run, {**plan, "ab": '{"seed": "1"}'})
+    assert got["verdict"] == "error" and "no comparison record came back" in got["why"]
+    assert v.merge(tmp_path, run, {**plan, "ab": ""})["verdict"] == "pass"
+
+
+def test_legs_skipped_after_a_failed_build_are_not_asked_for(tmp_path):
+    records(tmp_path, resolve=ok("resolve"), build={"command": "build", "verdict": "fail", "failure": "rc 2"})
+    got = v.merge(tmp_path, {**ALL_RAN, "build": "failure", "mesh": "skipped", "platform": "skipped"},
+                  {**PLAN, "build": '[{"component": "server"}]', "platform": AB_LEGS, "ab": '{"seed": "1"}'})
+    assert got["verdict"] == "fail" and "(leg " not in got["why"] and "(ab " not in got["why"]
+
+
+def test_an_arm_record_written_before_the_leg_started_names_its_leg(tmp_path, monkeypatch):
+    from ciris_harness import platform_leg as pl
+    monkeypatch.setenv("HARNESS_LEG", json.dumps({"platform": "ios", "name": "ios-b", "arm": "b"}))
+    doc = pl._write(tmp_path, "ios", "error", "the leg never started")
+    assert (doc["arm"], doc["leg"]) == ("b", "ios-b")

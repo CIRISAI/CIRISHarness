@@ -62,6 +62,9 @@ on:
       ANTHROPIC_API_KEY:  {required: false}
       DEEPINFRA_API_KEY:  {required: false}
       MEDIA_TOKEN:        {required: false}
+      # A scene across runners (crossrun.py): a fine-grained token, Issues read and write on the consumer's
+      # repository only, for the run's mailbox issue. Handed only to the steps that use it.
+      HARNESS_RENDEZVOUS_TOKEN: {required: false}
     outputs:
       verdict:       {description: "pass | fail | unimplemented | error", value: "${{ jobs.verdict.outputs.verdict }}"}
       record:        {description: "artifact name of the merged run record", value: "${{ jobs.verdict.outputs.record }}"}
@@ -143,8 +146,13 @@ jobs:
       platform: ${{ steps.r.outputs.platform }}
       components: ${{ steps.r.outputs.components }}
       build: ${{ steps.r.outputs.build }}
+      ab: ${{ steps.r.outputs.ab }}
+      cross: ${{ steps.r.outputs.cross }}
+      rendezvous: ${{ steps.rv.outputs.rendezvous }}
     env:
       INPUTS: ${{ toJSON(inputs) }}
+      # whether the caller passed the mailbox token (true/false), never the token itself
+      HARNESS_RENDEZVOUS_SET: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN != '' }}
       CALLER_INPUTS: ${{ toJSON(github.event.inputs) }}
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -162,6 +170,15 @@ jobs:
       - id: r
         name: Resolve inputs, spec, components and the cap
         run: ciris-harness resolve --records records --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+      # A SCENE ACROSS RUNNERS (crossrun.py): one issue in the consumer's repository is the legs' mailbox for this run.
+      - id: rv
+        name: Open the rendezvous for a scene across runners
+        if: steps.r.outputs.cross != ''
+        timeout-minutes: 5
+        env:
+          HARNESS_RENDEZVOUS_TOKEN: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN }}
+          HARNESS_CONSUMER_REPO: ${{ steps.c.outputs.repository }}
+        run: ciris-harness rendezvous open --github-output "$GITHUB_OUTPUT"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: {name: harness-records-resolve, path: records/, retention-days: 14, if-no-files-found: warn}
@@ -305,6 +322,8 @@ jobs:
       HARNESS_COMPONENTS: ${{ needs.resolve.outputs.components }}
       # The leg, and the inputs the leg reads, go through the environment: never spliced into a shell line.
       HARNESS_LEG: ${{ toJSON(matrix.leg) }}
+      # the mailbox's address (repo and issue) for a scene across runners; empty otherwise. The token is the leg step's.
+      HARNESS_RENDEZVOUS: ${{ needs.resolve.outputs.rendezvous }}
       HARNESS_PLATFORM: ${{ matrix.leg.platform }}
       HARNESS_SPEC: ${{ inputs.spec }}
       HARNESS_STRICTNESS: ${{ inputs.strictness }}
@@ -337,6 +356,13 @@ jobs:
         if: needs.build.result == 'success'
         timeout-minutes: 5
         run: ciris-harness install --work "$HARNESS_WORK" --built-only --github-env "$GITHUB_ENV"
+      # AN A/B ARM WHOSE CLIENT IS A COMMIT (ab.py): that commit, beside the consumer's checkout, for the consumer's
+      # build line ($HARNESS_CLIENT_TREE, which `platform declare` exports). A tag or preview is downloaded instead.
+      - name: Check out this arm's client
+        if: matrix.leg.client_checkout
+        timeout-minutes: 10
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {repository: "${{ matrix.leg.client_checkout.repository }}", ref: "${{ matrix.leg.client_checkout.ref }}", path: harness-arm-client, persist-credentials: false}
       - id: decl
         name: The consumer's declaration of this leg (manifest member platform_legs)
         timeout-minutes: 5
@@ -374,21 +400,41 @@ jobs:
       - name: Bring the leg up and run it (the clock starts at the first node)
         if: steps.decl.outputs.declared == 'true'
         timeout-minutes: 100
-        run: ciris-harness platform run --leg "$HARNESS_LEG" --records records --evidence evidence --work "$HARNESS_WORK"
+        env:
+          HARNESS_RENDEZVOUS_TOKEN: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN }}
+        run: ciris-harness platform run --leg "$HARNESS_LEG" --records records --evidence evidence --capture-dir capture --work "$HARNESS_WORK"
       - name: Teardown
         if: always()
         timeout-minutes: 10
         run: |
           ciris-harness platform teardown --leg "$HARNESS_LEG" --records records --evidence evidence --work "$HARNESS_WORK" || true
           ciris-harness teardown --work "$HARNESS_WORK"
+      # A leg's name is its platform, or <platform>-<arm> in an A/B run, so two arms never share an artifact.
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         timeout-minutes: 10
-        with: {name: "harness-records-platform-${{ matrix.leg.platform }}", path: records/, retention-days: 14, if-no-files-found: ignore}
+        with: {name: "harness-records-platform-${{ matrix.leg.name }}", path: records/, retention-days: 14, if-no-files-found: ignore}
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         timeout-minutes: 15
-        with: {name: "harness-evidence-platform-${{ matrix.leg.platform }}", path: evidence/, retention-days: 14, if-no-files-found: ignore}
+        with: {name: "harness-evidence-platform-${{ matrix.leg.name }}", path: evidence/, retention-days: 14, if-no-files-found: ignore}
+      # The stills and their manifest (capture.py, stills.py): their own artifact, so the verdict merge never reads
+      # a manifest as a job record and a reader can fetch the pictures alone.
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        timeout-minutes: 10
+        with:
+          name: "harness-capture-${{ matrix.leg.name }}"
+          path: |
+            capture/
+            !capture/clips/
+          retention-days: 14
+          if-no-files-found: ignore
+      # The clips and their manifest (capture.Clips): their own artifact, so the A/B comparison fetches stills only.
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        timeout-minutes: 15
+        with: {name: "harness-clips-${{ matrix.leg.name }}", path: capture/clips/, retention-days: 14, if-no-files-found: ignore}
 
   verdict:
     needs: [resolve, gate, build, mesh, platform]
@@ -407,6 +453,34 @@ jobs:
         run: eval "$HARNESS_INSTALL"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: {pattern: "harness-records-*", path: records/}
+      # AN A/B RUN (ab.py): both arms side by side, before the merge so the verdict counts the comparison. Pillow,
+      # when it installs, gives each differing pair a pixel figure; without it the figure is null and says why.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.resolve.outputs.ab != ''
+        timeout-minutes: 10
+        with: {pattern: "harness-capture-*", path: capture/}
+      - name: Pillow, for the pixel figures (optional)
+        if: needs.resolve.outputs.ab != ''
+        timeout-minutes: 5
+        run: |
+          REQ="$(python3 -m ciris_harness ab pillow-requirements)"
+          python3 -m pip install --quiet --require-hashes --only-binary :all: -r "$REQ" || echo "::warning::Pillow did not install from its hash-pinned wheels; the pixel figures will be null"
+      - name: Compare the A/B arms
+        if: needs.resolve.outputs.ab != ''
+        timeout-minutes: 15
+        run: |
+          ciris-harness ab compare --records records --capture capture --out ab --into records/ab --summary "$GITHUB_STEP_SUMMARY"
+      - if: always() && needs.resolve.outputs.ab != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        timeout-minutes: 10
+        with: {name: harness-ab, path: ab/, retention-days: 14, if-no-files-found: warn}
+      - name: Close the rendezvous
+        if: always() && needs.resolve.outputs.rendezvous != ''
+        timeout-minutes: 5
+        env:
+          HARNESS_RENDEZVOUS_TOKEN: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN }}
+          HARNESS_RENDEZVOUS: ${{ needs.resolve.outputs.rendezvous }}
+        run: ciris-harness rendezvous close
       - id: v
         name: Merge the records into one verdict
         # Every job's result, and what resolve planned: a job that failed, was cancelled or was skipped when it should
@@ -420,11 +494,12 @@ jobs:
           PLAN_BUILD: ${{ needs.resolve.outputs.build }}
           PLAN_MESH: ${{ needs.resolve.outputs.mesh }}
           PLAN_PLATFORM: ${{ needs.resolve.outputs.platform }}
+          PLAN_AB: ${{ needs.resolve.outputs.ab }}
         run: >-
           ciris-harness verdict --merge records/
           --job-result "build=$BUILD_RESULT" --job-result "resolve=$RESOLVE_RESULT" --job-result "gate=$GATE_RESULT"
           --job-result "mesh=$MESH_RESULT" --job-result "platform=$PLATFORM_RESULT"
-          --planned "gate=true" --planned "build=$PLAN_BUILD" --planned "mesh=$PLAN_MESH" --planned "platform=$PLAN_PLATFORM"
+          --planned "gate=true" --planned "build=$PLAN_BUILD" --planned "mesh=$PLAN_MESH" --planned "platform=$PLAN_PLATFORM" --planned "ab=$PLAN_AB"
           --out run-record.json --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

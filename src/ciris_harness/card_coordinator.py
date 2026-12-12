@@ -403,7 +403,9 @@ class Worker:
     def _k(self, *parts) -> str:
         return "/".join([self.run, self.device, *map(str, parts)])
 
-    def serve(self, idle_timeout: float = 3600.0, platform: str = "") -> None:
+    def serve(self, idle_timeout: float = 3600.0, platform: str = "", after_step=None) -> bool:
+        """Perform the steps until the coordinator says stop (True) or nothing comes for `idle_timeout` (False).
+        `after_step(step)`, when given, is called after each step this device performed (its stills, its clip)."""
         self.rv.put(self._k("hello"), {"device": self.device, "platform": platform, "t": time.time()})
         n = 1
         last_seen = time.monotonic()
@@ -422,13 +424,16 @@ class Worker:
                 continue
             last_seen = time.monotonic()
             if doc.get("op") == "stop":
-                return
+                return True
             step = step_of(doc["step"])
             ex = LocalExecutor(self.driver)
             res = ex.execute(step, doc.get("values") or {}, doc.get("op", "do"))
             self.done[n] = (doc.get("attempt", 0), res)
             self.rv.put(self._k("result", n), res)
             n += 1
+            if after_step is not None and res.get("ok") and doc.get("op", "do") == "do":
+                after_step(step)
+        return False
 
 
 # ─── the coordinator ─────────────────────────────────────────────────────────

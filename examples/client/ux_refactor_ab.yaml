@@ -1,0 +1,22 @@
+# The UX refactor, judged (ab.py, docs/capture-and-ab.md): the same first run to new_id on every platform leg, once
+# with the client as it is (arm A, the `client` input) and once with the refactor (arm B, the `ab` input, or this
+# spec's `ab.client`), against the same server and seed. Stills at the same moments in both arms; the verdict job
+# writes ab-comparison.json and a page with the arms side by side (artifact `harness-ab`).
+#
+# Each arm's legs hold their mesh for 25 minutes, under the per-mesh cap of 60 like any leg. On three platforms that is
+# 25 x 2 arms x 3 legs = 150 mesh-minutes, which the resolve summary states.
+harness_run: 1
+run: ux_refactor_ab
+says: "the first run to a new ID, before and after the UX refactor, side by side"
+components: {server: pin, agent: none}
+duration_minutes: 25
+capture: stills
+devices:
+  app: {destination: new_id}          # no platform: this is the app on every leg
+stills:
+  - {name: you_step, device: app, after: 3, caption: "the You step, before anything is typed"}
+  - {name: security, device: app, after: 9, caption: "after the You step: keeping the ID safe"}
+  - {name: review, device: app, after: 14, caption: "the review before Apply"}
+  - {name: done, device: app, caption: "where the first run ends"}
+ab:
+  variant: "CIRIS_VARIANT_ONBOARDING=refactor"   # read by the refactor build in test mode; arm A runs without it

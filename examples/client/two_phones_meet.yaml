@@ -1,0 +1,35 @@
+# A scene (scene.py, docs/capture-and-ab.md): Maya makes her CIRIS ID on an Android phone, then adds Sam's iPhone
+# as her second device. The cards plan every step; the beats only say where the cuts fall.
+#
+#   ciris-harness scene plan two_phones_meet        # the beats and their steps, from CIRISClient's cards
+#   ciris-harness scene run two_phones_meet --devices devices.json --record out/scene.json --capture-dir out \
+#       --capture marketing
+#
+# In the workflow it runs across runners: platforms "android ios", mode scene. The Android leg (a, the first beat's
+# device) coordinates and the iOS leg is its worker, through an issue mailbox. The caller passes the secret
+# HARNESS_RENDEZVOUS_TOKEN; without it the run ends `unimplemented`, naming it.
+harness_run: 1
+scene: two_phones_meet
+says: "a new CIRIS ID on one phone, then a second phone added to it"
+components: {server: pin, agent: none}
+duration_minutes: 20
+capture: marketing
+devices:
+  a: {platform: android, destination: new_id, answers: {name: Maya Okafor, age: adult, visible: false},
+      display_name: "Maya"}
+  b: {platform: ios, destination: add_device, of: a, answers: {visible: false}, display_name: "Sam's iPhone"}
+content: {username: maya, password: "QaAdmin!2345", confirm: "QaAdmin!2345"}
+pace: {step_s: 0.8, beat_s: 2.0}
+# media:                                # supplied media is fetched by URL and checked by sha256 before the clock
+#   - {name: avatar, url: "https://example.org/maya.png", sha256: "<64 hex>", media_type: image/png, device: a}
+beats:
+  - {name: maya_signs_up, device: a, through: you_next}
+  - {name: maya_stays_private, device: a, through: private_next_review}
+  - {name: maya_applies, device: a, through: auto_open}
+  - {name: breath, wait: 2}
+  - {name: sam_asks_to_join, device: b, through: send}
+  - {name: maya_approves, device: a, through: device_approve}
+  - {name: sam_finishes, device: b, to: add_device}
+stills:
+  - {name: maya_ready, device: a, caption: "Maya's phone, after approving Sam"}
+  - {name: sam_ready, device: b, caption: "Sam's iPhone, joined"}

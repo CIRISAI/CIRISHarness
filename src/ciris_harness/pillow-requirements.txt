@@ -1,0 +1,7 @@
+# Pillow for `ciris-harness ab compare`'s pixel figures: optional, never a dependency of the package. The verdict job
+# installs it with `pip install --require-hashes --only-binary :all: -r` (ab.PILLOW_REQUIREMENTS), so only these
+# wheels can install: CPython 3.12 (the job's setup-python) on ubuntu-latest x86_64. A runner they do not fit fails
+# the install, and the figures are null with the reason. Hashes from PyPI's JSON API for pillow 11.0.0.
+pillow==11.0.0 \
+    --hash=sha256:f02541ef64077f22bf4924f225c0fd1248c168f86e4b7abdedd87d6ebaceab0f \
+    --hash=sha256:00177a63030d612148e659b55ba99527803288cea7c75fb05766ab7981a8c1b7

@@ -78,10 +78,12 @@ from pathlib import Path
 from typing import Callable, Optional, Protocol, runtime_checkable
 
 from ciris_harness import capped
+from ciris_harness import capture
 from ciris_harness import components as comp
 from ciris_harness import fetch_retry
 from ciris_harness import harness_config as hc
 from ciris_harness import harness_ports as ports
+from ciris_harness import stills
 
 PLATFORMS = ("linux", "windows", "macos", "android", "ios")
 #: The directory this engine is imported from, so a command the leg starts runs the same engine.
@@ -111,7 +113,7 @@ CEILING_S = {"boot": capped.BRINGUP_MINUTES * 60, "install": capped.BRINGUP_MINU
 #: The first run's limit, before the mesh deadline cuts it shorter.
 FIRST_RUN_LIMIT_S = 30 * 60
 #: Modes a platform leg runs; every other mode is `unimplemented` on a leg.
-LEG_MODES = ("run", "suite")
+LEG_MODES = ("run", "suite", "scene")
 DECLARATION_VERSION = 1
 DECLARATION_KEYS = {"harness_legs", "java", "legs"}
 LEG_KEYS = {"build", "cwd", "why", "limits"}
@@ -357,6 +359,21 @@ class Request:
     strictness: str = "strict"
     model: str = "mock"
     suites: dict = field(default_factory=dict)
+    #: what the leg captures (capture.py): none | stills | clips | marketing
+    capture: str = "none"
+    #: the run spec's path, as the first run is given it (its stills, its scene)
+    spec: str = ""
+    #: the run spec's device this leg's app is (capture.leg_device)
+    device: str = ""
+    #: an A/B run's arm (`a` or `b`, ab.py), the leg's name (`android-b`), and what the arm is: its client
+    #: identity, its CIRIS_VARIANT_* environment and the run's seed (the same in both arms)
+    arm: str = ""
+    name: str = ""
+    client: dict = field(default_factory=dict)
+    variant: dict = field(default_factory=dict)
+    seed: str = ""
+    #: a scene across runners (crossrun.py): {run, coordinator, devices, device, role}
+    cross: dict = field(default_factory=dict)
 
 
 class LegRun:
@@ -364,9 +381,18 @@ class LegRun:
 
     def __init__(self, host: PlatformHost, leg: Leg, req: Request, records: Path, clock: capped.MeshClock,
                  limits: Optional[dict] = None, root: Optional[Path] = None,
-                 command: Optional[Callable] = None, now: Callable[[], float] = time.monotonic):
+                 command: Optional[Callable] = None, now: Callable[[], float] = time.monotonic,
+                 capture_dir: Optional[Path] = None, media_fetch: Optional[Callable] = None,
+                 rendezvous=None, address: Optional[dict] = None):
         self.host, self.leg, self.req, self.clock = host, leg, req, clock
         self.records, self.root = Path(records), Path(root) if root else Path.cwd()
+        #: where the leg's stills (and clips) go; uploaded as its own artifact, never under the records
+        self.capture_dir = Path(capture_dir) if capture_dir else self.records.parent / "capture"
+        #: (url, limit) -> bytes: how a scene's media is fetched (scene._fetch; a fake in tests)
+        self.media_fetch = media_fetch
+        #: a cross-runner scene's mailbox (crossrun.mailbox from HARNESS_RENDEZVOUS; a fake in tests) and its address
+        self.address = address if address is not None else json.loads(os.environ.get("HARNESS_RENDEZVOUS") or "{}")
+        self.rendezvous = rendezvous
         self.limits = {**LIMITS_S[leg.kind], **(limits or {})}
         self.command, self.now = command, now
         self.steps: list[StepResult] = []
@@ -402,10 +428,15 @@ class LegRun:
                "steps": [asdict(s) | {"status": s.status} for s in self.steps],
                "teardown": asdict(self._teardown) if self._teardown else None, "mode": self.mode,
                "in_step": self.current or None, "test_url": self.leg.test_url, "node_url": self.leg.node_url,
-               "info": self.leg.info, "limits_s": self.limits, "mesh": self.clock.as_record()}
+               "info": self.leg.info, "limits_s": self.limits, "mesh": self.clock.as_record(),
+               "capture": {"value": self.req.capture, "dir": str(self.capture_dir)} if self.req.capture != "none"
+               else None}
         comps = comp.from_env()
         if comps is not None:
             doc["components"] = comps
+        if self.req.arm:
+            doc.update(arm=self.req.arm, leg=self.req.name or f"{self.leg.platform}-{self.req.arm}",
+                       client=self.req.client, variant=self.req.variant, seed=self.req.seed)
         doc["board"] = board_line(doc)
         return doc
 
@@ -479,12 +510,32 @@ class LegRun:
                 "outcome": PASS if rc == 0 else FAIL, "seconds": secs, "log": str(log), "rc": rc,
                 "detail": "exit 0" if rc == 0 else f"exit {rc}: {tail[-600:]}"}
 
+    def _has_moments(self) -> bool:
+        """The run spec names a still on this leg's device (else another leg takes them, and this one has none)."""
+        from ciris_harness import run_spec  # noqa: PLC0415
+        try:
+            spec = run_spec.load(self.root / self.req.spec)
+        except run_spec.SpecError:
+            return True                         # the first run's own record says what was wrong; the row says none
+        return any(s["device"] == self.req.device or not self.req.device for s in spec.get("stills") or [])
+
     def run_mode(self) -> None:
         r = self.req
+        if r.capture != "none" and r.mode not in capture.CAPTURE_MODES:
+            self.mode.append({"name": f"capture {r.capture}", "verdict": "unimplemented", "seconds": 0,
+                              "detail": f"capture on a leg is taken after card steps (modes "
+                                        f"{list(capture.CAPTURE_MODES)}); mode `{r.mode}` runs none"})
+        if r.capture != "none" and not r.spec:
+            self.mode.append({"name": f"capture {r.capture}", "verdict": "error", "seconds": 0,
+                              "detail": "capture needs the run spec that names the moments (input `spec`)"})
+            return
         if r.mode not in LEG_MODES:
             self.mode.append({"name": f"mode {r.mode}", "verdict": "unimplemented", "seconds": 0,
                               "detail": f"mode `{r.mode}` on a platform leg is not wired; a leg runs "
                                         f"{list(LEG_MODES)}"})
+            return
+        if r.mode == "scene":
+            self.run_scene()
             return
         if r.mode == "run" and r.model != "mock":
             self.mode.append({"name": "model", "verdict": "unimplemented", "seconds": 0,
@@ -507,9 +558,17 @@ class LegRun:
                 argv += ["--node-url", self.leg.node_url]
             if r.strictness != "strict":
                 argv.append("--lenient")
+            stills_dir = None
+            if r.capture != "none":
+                stills_dir = self.capture_dir / capture.STILLS_DIR
+                argv += ["--spec", r.spec, "--stills-dir", str(stills_dir), "--capture", r.capture,
+                         "--capture-dir", str(self.capture_dir), "--clip-limit-s", f"{self._remaining(1e9):.0f}"]
+                if r.device:
+                    argv += ["--device", r.device]
             res = self._run(f"first run {r.target}", argv, self._remaining(FIRST_RUN_LIMIT_S),
                             self.leg.evidence / "first_run.log")
             self.mode.append(res)
+            self._capture_rows(res["verdict"])
             self.write()
             if res["verdict"] != "pass":
                 for name in r.suites:
@@ -548,17 +607,134 @@ class LegRun:
                               "detail": "mode `suite`, and the run spec declares no suite for this leg "
                                         "(`suites.<name>.legs`)"})
 
+    def run_scene(self) -> None:
+        """Mode `scene` (scene.py): the run spec's scene on this leg's device, its stills and cut list in the
+        leg's capture directory, its media already fetched before the clock (`fetch_media` in `run`)."""
+        r = self.req
+        if not r.spec or not r.device:
+            self.mode.append({"name": "scene", "verdict": "error", "seconds": 0,
+                              "detail": "mode scene on a leg needs the run spec and this leg's device"})
+            return
+        argv = [sys.executable, "-m", "ciris_harness", "scene", "run", r.spec, "--device", r.device,
+                "--test-url", self.leg.test_url, "--record", str(self.records / f"scene-{self.leg.platform}.json"),
+                "--capture-dir", str(self.capture_dir), "--capture", r.capture,
+                "--media-dir", str(self.leg.work / "media"), "--deadline-s", f"{self._remaining(1e9):.0f}"]
+        if self.leg.node_url:
+            argv += ["--node-url", self.leg.node_url]
+        if r.strictness != "strict":
+            argv.append("--lenient")
+        name = "scene"
+        if r.cross:
+            try:
+                extra = self._cross_argv()
+            except Exception as e:  # noqa: BLE001 — a mailbox with no address is this leg's error, by name
+                self.mode.append({"name": "scene", "verdict": "error", "seconds": 0, "detail": str(e)})
+                return
+            if r.cross["role"] == "coordinator":
+                argv += extra
+                name = "scene (coordinator)"
+            else:
+                argv, name = extra, "scene (worker)"
+        res = self._run(name, argv, self._remaining(FIRST_RUN_LIMIT_S), self.leg.evidence / "scene.log")
+        self.mode.append(res)
+        self._capture_rows(res["verdict"])
+        self.write()
+
+    def barrier(self) -> StepResult:
+        """A scene across runners: every device's leg ready before ANY mesh clock starts (crossrun.barrier). It
+        is bring-up, bounded by what is left of the bring-up budget."""
+        from ciris_harness import crossrun  # noqa: PLC0415
+        x = self.req.cross
+        spent = sum(st.seconds for st in self.steps if st.name in BEFORE_CLOCK)
+        limit = max(1.0, capped.BRINGUP_MINUTES * 60 - spent)
+        self.current = "barrier"
+        self.write()
+        t0 = self.now()
+
+        def wait(leg, timeout_s):
+            rv = self.rendezvous or crossrun.mailbox(self.address)
+            return crossrun.barrier(rv, x["run"], x["device"], sorted(x["devices"]), timeout_s)
+        try:
+            if self.rendezvous is None:
+                crossrun.address(self.address)
+            outcome, detail = bounded(wait, limit + 5, self.leg, limit)
+            if outcome == FAIL:                  # a peer that never came is the run not established, not the product
+                outcome = ERROR
+        except crossrun.CrossError as e:
+            outcome, detail = ERROR, str(e)
+        res = StepResult("barrier", outcome, detail, round(self.now() - t0, 1), limit)
+        self.current = ""
+        self.steps.append(res)
+        self.write()
+        return res
+
+    def _cross_argv(self) -> list:
+        """The coordinator's `scene run --remote`, or a worker's `worker`, for a scene across runners."""
+        from ciris_harness import crossrun  # noqa: PLC0415
+        x, r = self.req.cross, self.req
+        where = ["--rendezvous", crossrun.address(self.address), "--token-env", crossrun.TOKEN_ENV, "--run", x["run"]]
+        if x["role"] == "coordinator":
+            return ["--remote", ",".join(sorted(d for d in x["devices"] if d != x["device"]))] + where
+        argv = [sys.executable, "-m", "ciris_harness", "worker", "--device", r.device, "--platform",
+                self.leg.platform, "--test-url", self.leg.test_url, *where, "--spec", r.spec, "--capture", r.capture,
+                "--capture-dir", str(self.capture_dir), "--idle-timeout", f"{self._remaining(1e9):.0f}",
+                "--record", str(self.records / f"worker-{self.leg.platform}.json")]
+        if self.leg.node_url:
+            argv += ["--node-url", self.leg.node_url]
+        if r.strictness != "strict":
+            argv.append("--lenient")
+        return argv
+
+    def _capture_rows(self, run_verdict: str) -> None:
+        """The rows the capture adds to the leg record: stills (when this leg's device has moments), clips."""
+        parts = capture.parts(self.req.capture)
+        if "stills" in parts and self._has_moments():
+            self.mode.append(capture.stills_row(self.capture_dir / capture.STILLS_DIR / stills.MANIFEST, run_verdict))
+        if "clips" in parts:
+            self.mode.append(capture.clips_row(self.capture_dir / capture.CLIPS_DIR / stills.MANIFEST, run_verdict))
+        if parts:
+            try:
+                capture.contact_sheet(self.capture_dir, f"{self.req.name or self.leg.platform}: {self.req.target or ''}"
+                                      .rstrip(": "))
+            except OSError as e:
+                self.mode.append({"name": "contact sheet", "verdict": "error", "seconds": 0, "detail": str(e)})
+
+    def fetch_media(self) -> bool:
+        """A scene's media, fetched and checked BEFORE the clock (and before bring-up). False stops the leg."""
+        from ciris_harness import run_spec  # noqa: PLC0415
+        from ciris_harness import scene  # noqa: PLC0415
+        try:
+            spec = run_spec.load(self.root / self.req.spec)
+        except run_spec.SpecError as e:
+            self.mode.append({"name": "media", "verdict": "error", "seconds": 0, "detail": str(e)})
+            return False
+        if not spec.get("media"):
+            return True
+        t0 = self.now()
+        rows = scene.fetch_media(spec, self.leg.work / "media", self.media_fetch)
+        bad = [x for x in rows if x["status"] != "pass"]
+        self.mode.append({"name": "media", "verdict": "error" if bad else "pass", "seconds": round(self.now() - t0, 1),
+                          "detail": "; ".join(f"{x['name']}: {x['why']}" for x in bad) or
+                          f"{len(rows)} file(s) fetched, sha256 checked", "media": rows})
+        self.write()
+        return not bad
+
     # ── all of it ────────────────────────────────────────────────────────────
 
     def run(self) -> dict:
         self.leg.work.mkdir(parents=True, exist_ok=True)
         self.leg.evidence.mkdir(parents=True, exist_ok=True)
         try:
-            for name in STEPS:
-                if self.step(name).outcome != PASS:
-                    break
+            if self.req.mode == "scene" and self.req.spec and not self.fetch_media():
+                pass                                    # the media row says why; nothing is brought up
             else:
-                self.run_mode()
+                for name in STEPS:
+                    if name == CLOCK_STEP and self.req.cross and self.barrier().outcome != PASS:
+                        break
+                    if self.step(name).outcome != PASS:
+                        break
+                else:
+                    self.run_mode()
         except Exception as e:  # noqa: BLE001 — the engine's own failure is still a record, and still a teardown
             self.current = ""
             self.mode.append({"name": "engine", "verdict": "error", "seconds": 0, "detail": f"{type(e).__name__}: {e}"})
@@ -573,7 +749,7 @@ class LegRun:
 def board_line(doc: dict) -> str:
     """`android: FAIL · boot 212s · install 40s · node 6s · launch TIMEOUT at 600s · server v0.6.7 · mesh 640/3600 s`
     — the one line a reader scans five of."""
-    parts = [f"{doc['platform']}: {str(doc['verdict']).upper()}"]
+    parts = [f"{doc.get('leg') or doc['platform']}: {str(doc['verdict']).upper()}"]
     for s in doc.get("steps") or []:
         parts.append(f"{s['name']} {s['seconds']:.0f}s" if s["outcome"] == PASS else
                      f"{s['name']} {s['outcome'].upper()}" + (f" at {s['limit_s']:.0f}s" if s["outcome"] == TIMEOUT
@@ -614,6 +790,12 @@ def _declaration(cfg: hc.HarnessConfig) -> Optional[dict]:
 def _write(records: Path, platform: str, verdict: str, why: str, extra: Optional[dict] = None) -> dict:
     doc = {"command": "platform", "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "verdict": verdict,
            "ok": verdict == "pass", "failure": why, "platform": platform, **(extra or {})}
+    try:                                     # an A/B arm's record names its leg, so the verdict can account for it
+        leg = json.loads(os.environ.get("HARNESS_LEG") or "{}")
+    except ValueError:
+        leg = {}
+    if isinstance(leg, dict) and leg.get("arm") and leg.get("platform") == platform:
+        doc.update(arm=leg["arm"], leg=leg.get("name") or f"{platform}-{leg['arm']}")
     comps = comp.from_env()
     if comps is not None:
         doc["components"] = comps
@@ -637,7 +819,10 @@ def cmd_declare(args) -> int:
     out = {"declared": "true" if body is not None else "false", "kind": KIND[args.platform],
            "java": (decl or {}).get("java", "") if body is not None else "",
            "build": "true" if body is not None and body.get("build") else "false"}
-    env = {"HARNESS_PLATFORM": args.platform, "HARNESS_LEG_KIND": KIND[args.platform], **_server_vars()}
+    from ciris_harness import ab  # noqa: PLC0415
+    leg = json.loads(args.leg or "{}")
+    env = {"HARNESS_PLATFORM": args.platform, "HARNESS_LEG_KIND": KIND[args.platform], **_server_vars(),
+           **ab.leg_env(leg, os.environ.get("GITHUB_WORKSPACE", ""))}
     if body is None:
         why = ("the consumer's manifest names no `platform_legs` declaration" if decl is None else
                f"the consumer's platform declaration has no `{args.platform}` leg")
@@ -700,13 +885,26 @@ def cmd_run(args) -> int:
                          "(manifest member `platform_legs`)")
             print(doc["board"])
             return 0
-        spec = run_spec.load(run_spec.find(args.spec, cfg.runs, Path.cwd())) if args.spec else None
+        spec_path = run_spec.find(args.spec, cfg.runs, Path.cwd()) if args.spec else None
+        spec = run_spec.load(spec_path) if spec_path else None
+        cap = chunk.get("capture", "none") or "none"
+        capture.parts(cap)
+        device = ""
+        if (cap != "none" or chunk.get("mode") == "scene") and spec is not None:
+            device, why = capture.leg_device(spec, platform)
+            if not device:
+                raise hc.HarnessError(f"capture {cap} / mode {chunk.get('mode')}: {why}")
         req = Request(mode=chunk.get("mode", "run"), target=chunk.get("target", ""), strictness=args.strictness,
-                      model=args.model, suites=platform_suites(spec, platform))
+                      model=args.model, suites=platform_suites(spec, platform), capture=cap,
+                      spec=str(spec_path.relative_to(Path.cwd())) if spec_path and spec_path.is_relative_to(
+                          Path.cwd()) else str(spec_path or ""), device=device or "",
+                      arm=chunk.get("arm", ""), name=chunk.get("name", ""), client=chunk.get("client") or {},
+                      variant=chunk.get("variant") or {}, seed=str(chunk.get("seed", "")),
+                      cross=chunk.get("cross") or {})
         host = _host(platform)
         run = LegRun(host, _leg(args, platform), req, records, capped.MeshClock.from_env(),
-                     limits=limits_for(platform, decl))
-    except (hc.HarnessError, run_spec.SpecError, ValueError) as e:
+                     limits=limits_for(platform, decl), capture_dir=Path(args.capture_dir))
+    except (hc.HarnessError, run_spec.SpecError, capture.CaptureError, ValueError) as e:
         doc = _write(records, platform or "unknown", "error", f"{type(e).__name__}: {e}")
         print(doc["board"], file=sys.stderr)
         _summary(args.summary, doc["board"])
@@ -750,6 +948,8 @@ def main(argv: Optional[list] = None) -> int:
     d.add_argument("--records", default="records")
     d.add_argument("--github-output")
     d.add_argument("--github-env")
+    d.add_argument("--leg", default=os.environ.get("HARNESS_LEG", ""),
+                   help="the matrix leg, as JSON: an A/B arm's client, seed and variant are exported from it")
     b = sub.add_parser("build")
     b.add_argument("--platform", choices=PLATFORMS, required=True)
     b.add_argument("--records", default="records")
@@ -762,6 +962,8 @@ def main(argv: Optional[list] = None) -> int:
         p.add_argument("--work", default=os.environ.get("RUNNER_TEMP", ".") + "/harness")
         if name == "run":
             p.add_argument("--spec", default=os.environ.get("HARNESS_SPEC", ""))
+            p.add_argument("--capture-dir", default="capture", help="where the leg's stills and clips go (its own "
+                           "artifact, not the records)")
             p.add_argument("--strictness", default=os.environ.get("HARNESS_STRICTNESS", "strict"),
                            choices=("strict", "lenient", "report"))
             p.add_argument("--model", default=os.environ.get("HARNESS_MODEL", "mock"))

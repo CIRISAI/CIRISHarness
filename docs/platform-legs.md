@@ -25,3 +25,8 @@ then the run spec's suites whose `legs` name the platform; mode `suite` is the s
 the leg's `{placeholders}` (`{name*}` for a word list, one argument each) and may `needs:` an earlier one. Every
 step of the job has its own `timeout-minutes`, so a hang ends in a step and the records and the evidence still
 upload (14 days).
+
+Mode `scene` runs the run spec's scene on the leg's device, its media fetched and checked before `boot`. With
+`capture`, the leg also takes stills and clips and leaves a cut list and a contact sheet, uploaded as
+`harness-capture-<leg>` and `harness-clips-<leg>`. In an A/B run each platform has two legs, `<platform>-a` and
+`<platform>-b`, and every artifact is named by the leg. All of this is in [capture-and-ab.md](capture-and-ab.md).

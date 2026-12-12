@@ -26,18 +26,23 @@ import argparse
 import json
 import os
 import re
+import secrets
 import sys
 import time
 from pathlib import Path
 from typing import Optional
 
+from ciris_harness import ab
 from ciris_harness import capped
+from ciris_harness import capture as cap
 from ciris_harness import components as comp
+from ciris_harness import crossrun as xr
 from ciris_harness import harness_config as hc
 from ciris_harness import native
 from ciris_harness import peer_churn as pc
 from ciris_harness import roll as rl
 from ciris_harness import run_spec
+from ciris_harness import scene as sc
 from ciris_harness import suite as su
 
 #: The inputs of the reusable workflow and their defaults (requirements §2.2); `consumer` is dispatch-only.
@@ -53,7 +58,7 @@ MODES = ("gate", "plan", "run", "cover", "chaos", "dial", "scene", "suite", "rol
 PLATFORMS = ("linux", "windows", "macos", "android", "ios")
 STRICTNESS = ("strict", "lenient", "report")
 EVIDENCE = ("minimal", "logs", "full")
-CAPTURE = ("none", "stills", "clips", "marketing")
+CAPTURE = cap.VALUES
 #: The runner each platform leg takes.
 RUNS_ON = {"linux": "ubuntu-latest", "android": "ubuntu-latest", "windows": "windows-latest",
            "macos": "macos-15", "ios": "macos-15"}
@@ -152,11 +157,7 @@ def pick(i: dict, spec: dict, name: str, spec_value):
 #: Inputs this engine accepts and validates but cannot act on yet: input -> (is it asked for, why not).
 NOT_YET = {
     "attest": (lambda v: v is True, "Sigstore provenance over the record is H12"),
-    "capture": (lambda v: v != "none", "stills are taken by `first_run run --spec` and `dial run --spec` (H20), "
-                "and in this workflow need the platform job (H11); clips and marketing are H21-H25"),
     "faults": (lambda v: bool(v), "fault schedules are H8"),
-    "ab": (lambda v: bool(v), "A/B arms are H26"),
-    "ab_variant": (lambda v: bool(v), "A/B arms are H26"),
     "lanes": (lambda v: str(v) != "1", "lanes and the pool are H13"),
     "record": (lambda v: bool(v), "replay of a record by the workflow is not wired yet (first_run replay is)"),
 }
@@ -177,7 +178,7 @@ def host_pins(cfg: hc.HarnessConfig) -> dict:
 
 
 def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optional[comp.Reads] = None,
-            pins: Optional[dict] = None) -> dict:
+            pins: Optional[dict] = None, scene_planner=None) -> dict:
     """Everything the later jobs read. Raises ResolveFailure (or a HarnessError / SpecError / CapError /
     ResolveError, each naming what it refuses)."""
     env = os.environ if env is None else env
@@ -196,6 +197,10 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     engine = mesh_checks(inputs, spec, root)
     case = case_checks(inputs, spec, cap.minutes)
     legs = platforms_of(inputs["platforms"])
+    inputs = {**inputs, "capture": pick(inputs, spec, "capture", spec.get("capture"))}
+    shots = capture_checks(inputs, spec, legs)
+    scene_out, scene_later = scene_checks(inputs, spec, legs, cap.minutes, scene_planner or sc.card_planner(cfg),
+                                          env)
     spec_comps = spec.get("components") or {}
     specs = {n: pick(inputs, spec, n, spec_comps.get(n)) for n in comp.COMPONENTS}
     used = [] if mode not in MESH_MODES else [n for n in comp.COMPONENTS if n != "client" or legs]
@@ -223,8 +228,22 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         chunk["roll_from"] = roll_from
     # a roll the workflow cannot lay a home down for runs nothing: its `unimplemented` is the record's verdict
     mesh = [chunk] if holds_mesh and not legs and not engine["roll_blocked"] else []
-    platform = [{"platform": p, "runs_on": RUNS_ON[p], "mode": mode, "target": inputs["target"]} for p in legs] \
-        if holds_mesh else []
+    platform = [{"platform": p, "name": p, "runs_on": RUNS_ON[p], "mode": mode, "target": inputs["target"],
+                 "capture": inputs["capture"]} for p in legs] if holds_mesh else []
+    cross = (scene_out or {}).get("cross")
+    if cross:
+        platform = [{**e, "cross": xr.leg_cross(cross, e["platform"])} for e in platform]
+    ab_plan = None
+    if ab.asked(inputs, spec):
+        seed = str(inputs["seed"] or spec.get("seed") or secrets.randbelow(2 ** 31))
+        chunk["seed"] = seed
+        try:
+            ab_plan = ab.arms(inputs, spec, legs, cap.minutes, resolved["client"].as_dict(),
+                              lambda s: comp.resolve_component("client", s, reads or comp.Reads(), pins,
+                                                               consumer_commit).as_dict(), seed)
+        except ab.AbError as e:
+            raise ResolveFailure(str(e)) from None
+        platform = ab.leg_entries(platform, ab_plan)
     build = builds_of(resolved) if holds_mesh and not engine["roll_blocked"] else []
     reach = inputs["reach"] or spec.get("reach") or ("canonical" if len(legs) > 1 else "local")
     return {
@@ -234,8 +253,8 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         "components": comp.identities(resolved), "mesh": mesh, "platform": platform, "build": build,
         "unused_spec_keys": run_spec.unused(spec), "display_names": run_spec.display_names(spec),
         "strictness": inputs["strictness"], "capture": inputs["capture"], "evidence": inputs["evidence"],
-        "roll_from": roll_from, "case": case,
-        "unimplemented": not_yet(inputs) + (engine["unimplemented"] if holds_mesh and not legs else [])
+        "roll_from": roll_from, "case": case, "ab": ab_plan, "scene": scene_out,
+        "unimplemented": not_yet(inputs) + shots + scene_later + (engine["unimplemented"] if holds_mesh and not legs else [])
         + [f"component {c.name}: {c.note}" for c in resolved.values() if c.status == comp.UNIMPLEMENTED],
     }
 
@@ -273,6 +292,73 @@ def artifact_fixture(roll: dict, target: str) -> str:
     if target:
         return ROLL_ARTIFACT_WHY.format(what=f"the `target` input {target!r} names an artifact")
     return ""
+
+
+def capture_checks(inputs: dict, spec: dict, legs: list) -> list[str]:
+    """What `capture` asks, checked before anything starts (capture.py). Stills are taken on platform legs, after
+    card steps: a run with no leg, or a mode with no card steps, is `unimplemented` by name; a still no leg can take
+    (its device on a platform the run has no leg for, two devices on one leg, a spec with no stills) is refused."""
+    value = inputs["capture"]
+    if value == "none":
+        return []
+    if not legs:
+        return [f"capture={value!r}: unimplemented (stills and clips are taken on platform legs, of an app's "
+                "screen; this run has no `platforms`)"]
+    if inputs["mode"] not in cap.CAPTURE_MODES:
+        return [f"capture={value!r}: unimplemented (a leg captures around card steps, in modes "
+                f"{list(cap.CAPTURE_MODES)}; mode {inputs['mode']} runs none)"]
+    if value == "marketing" and inputs["mode"] != "scene":
+        raise ResolveFailure(f"capture='marketing' is a scene's stills and clips together: mode scene, not "
+                             f"{inputs['mode']} (take `stills` or `clips` in a run)")
+    if "stills" not in cap.parts(value):
+        return []
+    bad = cap.stills_problems(spec, legs)
+    if bad:
+        raise ResolveFailure(f"capture={value!r}: " + "; ".join(bad))
+    return []
+
+
+def scene_checks(inputs: dict, spec: dict, legs: list, minutes: int, planner,
+                 env: Optional[dict] = None) -> tuple[Optional[dict], list]:
+    """Mode `scene` (scene.py): planned from the cards here, so a beat they cannot give is refused before any node
+    starts; its holds checked against the cap; and where it can run said: a leg drives one app, so a scene whose
+    beats drive more than one device is `unimplemented` on legs (lanes across runners), and a scene with no leg has
+    no app to drive."""
+    if inputs["mode"] != "scene":
+        return None, []
+    if not spec.get("scene"):
+        raise ResolveFailure("mode scene needs a run spec named with `scene:` (scene.py)")
+    try:
+        sp = sc.plan(spec, planner)
+    except sc.SceneError as e:
+        raise ResolveFailure(str(e)) from None
+    bad = sc.fit_problems(sp, minutes)
+    if bad:
+        raise ResolveFailure("; ".join(bad))
+    later = []
+    driven = sc.app_devices(spec)
+    if not legs:
+        later.append("mode scene: unimplemented here (a scene drives apps, on platform legs; locally, "
+                     "`ciris-harness scene run --devices`)")
+    elif len(driven) > 1:
+        # across runners (crossrun.py): a coordinator leg and a worker leg per other device, through a mailbox
+        if str((env or {}).get(xr.SET_ENV, "")).lower() != "true":
+            later.append(f"mode scene across runners (its beats drive {driven}): unimplemented: {xr.NO_SECRET}")
+        else:
+            try:
+                cross = xr.plan(spec, legs, driven, xr.run_id(env or {}))
+            except xr.CrossError as e:
+                raise ResolveFailure(f"mode scene across runners: {e}") from None
+            return ({"scene": sp.scene, "steps": len(sp.steps), "holds_s": sp.holds_s(), "beats": sp.lines(),
+                     "devices": driven, "cross": cross}, later)
+    else:
+        for p in legs:
+            d, why = cap.leg_device(spec, p)
+            if d is None or d not in driven:
+                raise ResolveFailure(f"mode scene: leg {p}: " + (why or f"its device {d} is not the one the beats "
+                                                                        f"drive ({driven})"))
+    return {"scene": sp.scene, "steps": len(sp.steps), "holds_s": sp.holds_s(), "beats": sp.lines(),
+            "devices": driven}, later
 
 
 def mesh_checks(inputs: dict, spec: dict, root: Path) -> dict:
@@ -338,6 +424,10 @@ def write_outputs(path: Path, out: dict) -> None:
             fh.write(f"{k}={out[k]}\n")
         for k in ("mesh", "platform", "components", "build"):
             fh.write(f"{k}={json.dumps(out[k], separators=(',', ':'), sort_keys=True)}\n")
+        # empty when the run is not an A/B run, so a job can test `!= ''`
+        fh.write(f"ab={json.dumps(out['ab'], separators=(',', ':'), sort_keys=True) if out.get('ab') else ''}\n")
+        cross = (out.get("scene") or {}).get("cross")
+        fh.write(f"cross={json.dumps(cross, separators=(',', ':'), sort_keys=True) if cross else ''}\n")
 
 
 def summary(out: dict) -> str:
@@ -351,8 +441,20 @@ def summary(out: dict) -> str:
         lines.append(f"- build {b['component']} at `{b['ref'][:12]}` on {b['runs_on']}: `{b['cmd']}` -> "
                      f"`{b['output']}` (at most {b['timeout_minutes']} min"
                      + (f", after {b['setup_action']})" if b["setup_action"] else ")"))
+    if out.get("ab"):
+        a = out["ab"]
+        for arm in ab.ARMS:
+            c, v = a["arms"][arm]["client"], a["arms"][arm]["variant"]
+            lines.append(f"- arm {arm.upper()}: client `{c.get('spec')}` -> {c.get('version') or c.get('commit')}"
+                         + (f", {' '.join(f'{k}={x}' for k, x in v.items())}" if v else ""))
+        lines.append(f"- A/B: seed {a['seed']}; each arm holds its own mesh for {a['minutes_per_arm']} min "
+                     f"({a['mesh_minutes']} mesh-minutes across both arms and every leg)")
     for d, v in out["display_names"].items():
         lines.append(f"- device {d} display name {v['display_name']!r}: {v['status']} ({v['why']})")
+    if out.get("scene"):
+        sc_ = out["scene"]
+        lines.append(f"- scene `{sc_['scene']}`: {sc_['steps']} steps, holds {sc_['holds_s']} s; "
+                     + "; ".join(sc_["beats"]))
     if out.get("case"):
         c = out["case"]
         lines.append(f"- case `{c['name']}`: {c['churn']} peers, {c['churn_wave']} at a time, about "
