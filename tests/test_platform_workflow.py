@@ -199,3 +199,5 @@ def test_the_agent_s_spec_and_declaration_are_ones_the_engine_takes():
     gate = lg.load(AGENT / "log_gate.json")                    # the manifest's log_gate, for every leg
     assert gate.logs("legs") == ["{incidents_log}"] and not gate.logs("mesh") and not gate.logs("roll")
     assert gate.denies("2026 - ERROR - db locked") and not gate.denies("2026 - ERROR - [VALIDATE_LLM] bad url")
+    assert gate.flood["threshold"] == 50 and gate.floods("t - m - WARNING - slow 12") == "slow <n>"
+    assert gate.floods("t - m - WARNING - MOCK LLM said 3") is None          # one allow list for both scans

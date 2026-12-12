@@ -57,8 +57,8 @@
 # `format: agent`: per-module PASS, FAIL, SKIP as unimplemented, CANNOT CERTIFY as an error), and the incidents gate
 # (the manifest's `log_gate`, examples/agent/log_gate.json): {incidents_log} measured when the node starts, read
 # before teardown, an ERROR or CRITICAL line outside the allow list a fail naming the line, a missing log an error.
-# The qa_runner keeps its own gate as well, and its result reaches the record through the report. NOT COVERED: the
-# qa_runner's WARNING-flood rule.
+# The qa_runner keeps its own gate as well, and its result reaches the record through the report. The WARNING-flood
+# rule is the gate's `flood`, with the same allow list.
 #
 # Pairing: the agent ran linux+android and macos+ios on one runner each; the harness runs one leg per runner, so
 # five runners instead of three, and two macOS runners instead of one (resolve's matrix, requirements §2.4 item 5).

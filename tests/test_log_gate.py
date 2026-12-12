@@ -229,3 +229,64 @@ def test_a_mesh_suite_s_deny_line_fails_the_mesh_and_a_missing_log_is_an_error(t
     out = mesh_go(tmp_path)
     assert out["verdict"] == "error" and "the glob matches no file" in out["failure"]
 
+
+
+# ── the flood rule (CIRISAgent tools/qa_runner/runner.py, the WARNING flood) ──
+
+FLOOD = {"match": "WARNING", "threshold": 50, "split": " - "}
+
+
+def warnings(n: int, text: str = "[STORE_RESPONSE] No event found for thought") -> str:
+    import uuid
+    return "".join(f"2026-12-12 10:00:{i % 60:02d},{i:03d} - ciris_engine.store - WARNING - {text} "
+                   f"{uuid.uuid4()} at {i:016x} round {i}\n" for i in range(n))
+
+
+def flood_scan(tmp_path, text: str, flood=None):
+    log = tmp_path / "incidents.log"
+    log.write_text(text, encoding="utf-8")
+    return lg.scan(gate(flood=flood or FLOOD), "legs", {"incidents_log": str(log)})
+
+
+def test_fifty_copies_of_one_warning_with_varying_ids_is_a_flood(tmp_path):
+    row = flood_scan(tmp_path, warnings(50))
+    assert row["verdict"] == "fail" and row["floods"][0]["count"] == 50
+    assert row["detail"].startswith("flood (50x): [STORE_RESPONSE] No event found for thought <id> at <hex>")
+    assert row["lines"] == []                                     # no ERROR line: a deny-only gate passed this
+
+
+def test_forty_nine_copies_is_not(tmp_path):
+    assert flood_scan(tmp_path, warnings(49))["verdict"] == "pass"
+
+
+def test_allow_listed_warnings_are_not_counted(tmp_path):
+    row = flood_scan(tmp_path, warnings(60, "MOCK LLM fallback response"))
+    assert row["verdict"] == "pass" and row["floods"] == []
+
+
+def test_two_signatures_at_thirty_each_is_not_a_flood(tmp_path):
+    assert flood_scan(tmp_path, warnings(30, "first kind") + warnings(30, "second kind"))["verdict"] == "pass"
+
+
+def test_the_flood_reads_from_the_baseline_and_a_missing_log_is_an_error(tmp_path):
+    log = tmp_path / "incidents.log"
+    log.write_text(warnings(40), encoding="utf-8")
+    g = gate(flood=FLOOD)
+    base = lg.baseline(g, "legs", {"incidents_log": str(log)})
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write(warnings(40))
+    assert lg.scan(g, "legs", {"incidents_log": str(log)}, base)["verdict"] == "pass"       # 40 new, not 80
+    assert lg.scan(g, "legs", {"incidents_log": str(tmp_path / "gone.log")})["verdict"] == "error"
+
+
+@pytest.mark.parametrize("flood, want", [
+    ({"match": "WARNING", "threshold": 1}, "flood.threshold is a whole number of 2 or more"),
+    ({"match": "(WARN"}, "flood.match: '(WARN' is not a pattern"),
+    ({"match": "WARNING", "window": 5}, "flood: unknown member(s) ['window']"),
+    ({"threshold": 50}, "flood.match is a pattern"),
+    ({"match": "WARNING", "normalize": "aggressive"}, "flood.normalize is `default` or `none`"),
+])
+def test_each_refusal_of_a_flood_rule_is_named(flood, want):
+    with pytest.raises(lg.LogGateError) as e:
+        lg.validate({**AGENT_LIKE, "flood": flood}, "gate.yaml")
+    assert want in str(e.value)
