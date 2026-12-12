@@ -7,7 +7,7 @@ A run spec declares suites by name:
       native:
         cmd: "python3 -m harness.native {target} --binary {server_bin} --work {work} {known_red_flag}"
         report: "{work}/report.json"         # a glob is allowed: the newest match is read
-        format: native                        # native | junit | json | agent
+        format: native                        # native | junit | json | agent | exit (no report: exit 0 is pass)
         redact: [token]                       # member names redacted by key, beside the ones every record redacts
         ports: [4600, 4799]                   # the ports the suite itself takes (native: this is its default)
         setup: ["python3 -m pip install -r requirements.txt"]   # before the mesh clock: bring-up does not count
@@ -28,7 +28,8 @@ makes the suite `unimplemented`, naming why. The process runs in its own process
 with `CIRIS_NODE_IDENTITY_TTL_S` set from the mesh clock, and is stopped at the mesh deadline (an `error`).
 
 THE VERDICT (requirements §2.6). native: PASS pass, SKIPPED unimplemented (with its reason), FAIL fail, BROKEN and
-CRASH error, UNREALIZABLE (exit 2) error; a FIXED step is `fail` under `strict` (take the known_red mark off), and
+CRASH error, UNREALIZABLE (exit 2) error; exit: exit 0 pass, anything else fail (a check that writes no report,
+such as a pin comparison; `report` may then be left out, and a named one is located, not read); a FIXED step is `fail` under `strict` (take the known_red mark off), and
 KNOWN_RED steps are listed by issue, never counted as a pass of the step. agent (tools/qa_runner `--json`): a
 result whose status says PASS is pass, SKIP is unimplemented, anything else fail; its incidents gate "CANNOT
 CERTIFY" (the log was unreadable) is error, and a failed gate is fail. junit: testcase with <failure> fail,
@@ -59,6 +60,9 @@ from ciris_harness import run_record as rr
 from ciris_harness import teardown as td
 
 FORMATS = ("native", "junit", "json", "agent")
+#: The exit code is the verdict: a check that writes no report.
+EXIT = "exit"
+MESH_FORMATS = (*FORMATS, EXIT)
 SUITE_KEYS = {"cmd", "report", "format", "redact", "env", "setup", "cwd", "ports", "says", "timeout_minutes", "needs"}
 #: The ports CIRISServer's harness/native takes for its own nodes (harness/native/mesh.py PORT_LO, PORT_HI).
 NATIVE_PORTS = (4600, 4799)
@@ -112,11 +116,11 @@ def validate(name: str, body, where: str = "run spec") -> Suite:
     bad = sorted(set(body) - SUITE_KEYS)
     if bad:
         raise SuiteError(f"{w}: unknown member(s) {bad}; a suite has {sorted(SUITE_KEYS)}")
-    for k in ("cmd", "report", "format"):
+    for k in ("cmd", "format") + (("report",) if body.get("format") != EXIT or "report" in body else ()):
         if not isinstance(body.get(k), str) or not body[k].strip():
             raise SuiteError(f"{w}: `{k}` is a non-empty string")
-    if body["format"] not in FORMATS:
-        raise SuiteError(f"{w}: format is one of {list(FORMATS)}, not {body['format']!r}")
+    if body["format"] not in MESH_FORMATS:
+        raise SuiteError(f"{w}: format is one of {list(MESH_FORMATS)}, not {body['format']!r}")
     red = body.get("redact") or []
     if not isinstance(red, list) or not all(isinstance(x, str) and x for x in red):
         raise SuiteError(f"{w}: `redact` is a list of member names")
@@ -137,7 +141,7 @@ def validate(name: str, body, where: str = "run spec") -> Suite:
     needs = body.get("needs") or []
     if not isinstance(needs, list) or not all(isinstance(x, str) for x in needs):
         raise SuiteError(f"{w}: `needs` is a list of suite names")
-    return Suite(name, body["cmd"], body["report"], body["format"], tuple(red),
+    return Suite(name, body["cmd"], body.get("report") or "", body["format"], tuple(red),
                  {k: str(v) for k, v in env.items()}, tuple(setup), str(body.get("cwd") or "."),
                  tuple(ports) if ports else None, float(tm) if tm else None, tuple(needs))
 
@@ -202,7 +206,7 @@ class UnavailableSlot(SuiteError):
 # ── ingest ────────────────────────────────────────────────────────────────────
 
 
-def _last_lines(output: str, n: int = 8, width: int = 300) -> str:
+def last_lines(output: str, n: int = 8, width: int = 300) -> str:
     """The suite's own last words, for a `why` that would otherwise say only "exit 2" (CIRISServer's first caller
     run: argparse's usage line sat in the log artifact, not in the summary). Redaction runs over the record later."""
     lines = [ln.rstrip()[:width] for ln in (output or "").splitlines() if ln.strip()]
@@ -353,14 +357,32 @@ def ingest(fmt: str, report: Optional[Path], stdout: str, exit_code: Optional[in
         out = ingest_junit(report, exit_code)
     elif fmt == "json":
         out = ingest_json(load(), exit_code)
+    elif fmt == EXIT:
+        return {"verdict": "pass" if exit_code == 0 else "fail" if exit_code is not None else "error",
+                "why": "" if exit_code == 0 else f"exit {exit_code}: {last_lines(stdout)}".rstrip(": "), "tests": []}
     else:
-        return {"verdict": "error", "why": f"format {fmt!r} is none of {list(FORMATS)}", "tests": []}
+        return {"verdict": "error", "why": f"format {fmt!r} is none of {list(MESH_FORMATS)}", "tests": []}
     # A suite that left no report says why in its own words: the last lines it printed go into `why`.
     if out.get("verdict") == "error" and str(out.get("why", "")).startswith("no ") and exit_code not in (None, 0):
-        tail = _last_lines(stdout)
+        tail = last_lines(stdout)
         if tail:
             out["why"] = f"{out['why']}; it said: {tail}"
     return out
+
+
+def read_report(fmt: str, pattern: str, stdout: str, exit_code: Optional[int], strictness: str = "strict") -> dict:
+    """The report at `pattern` (a glob: the newest match), ingested by `fmt`: {verdict, why, tests, ...,
+    report_path, report}. `report_path` is None when nothing matched; `report` is the parsed JSON (None for junit).
+    The mesh's suites and the platform legs' suites both read their reports through this one function."""
+    report = find_report(pattern) if pattern else None
+    got = ingest(fmt, report, stdout, exit_code, strictness)
+    raw = None
+    if report is not None and fmt not in ("junit", EXIT):
+        try:
+            raw = json.loads(report.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = None
+    return {**got, "report_path": str(report) if report else None, "report": raw}
 
 
 # ── run ───────────────────────────────────────────────────────────────────────
@@ -391,7 +413,7 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
         return rr.scrub(rec, secrets, s.redact)  # type: ignore[return-value]
     try:
         argv = shlex.split(expand(s.cmd, vals, f"suites.{s.name}.cmd"))
-        report_glob = expand(s.report, vals, f"suites.{s.name}.report", quote=False)
+        report_glob = expand(s.report, vals, f"suites.{s.name}.report", quote=False) if s.report else ""
         setups = [shlex.split(expand(c, vals, f"suites.{s.name}.setup")) for c in s.setup]
         cenv = {k: expand(v, vals, f"suites.{s.name}.env.{k}", quote=False) for k, v in s.env.items()}
     except UnavailableSlot as e:
@@ -450,16 +472,8 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
     if timed_out:
         return done("error", f"suite {s.name} was still running at the mesh deadline ({clock.cap.minutes} min); "
                     "stopped", log_tail=tail)
-    report = find_report(report_glob)
-    got = ingest(s.format, report, stdout, proc.returncode, strictness)
-    raw = None
-    if report is not None and s.format != "junit":
-        try:
-            raw = json.loads(report.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raw = None
-    return done(got.pop("verdict"), got.pop("why"), report_path=str(report) if report else None, report=raw,
-                log_tail=tail, **got)
+    got = read_report(s.format, report_glob, stdout, proc.returncode, strictness)
+    return done(got.pop("verdict"), got.pop("why"), log_tail=tail, **got)
 
 
 def _tail(log: Path, secrets=()) -> list:

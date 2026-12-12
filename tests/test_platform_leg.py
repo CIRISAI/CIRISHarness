@@ -389,3 +389,110 @@ def test_a_suite_runs_only_when_what_it_needs_passed_and_a_word_list_is_one_argu
                                        "b": {"legs": "all", "cmd": "y"}}}, "linux")
     with pytest.raises(pl.DeclarationError, match=r"names \{modules\*\}"):
         pl.expand("x {modules*}", {})
+
+
+# ── a leg suite reads its report (suite.read_report, as the mesh does) ─────────
+
+class ReportCommand(FakeCommand):
+    """FakeCommand that also writes `reports[<argv substring>] = (path, doc or text)` and prints `said`."""
+
+    def __init__(self, rcs=None, reports=None, said="the suite's last words"):
+        super().__init__(rcs)
+        self.reports, self.said = reports or {}, said
+
+    def __call__(self, argv, cwd, limit, log, env=None):
+        rc, tail = super().__call__(argv, cwd, limit, log, env)
+        log.write_text(f"starting\n{self.said}\n", encoding="utf-8")
+        for k, (path, doc) in self.reports.items():
+            if any(k in str(a) for a in argv):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding="utf-8")
+        return rc, tail
+
+
+def _suite(tmp_path, body, cmd, platform="android"):
+    suites = pl.platform_suites({"suites": {"modular": {"legs": "all", "cmd": "{python} -m qa {evidence}", **body}}},
+                                platform)
+    return _run(tmp_path, FakeHost(), pl.Request(mode="suite", suites=suites), command=cmd)
+
+
+AGENT_REPORT = {"results": {"auth": {"status": "✅ PASS", "success": True},
+                            "billing": {"status": "⏭ SKIP", "success": True},
+                            "memory": {"status": "❌ FAIL", "success": False, "error": "recall lost"}},
+                "incidents_gate": {"failed": False, "unverifiable": False}}
+
+
+def test_an_agent_report_on_a_leg_gives_per_module_verdicts_and_a_skip_is_unimplemented(tmp_path):
+    ev = tmp_path / "evidence" / "android"
+    cmd = ReportCommand({"qa": 1}, {"qa": (ev / "qa" / "qa_report_1.json", AGENT_REPORT)})
+    _, doc = _suite(tmp_path, {"report": "{evidence}/qa/qa_report_*.json", "format": "agent"}, cmd)
+    row = doc["mode"][0]
+    assert row["verdict"] == "fail" and doc["verdict"] == "fail" and row["format"] == "agent"
+    assert {t["name"]: t["verdict"] for t in row["tests"]} == {"auth": "pass", "billing": "unimplemented",
+                                                               "memory": "fail"}
+    assert "not passing: billing, memory" in row["detail"] and row["report"].endswith("qa_report_1.json")
+
+
+def test_an_agent_gate_that_cannot_certify_is_an_error_on_a_leg_not_a_fail(tmp_path):
+    ev = tmp_path / "evidence" / "android"
+    rep = {**AGENT_REPORT, "results": {"auth": {"status": "PASS"}}, "incidents_gate": {"unverifiable": True}}
+    cmd = ReportCommand({"qa": 1}, {"qa": (ev / "qa" / "qa_report_1.json", rep)})
+    _, doc = _suite(tmp_path, {"report": "{evidence}/qa/qa_report_*.json", "format": "agent"}, cmd)
+    assert doc["verdict"] == "error" and "CANNOT CERTIFY" in doc["failure"]
+    assert doc["mode"][0]["incidents"] == {"unverifiable": True}
+
+
+def test_a_json_report_s_own_reason_survives_and_a_mock_run_is_an_error(tmp_path):
+    """B15: the agent's trace check says MOCK RUN; by exit code alone it was a `fail` with no reason."""
+    ev = tmp_path / "evidence" / "android"
+    cmd = ReportCommand({"qa": 2}, {"qa": (ev / "traces.json", {"verdict": "error", "why": "MOCK RUN: nothing "
+                                                                                           "was sealed"})})
+    _, doc = _suite(tmp_path, {"report": "{evidence}/traces.json", "format": "json"}, cmd)
+    assert doc["verdict"] == "error" and "MOCK RUN" in doc["failure"]
+    cmd = ReportCommand(reports={"qa": (ev / "traces.json", {"tests": [{"name": "a", "status": "passed"}]})})
+    _, doc = _suite(tmp_path, {"report": "{evidence}/traces.json", "format": "json"}, cmd)
+    assert doc["verdict"] == "pass" and doc["mode"][0]["tests"][0]["verdict"] == "pass"
+
+
+def test_a_named_report_that_is_missing_is_an_error_with_the_suite_s_last_lines(tmp_path):
+    cmd = ReportCommand({"qa": 3}, said="ImportError: no module named qa")
+    _, doc = _suite(tmp_path, {"report": "{evidence}/qa/*.json", "format": "agent"}, cmd)
+    row = doc["mode"][0]
+    assert row["verdict"] == "error" and "is not there after the suite (exit 3)" in row["detail"]
+    assert "ImportError: no module named qa" in row["detail"]
+    cmd = ReportCommand(said="all good")            # exit 0 and no report: still not a pass
+    _, doc = _suite(tmp_path, {"report": "{evidence}/qa/*.json", "format": "native"}, cmd)
+    assert doc["verdict"] == "error"
+
+
+def test_format_exit_is_the_default_and_keeps_the_exit_code_as_the_verdict(tmp_path):
+    _, doc = _suite(tmp_path, {}, ReportCommand({"qa": 1}))
+    assert doc["verdict"] == "fail" and doc["mode"][0]["format"] == "exit"
+    ev = tmp_path / "evidence" / "android"
+    cmd = ReportCommand(reports={"qa": (ev / "r.json", {"verdict": "fail"})})
+    _, doc = _suite(tmp_path, {"report": "{evidence}/r.json", "format": "exit"}, cmd)
+    assert doc["verdict"] == "pass" and doc["mode"][0]["report"].endswith("r.json")   # located, not read
+
+
+def test_a_leg_report_is_redacted_by_value(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-very-secret-value")
+    ev = tmp_path / "evidence" / "android"
+    rep = {"tests": [{"name": "chat", "status": "failed", "why": "key sk-or-very-secret-value was refused"}],
+           "verdict": "fail", "why": "sk-or-very-secret-value refused"}
+    cmd = ReportCommand(reports={"qa": (ev / "r.json", rep)})
+    _, doc = _suite(tmp_path, {"report": "{evidence}/r.json", "format": "json"}, cmd)
+    text = json.dumps(doc)
+    assert "sk-or-very-secret-value" not in text and doc["verdict"] == "fail"
+
+
+@pytest.mark.parametrize("body, want", [
+    ({"report": "{evidence}/r.json"}, "`report` is named and `format` is not"),
+    ({"format": "agent"}, "format agent reads a report, and no `report` is named"),
+    ({"format": "tap", "report": "x"}, "format is one of ['exit', 'native', 'junit', 'json', 'agent']"),
+    ({"format": "json", "report": "x", "redact": "token"}, "redact is a list of member names"),
+    ({"format": "json", "report": ""}, "report is a path or a glob"),
+])
+def test_a_leg_suite_s_format_and_report_are_checked_by_name(body, want):
+    with pytest.raises(pl.DeclarationError) as e:
+        pl.platform_suites({"suites": {"x": {"legs": "all", "cmd": "a", **body}}}, "linux")
+    assert want in str(e.value)
