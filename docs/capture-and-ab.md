@@ -151,7 +151,7 @@ A sample, trimmed:
           "arms": {"a": {"client": {"spec": "pin", "version": "0.6.9"}, "variant": {}},
                    "b": {"client": {"spec": "sha:3f2a9c1", "version": "3f2a9c1e0b7d"},
                          "variant": {"CIRIS_VARIANT_ONBOARDING": "refactor"}}}},
- "pixel_diff": {"library": "Pillow 11.0.0", "why": ""},
+ "pixel_diff": {"library": "Pillow 13.0.0", "why": ""},
  "platforms": {"android": {
    "verdict": "fail", "problems": [],
    "arms": {"a": {"verdict": "pass", "destination": {"name": "new_id", "reached": true, "steps": 28, "seconds": 41.7}},

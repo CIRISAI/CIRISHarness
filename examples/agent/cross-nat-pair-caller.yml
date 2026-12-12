@@ -22,7 +22,7 @@ on:
       server: {type: string, default: pin, description: "a server tag, or wheel:<url>#sha256=<hex>"}
 jobs:
   pair:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.5.0
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.5.1
     permissions: {contents: read}
     with:
       spec: cross_nat_pair

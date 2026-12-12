@@ -9,4 +9,4 @@ dials, topologies and bindings are the consumer's, named by its `ciris-harness.j
 installed distribution's version (`run_record.engine_version`).
 """
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
