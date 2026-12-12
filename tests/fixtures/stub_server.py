@@ -10,7 +10,13 @@ For peer_churn (the seat_peer_memory case) it is also a seat and a peer: a stub 
 `GET /v1/federation/peers/<key>`, counts the session in `metrics_totals.mesh_node_repl_started`, and grows its
 `mallinfo2.uordblks` per session, kept until it exits. STUB_MEM: `grow` (STUB_MEM_PER_SESSION bytes a session,
 default 2 MB), `flat` (a few bytes), anything else `mallinfo2: null` with a note, as a non-glibc build answers.
-STUB_NO_ARRIVE: a peer opens no session (the seat never knows it)."""
+STUB_NO_ARRIVE: a peer opens no session (the seat never knows it). A peer with a session reports
+`mesh_row_admitted` 40 (its first sync done); STUB_NO_ROWS: 0; STUB_ROWS_NEVER_QUIET: a count that keeps rising.
+
+STUB_CANONICAL (`host:port`) stands in for the genesis's canonical seats: a stub started with NO `--bootstrap`
+argument at all (as a shipped install starts) opens its session there, as a real node would dial the production
+canonical. `--bootstrap none` dials nothing, as on a real node. No test reaches the network: the canonical is another
+stub on loopback."""
 
 import json
 import os
@@ -18,6 +24,7 @@ import secrets
 import signal
 import sys
 import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -65,6 +72,15 @@ def main():
     mem = os.environ.get("STUB_MEM", "")
     per = int(os.environ.get("STUB_MEM_PER_SESSION", "2000000")) if mem == "grow" else 64
     bootstrap = [b for b in (arg("--bootstrap", "none") or "none").split(",") if b and b != "none"]
+    if "--bootstrap" not in argv and os.environ.get("STUB_CANONICAL"):
+        bootstrap = [os.environ["STUB_CANONICAL"]]       # the shipped default: the genesis's canonical seats
+
+    def rows_admitted():
+        if not bootstrap or os.environ.get("STUB_NO_ARRIVE") or os.environ.get("STUB_NO_ROWS"):
+            return 0
+        if os.environ.get("STUB_ROWS_NEVER_QUIET"):
+            return int(time.time() * 100)            # a first sync that never finishes
+        return 40
 
     def memory():
         if mem not in ("grow", "flat"):
@@ -98,7 +114,7 @@ def main():
                 started = sessions["n"] + (1 if bootstrap and not os.environ.get("STUB_NO_ARRIVE") else 0)
                 return self.send(200, {"data": {"metrics_totals": {
                     "mesh_node_repl_started": started, "mesh_node_repl_ended": 0,
-                    "mesh_row_received": 1 if bootstrap else 0}}})
+                    "mesh_row_received": 1 if bootstrap else 0, "mesh_row_admitted": rows_admitted()}}})
             if self.path.startswith("/v1/federation/peers/"):
                 key = self.path.rsplit("/", 1)[1]
                 return self.send(200 if key in sessions["keys"] else 404, {"peer": key})

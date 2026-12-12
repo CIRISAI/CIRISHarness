@@ -254,7 +254,7 @@ def resolve(consumer, churn=None, **inputs):
 def test_the_target_alone_asks_for_the_case_with_its_defaults_and_says_what_fits(consumer):
     out = resolve(consumer, target=pc.NAME, mode="run")
     assert out["case"] == {"name": pc.NAME, "churn": 200, "churn_wave": 8, "estimate_s": 560.0,
-                           "max_churn_in_cap": 840}
+                           "max_churn_in_cap": 840, "reach": "private"}
     assert out["mesh"][0]["target"] == pc.NAME
     assert "at most 840 peers fit the cap" in r.summary(out)
 

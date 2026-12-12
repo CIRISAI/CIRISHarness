@@ -315,7 +315,9 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
 def run_case(case: dict, spec: dict, chunk: dict, clock: capped.MeshClock, work: Path, root: Path, env: dict,
              installed: dict, arm: Callable[[], None]) -> dict:
     """The native provider's built-in case (peer_churn.py): its own seat on loopback, its throwaway peers, its
-    readings, with the consumer's known-red marks (the spec's `known_red:` and the manifest's file)."""
+    readings, with the consumer's known-red marks (the spec's `known_red:` and the manifest's file). Under
+    `reach: canonical` no seat is booted and none is read: the peers dial the production canonical and the seat's
+    readings are attached to the record afterwards (`ciris-harness churn attach`)."""
     out: dict = {"installed": {k: v.as_dict() for k, v in installed.items()}}
     server = installed.get("server")
     if server is None or not server.usable:

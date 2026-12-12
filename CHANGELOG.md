@@ -3,6 +3,25 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- `seat_peer_memory`: `reach: canonical` (CIRISHarness#2). No private seat; each throwaway starts as a shipped
+  install does (no `--bootstrap`), so it dials the production canonical. Its arrival is read from its own metrics:
+  `mesh_node_repl_started` >= 1, then `mesh_row_admitted` > 0 and quiet (`sync_quiet_s` 15, `sync_every_s` 2,
+  `sync_cap_s` 600). Defaults in this mode: `churn` 8 and `per_peer_s` 30, since each peer makes the production
+  seat serve a whole first sync; the record keeps the rows admitted in all. The harness takes no seat reading: the record says
+  `seat: {readings: external}`, lists each phase's UTC start and end (and each wave's), and the memory step is
+  `unimplemented` until the readings are attached. `reach` is `private` or `canonical`; anything else is refused by
+  name. The returning legs, the seat restart and the seat tools are `unimplemented` by name in this mode.
+- `ciris-harness churn attach --record <record> --readings <file.jsonl>`: checks the readings (malformed lines
+  refused by number), reduces them with the private mode's code, matches them to the phases (a `label` wins), and
+  judges the step as on a private seat. `pass` or `fail` only when the seat's own sessions over the window are
+  within `session_tolerance_pct` (10) of the departed peers, else `unimplemented` with every number; a negative
+  heap delta is never a pass. Writes `<record>.judged.json` beside the original, with both files' sha256; an
+  existing judged file is refused unless `--force`. The run holds every phase, the settled window included, before
+  teardown.
+- A private seat's readings also keep the `data.replication_sessions` and `data.persist_ask` blocks when present.
+
 ## 0.3.0 (2026-12-11)
 
 - A/B: `ab` and `ab_variant` run the same spec on two arms of the client, against the same server and seed. The

@@ -415,7 +415,7 @@ def case_checks(inputs: dict, spec: dict, minutes: int) -> Optional[dict]:
     if bad:
         raise ResolveFailure("; ".join(bad))
     return {"name": pc.NAME, "churn": s["churn"], "churn_wave": s["churn_wave"], "estimate_s": pc.estimate_s(s),
-            "max_churn_in_cap": pc.max_churn(s, minutes)}
+            "max_churn_in_cap": pc.max_churn(s, minutes), "reach": s["reach"]}
 
 
 def write_outputs(path: Path, out: dict) -> None:
@@ -458,7 +458,11 @@ def summary(out: dict) -> str:
     if out.get("case"):
         c = out["case"]
         lines.append(f"- case `{c['name']}`: {c['churn']} peers, {c['churn_wave']} at a time, about "
-                     f"{c['estimate_s']:.0f} s of mesh time; at most {c['max_churn_in_cap']} peers fit the cap")
+                     f"{c['estimate_s']:.0f} s of mesh time; at most {c['max_churn_in_cap']} peers fit the cap"
+                     + (f"; reach canonical: no private seat, the {c['churn']} peers dial the production canonical, "
+                        "each making it serve a whole first sync (a cost on a live service), and the seat's "
+                        "readings are attached afterwards (`churn attach`)" if c.get("reach") == "canonical"
+                        else ""))
     for u in out["unimplemented"]:
         lines.append(f"- {u}")
     if out["unused_spec_keys"]:

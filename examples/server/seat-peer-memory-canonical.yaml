@@ -1,0 +1,58 @@
+# seat_peer_memory against the PRODUCTION canonical (CIRISEdge#1117, CIRISHarness#2): `reach: canonical`.
+#
+# No private seat is booted. Each throwaway starts as a shipped install starts: `--home <home> --listen
+# 0.0.0.0:<port>` and no `--bootstrap`, so it dials the canonical seats of the genesis in force. A guard refuses a
+# throwaway that names a --bootstrap or carries the private mode's environment. Each is claimed by a fresh person,
+# announces, and has arrived when its OWN metrics show a replication session (mesh_node_repl_started >= 1) and then
+# its first sync finished (mesh_row_admitted > 0, unchanged for sync_quiet_s, capped at sync_cap_s). That is the
+# peer's side only; no seat route is asked, so it cannot show the canonical recorded the peer. Then it is SIGKILLed
+# and its home is deleted.
+#
+# LOAD: each peer makes the production seat serve a whole first sync (about 24 MB today). The peer count is a cost
+# on a live service; keep `churn` small.
+#
+# The harness takes NO reading of the seat. The record says `seat: {readings: external}` and prints each phase's
+# UTC start and end: baseline (no peer up, `reading_window_s`), churn (each wave's times and departed peers), last
+# (`reading_window_s`), settle (`settle`), settled (`reading_window_s`). The run holds each, the settled window too,
+# before teardown.
+#
+# Each throwaway binds 0.0.0.0 (the shipped default): `--listen` sets one IP for the mesh listener and the read API
+# (port + 1), so the read API is reachable on the runner's network while the peer runs. Run this on a CI runner. Without readings the memory
+# step is `unimplemented`; this run alone is never a pass.
+#
+# Whoever may read the seat samples it every 30 to 60 s through the window, plus once after the settle, one JSON
+# line per reading: {"at": "<RFC 3339 UTC>", "memory": <GET /v1/node/diagnostics/memory>, "metrics":
+# <GET /v1/federation/metrics>, "label": "<phase>" (optional)}. Then:
+#
+#   ciris-harness churn attach --record records/mesh-all.json --readings seat.jsonl
+#
+# writes records/mesh-all.judged.json beside the original (never edited; an existing judged file needs --force). The step is judged as on a private seat,
+# and is pass or fail only when the seat's own sessions over the window are within `session_tolerance_pct` of the
+# departed peers (the seat carries other people's sessions); otherwise `unimplemented`, with every number.
+#
+# Not here: the returning legs, the seat restart and the seat tools need a seat the harness owns. Asking for
+# `returning`, `return_after_drop` or `seat_tools` makes the case `unimplemented`, naming each. `sample_every` is
+# refused. The cap, the identity TTL, the wave guard, teardown, the holdings and the known-red marks apply.
+harness_run: 1
+run: seat_peer_memory_canonical
+says: "the production seat's heap does not grow with the number of peers that ever connected (CIRISEdge#1117)"
+components: {server: pin, client: none, agent: none}
+duration_minutes: 20
+scenario:
+  name: seat_peer_memory
+  reach: canonical
+  churn: 8                     # the default under reach: canonical; each peer is a whole first sync for production
+  churn_wave: 8
+  settle: 120
+  peer_heap_kb: 64
+  connected_heap_mb: 48
+  per_peer_s: 30               # a first sync over the internet: the mode's default, a guess until a run measures it
+  arrive_timeout_s: 90
+  sync_quiet_s: 15             # first sync finished: rows admitted > 0 and unchanged this long
+  sync_every_s: 2
+  sync_cap_s: 600              # a peer not quiet by then has not arrived
+  reading_window_s: 60         # the baseline, last and settled phases are each held this long
+  session_tolerance_pct: 10    # judged only when the seat's sessions over the window are within 10% of the peers
+known_red:
+  # Expected red on 0.6.7: applies to the judged record as to a private run.
+  - {case: seat_peer_memory, issue: "CIRISEdge#1117", versions: ["0.6.7"]}
