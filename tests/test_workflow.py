@@ -263,7 +263,7 @@ def install_problems(wf: dict) -> list[str]:
 def test_every_job_installs_the_engine_one_way(wf):
     assert install_problems(wf) == []
     w = copy.deepcopy(wf)
-    w["jobs"]["verdict"]["steps"][1]["run"] = 'python3 -m pip install "ciris-harness @ git+https://x@v1"'
+    next(x for x in w["jobs"]["verdict"]["steps"] if x.get("name") == "Install the harness")["run"] = 'python3 -m pip install "ciris-harness @ git+https://x@v1"'
     got = install_problems(w)
     assert "job verdict does not install through HARNESS_INSTALL" in got and \
         "job verdict installs the engine its own way" in got

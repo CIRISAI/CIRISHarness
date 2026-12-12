@@ -127,6 +127,15 @@ def _unaccounted(docs: dict, results: dict, planned: dict) -> list:
             if c not in seen:
                 out.append({"file": f"(chunk {c})", "command": "mesh", "verdict": "error",
                             "why": f"resolve planned the node chunk {c} and no record of it came back"})
+    try:
+        joint = json.loads(str(planned.get("joint") or "").strip() or "[]")
+    except ValueError:
+        joint = []
+    seen = {str(d.get("name")) for d in docs.values() if d.get("command") == "joint"}
+    for name in joint if isinstance(joint, list) else []:
+        if str(name) not in seen and "spec" not in seen:
+            out.append({"file": f"(joint {name})", "command": "joint", "verdict": "error",
+                        "why": f"resolve planned the joint check {name} and no record of it came back"})
     if is_planned(planned.get("ab", "false")) and results.get("platform") not in (None, "skipped") and not any(
             d.get("command") == "ab" for d in docs.values()):
         out.append({"file": "(ab comparison)", "command": "ab", "verdict": "error",

@@ -62,6 +62,7 @@ ENGINE_MODULES = (
     "scene",              # mode scene: beats cut from the cards' plan, pace, content, media, display names
     "crossrun",           # a scene across runners: legs as coordinator and workers, the mailbox, the barrier
     "crossdial",          # a dial across runners: apps on legs, nodes on chunks of their own, values, NAT facts
+    "joint",              # a joint check: one consumer command over every place's evidence, in the verdict job
     "platform_leg",       # the platform port: one app up on one runner, in the engine's order and limits (H11)
     "fetch_retry",        # retry-on-fetch: a build retried only when it failed to fetch (packaging/gradle_retry.sh)
     "suite",              # the suite port: a consumer's command run against the pinned components, its report ingested

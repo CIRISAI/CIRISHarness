@@ -29,7 +29,7 @@ from ciris_harness import __version__
 TOOLS = {"resolve": "resolve", "components": "components", "mesh": "mesh", "teardown": "teardown",
          "verdict": "verdict", "platform": "platform_leg", "retry-on-fetch": "fetch_retry", "install": "install",
          "build": "build", "ab": "ab", "scene": "scene", "capture": "capture",
-         "rendezvous": "crossrun", "churn": "peer_churn"}
+         "rendezvous": "crossrun", "churn": "peer_churn", "joint": "joint"}
 
 
 def main(argv: list[str] | None = None) -> int:

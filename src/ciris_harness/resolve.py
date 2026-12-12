@@ -39,6 +39,7 @@ from ciris_harness import components as comp
 from ciris_harness import crossdial as xd
 from ciris_harness import crossrun as xr
 from ciris_harness import harness_config as hc
+from ciris_harness import joint as jt
 from ciris_harness import fixture as fxm
 from ciris_harness import native
 from ciris_harness import peer_churn as pc
@@ -265,6 +266,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         "unused_spec_keys": run_spec.unused(spec), "display_names": run_spec.display_names(spec),
         "strictness": inputs["strictness"], "capture": inputs["capture"], "evidence": inputs["evidence"],
         "roll_from": roll_from, "case": case, "ab": ab_plan, "scene": scene_out, "dial": dial_out,
+        "joint": jt.names(spec) if holds_mesh else [],
         "log_gate": gate.as_dict() if gate else None,
         "unimplemented": not_yet(inputs) + shots + scene_later + dial_later
         + (engine["unimplemented"] if holds_mesh and not legs and not dial_out else [])
@@ -464,6 +466,7 @@ def write_outputs(path: Path, out: dict) -> None:
             fh.write(f"{k}={json.dumps(out[k], separators=(',', ':'), sort_keys=True)}\n")
         # empty when the run is not an A/B run, so a job can test `!= ''`
         fh.write(f"ab={json.dumps(out['ab'], separators=(',', ':'), sort_keys=True) if out.get('ab') else ''}\n")
+        fh.write(f"joint={json.dumps(out['joint'], separators=(',', ':')) if out.get('joint') else ''}\n")
         cross = (out.get("scene") or {}).get("cross") or (out.get("dial") or {}).get("cross")
         fh.write(f"cross={json.dumps(cross, separators=(',', ':'), sort_keys=True) if cross else ''}\n")
 
