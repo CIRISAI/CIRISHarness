@@ -374,6 +374,10 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     lanes_plan = []
     if no_node:                             # no mesh: the `suite` job runs one lane per runner
         lanes_plan, mesh = ln.entries(chunk, n_lanes, deal or {}), []
+    if deal:
+        big = ln.plan_too_big("lane", lanes_plan) if no_node else ln.plan_too_big("mesh", mesh)
+        if big:
+            raise ResolveFailure(big)
     build = builds_of(resolved) if holds_mesh and not engine["roll_blocked"] else []
     reach = inputs["reach"] or spec.get("reach") or ("canonical" if len(legs) > 1 else "local")
     return {

@@ -196,3 +196,15 @@ def test_a_spec_only_server_none_with_platform_legs_is_refused_by_name(consumer)
     version at all. With legs, `server: none` is refused; without them it is not used."""
     with pytest.raises(r.ResolveFailure, match="server none with platform legs"):
         go(consumer, spec="m4", mode="suite", agent="none", platforms="linux")
+
+
+def test_a_lane_plan_over_64_kb_of_json_is_refused_by_name(consumer):
+    """GitHub caps a job's outputs at 1 MB, and the verdict's command line carries the plan again (`--planned`)."""
+    (consumer / "harness" / "m4-cases.json").write_text(
+        json.dumps([{"name": f"episode-{i:05d}-" + "x" * 40} for i in range(1500)]), encoding="utf-8")
+    with pytest.raises(r.ResolveFailure, match=r"the lane plan is \d+ bytes of JSON, over the 65536"):
+        go(consumer, spec="m4", lanes="4", **NO_NODE)
+    with pytest.raises(r.ResolveFailure, match=r"the mesh plan is \d+ bytes of JSON, over the 65536"):
+        go(consumer, spec="m4", mode="suite", agent="none")
+    (consumer / "harness" / "m4-cases.json").write_text(json.dumps(cases_doc(158)), encoding="utf-8")
+    assert len(go(consumer, spec="m4", lanes="4", **NO_NODE)["lanes"]) == 4

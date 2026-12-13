@@ -32,6 +32,9 @@ from typing import Optional
 
 #: The most lanes one run may ask for.
 MAX_LANES = 32
+#: The most bytes of JSON a plan carrying the deal may be: GitHub caps a job's outputs at 1 MB, and the verdict
+#: job's command line carries the plan again (`--planned`).
+MAX_PLAN_BYTES = 64 * 1024
 #: Report formats that list every test they ran, passing ones included: a suite with `cases` needs one.
 CASE_FORMATS = ("json", "junit", "agent")
 CASE_KEYS = {"name", "weight"}
@@ -163,6 +166,21 @@ def entries(chunk: dict, lanes: int, deal_doc: dict) -> list[dict]:
     its slices."""
     return [{**chunk, "chunk": f"lane-{n}", "lane": n, "lanes": lanes, "no_node": True,
              "slices": slices_for(deal_doc, n)} for n in range(1, lanes + 1)]
+
+
+def plan_json(entries_: list) -> str:
+    """A plan as resolve writes it to its output (resolve.write_outputs)."""
+    return json.dumps(entries_, separators=(",", ":"), sort_keys=True)
+
+
+def plan_too_big(what: str, entries_: list) -> str:
+    """Why a plan cannot be handed on ("" when it can)."""
+    n = len(plan_json(entries_).encode("utf-8"))
+    if n <= MAX_PLAN_BYTES:
+        return ""
+    return (f"the {what} plan is {n} bytes of JSON, over the {MAX_PLAN_BYTES} a plan carrying the deal may be "
+            "(GitHub caps a job's outputs at 1 MB, and the verdict's command line carries the plan again): fewer "
+            "cases, or shorter names")
 
 
 def check_slice(root: Path, suite: str, sl: dict) -> str:

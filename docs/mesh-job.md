@@ -80,7 +80,9 @@ repository's mesh group, pass `server: none` (and no topology) as workflow INPUT
   `{"name": "<case>", "weight": <number>}`. `weight` is optional (1 by default; the resolve record names which
   defaulted) and above 0; names are non-empty and unique; no other member. `resolve` reads it and refuses a bad
   shape, a duplicate name, more lanes than cases (naming how many lanes would be used: no empty lane ever runs) and a
-  `format` whose report does not list every test it ran (`cases` needs `json`, `junit` or `agent`). The deal is
+  `format` whose report does not list every test it ran (`cases` needs `json`, `junit` or `agent`), and a plan whose
+  JSON, slices included, would be over 64 KB (`lanes.MAX_PLAN_BYTES`: GitHub caps a job's outputs at 1 MB, and the
+  verdict's command line carries the plan again). The deal is
   deterministic: weight descending, ties by the sha256 of the name (hex, ascending), each case to the lane with the
   least total weight so far (ties to the lowest lane). The resolve record carries the whole deal; each lane writes
   its slice, a JSON list of names, to `{work}/slice.json` and passes that path as `{slice}`. A lane checks that the
