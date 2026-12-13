@@ -108,7 +108,7 @@ on:
 permissions: {contents: read}
 jobs:
   qa:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.7.1
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.7.2
     permissions: {contents: read}
     with:
       mode: run

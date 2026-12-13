@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.7.2 (2026-12-12)
 
 - On the mock model (`model: mock:<name>`) the agent URL the host's `ai` part sets (`leg.agent_url`) reaches the
   card first run as `--agent-url`, as it did only for a real provider, so the destination's `host: agent` reads are
