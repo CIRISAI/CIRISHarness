@@ -5,6 +5,29 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- A device's own facts answer the plan. A card can declare an input that is a fact of the device and not a choice
+  of the person (CIRISClient's `device.on_device`), and a phone leg planned without it follows a desktop's steps
+  and fails at the provider step (CIRISAgent run 49133751356). **Proven against fakes only.**
+  - **The host may register `facts`**, `(device, screen) -> {input name: str | bool}`, keyed by the cards' input
+    names as `--answers` takes them. The engine asks it once per device, after the app is up and before it plans,
+    in `run`, `dial run` and `scene run`. Without the part nothing changes.
+  - A fact answers under every explicit answer. From weakest: the destination's `default`, the host's `fact`, what
+    the app drew (`observed`, as before), the run `spec`'s answers for the device, and what was `asked` with
+    `--answers`.
+  - **A platform leg in mode `run` now hands the first run the run spec's `devices.<device>.answers`.** They
+    reached a dial or a scene only. A `run:` spec whose device names answers was run without them before, and is
+    run with them now. They are read as a dial reads them (`age`, `visible`, `steward`; `name`, `username` and
+    `password` are texts, typed unless the command line gives that text).
+  - The run record gains `facts` (`status`, `why`, `said`, `used`, `overridden`) and `answers` (each planned
+    answer's `value` and `from`). The leg's record carries both. A dial's and a scene's record have `facts` per
+    device; a device a worker drives on another runner is `not read`, and says so.
+  - A part that raises, answers something that is not names to strings or booleans, or names an input the cards do
+    not declare is an `error` before any step. The last lists the inputs there are (`card_plan.answer_names`).
+  - `ciris-harness replay <record>` plans from the facts and the spec's answers the record holds, and a driven
+    replay does not ask the host again. A driven replay also no longer stops on options it does not take.
+  - Resolve counts a paced run's holds with each leg's device's answers, and its summary says the plan on a leg may
+    differ by the device's facts. It cannot tell whether the host registers `facts`, so it says so whenever the
+    manifest names an adapters module and the run plans on legs.
 - Cycles on a platform leg: an app is sent to the background, brought back, and judged to have resumed and not
   restarted (CIRISHarness#47). Asked by CIRISAgent, whose phone node sleeps 30 s after the app is backgrounded.
   **Proven against fakes only: no host registers the part yet.**

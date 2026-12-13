@@ -51,6 +51,12 @@ the engine hands no reach: with legs, `reach` is what was asked (or empty), and 
 A PACED RUN (mode `run`, capture `clips`, `pace: {step_s}` in the spec) is planned here from the cards, to count
 its holds: one whose holds alone reach the mesh's minutes, or the first run's own limit on a leg, is refused by name.
 
+FACTS (facts.py). Resolve plans before any app exists, so it plans with the spec's answers and the cards' defaults.
+A host's `facts` part can change the plan on a leg. Resolve does not import the adapters, so it cannot tell whether
+the host registers one: when the manifest names an adapters module and the run plans on legs, the summary says the
+plan on a leg may differ by the device's facts. A paced run's holds are counted for the plan made here, with the
+answers the spec gives each leg's device.
+
 CYCLES (cycles.py). A run spec's `cycles` run inside a leg's first run, in mode `run`. Refused here, by name: a mode
 that holds a mesh and is not `run`; a cycle on a device no leg of this run drives; and a leg whose cycles' `hold_s`
 plus `resume_within_s`, with any pace holds, alone reach the mesh's minutes or the first run's own limit on a leg.
@@ -365,6 +371,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
             chosen.update(kind=kind, why=why)
         return chosen["kind"], chosen["why"]
     pace = pace_checks(inputs, spec, legs, cap.minutes, run_steps or card_run_steps(cfg))
+    facts_note = FACTS_NOTE if (legs and cfg.adapters and mode in ("run", "scene", "dial")) else ""
     cycles = cycle_checks(inputs, spec, legs, cap.minutes, pace)
     scene_out, scene_later = scene_checks(inputs, spec, legs, cap.minutes, scene_planner or sc.card_planner(cfg),
                                           env, mailbox)
@@ -442,7 +449,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     return {
         "host": cfg.host, "manifest_version": cfg.version, "cards_bundle": hc.bundle_named(cfg), "mode": mode, "target": inputs["target"],
         "spec": str(spec_path.relative_to(root)) if spec_path else "", "reach": reach, "reach_why": reach_why,
-        "pace": pace, "cycles": cycles,
+        "pace": pace, "cycles": cycles, "facts_note": facts_note,
         "cap": cap.as_dict(), "minutes": cap.minutes, "ttl_s": cap.ttl_s,
         "components": comp.identities(resolved), "mesh": mesh, "platform": platform, "build": build,
         "no_node": no_node, "network": network, "nodes_at_once": spec.get("nodes_at_once"),
@@ -479,13 +486,36 @@ def reach_of(inputs: dict, spec: dict, platform: list) -> tuple[str, str]:
     return asked, REACH_ON_LEGS + (f"; {asked!r} is recorded as asked, and no leg reads it" if asked else "")
 
 
-def card_run_steps(cfg) -> Callable[[str], int]:
-    """The default count of a run's planned steps: the consumer's cards, through first_run.planned_steps. Looked up
-    only when a paced run asks."""
-    def count(target: str) -> int:
+#: What the summary says of a host's `facts` part, which resolve cannot see.
+FACTS_NOTE = ("this plan is made with the spec's answers and the cards' defaults; the plan on a leg may differ by "
+              "the device's facts, when the host registers `facts` (resolve does not import the adapters, so it "
+              "cannot tell), and every estimate here is for the plan made here")
+
+
+def card_run_steps(cfg) -> Callable:
+    """The default count of a run's planned steps: the consumer's cards, through first_run.planned_steps, with the
+    answers the spec gives a leg's device when it gives any. Looked up only when a paced run asks."""
+    def count(target: str, answers: Optional[dict] = None) -> int:
         from ciris_harness import first_run  # noqa: PLC0415
-        return first_run.planned_steps(cfg, target)
+        return first_run.planned_steps(cfg, target, answers=answers)
     return count
+
+
+def leg_answers(spec: dict, legs: list) -> dict:
+    """leg -> the answers the run spec gives that leg's device (facts.spec_answers), for the legs it gives any. A
+    word given a value it does not take is refused by name."""
+    from ciris_harness import card_plan as cp  # noqa: PLC0415
+    from ciris_harness import facts as fx  # noqa: PLC0415
+    out = {}
+    for p in legs:
+        d = cap.leg_device(spec, p)[0]
+        try:
+            answers = fx.spec_answers(spec, d)[0] if d else {}
+        except cp.PlanError as e:
+            raise ResolveFailure(f"devices.{d}.answers: {e}") from None
+        if answers:
+            out[p] = answers
+    return out
 
 
 def pace_checks(inputs: dict, spec: dict, legs: list, minutes: int, run_steps) -> Optional[dict]:
@@ -506,7 +536,11 @@ def pace_checks(inputs: dict, spec: dict, legs: list, minutes: int, run_steps) -
     from ciris_harness import platform_leg as pl  # noqa: PLC0415
     target, step_s = inputs["target"], said["step_s"]
     try:
-        n = int(run_steps(target))
+        # the longest plan over the legs: each leg's device may be given answers of its own, which change its plan
+        by_leg = leg_answers(spec, legs)
+        given = list({json.dumps(a, sort_keys=True, default=str): a for a in by_leg.values()}.values())
+        plain = len(by_leg) < len(legs)                        # a leg with no answers of its own plans by default
+        n = max(([int(run_steps(target))] if plain else []) + [int(run_steps(target, a)) for a in given])
     except cp.PlanError as e:
         raise ResolveFailure(f"pace: a paced run's holds are counted from its plan, and the cards cannot plan "
                              f"{target!r}: {e}") from None
@@ -886,6 +920,8 @@ def summary(out: dict) -> str:
     elif out["mode"] == "run" and "clips" in cap.parts(out["capture"]) and out["platform"]:
         lines.append("- clips: this run is not paced (the spec sets no `pace: {step_s}`), so each clip is a record "
                      "of the run at machine speed, not footage")
+    if out.get("facts_note"):
+        lines.append(f"- facts: {out['facts_note']}")
     for c in (out.get("cycles") or {}).get("cycles") or []:
         on = sorted(p for p, v in out["cycles"]["legs"].items() if c["name"] in v["cycles"])
         lines.append(f"- cycle `{c['name']}` ({c['kind']}) on device {c['device']} after "
