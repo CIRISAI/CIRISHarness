@@ -105,6 +105,37 @@ CIRISClient. No match, two different versions, something that is not X.Y.Z, or a
 by name. A component not in `pins` still asks the adapters' `pins()`, as before. The jobs that drive (`gate` for
 `consumer_gate`, `mesh`, `platform`) import the adapters module, and need the consumer's dependencies installed.
 
+## Concurrency: one mesh runs, and only one run waits
+
+> **At most one run waits per repository in the mesh group. A newer dispatch replaces the run that is waiting, and
+> the replaced run ends `cancelled` with no failing step.** Nothing in its jobs says why.
+
+The reusable workflow puts every run that holds a mesh in one concurrency group per repository
+(`harness-mesh-<owner>/<repo>`, `cancel-in-progress: false`), so that one mesh holds the repository's network at a
+time. GitHub keeps one pending run per concurrency group, not a queue. So:
+
+- the first run runs;
+- a second run, dispatched while the first is running, waits;
+- a third run, dispatched while the second is still waiting, takes the second's place. The second is cancelled.
+
+How to recognise it: the run, or its leg, shows `cancelled`; no step failed; and another harness run was dispatched
+in the same repository while it waited. A run that is already running is never cancelled this way
+(`cancel-in-progress` is false). Only the one waiting is.
+
+What to do:
+
+- **Serialize dispatches.** Wait for the waiting run to start before dispatching the next, or have one person or
+  one job dispatch them in turn. Several agents dispatching into one repository within the same hour is how this
+  was first seen (CIRISHarness#23: an iOS leg `cancelled` after 27 minutes with no failing step).
+- **Use a lane that holds no mesh**, when the run can. These take a group of their own caller run, so they never
+  wait behind a mesh and two separate dispatches never replace each other: mode `gate` or `plan`, and a suite run
+  that starts no node of its own (`mode: suite`, `server: none`, no topology, and a reach other than `canonical`,
+  all as workflow inputs; see [mesh-job.md](mesh-job.md)).
+- **Dispatch the replaced run again**, once nothing else is waiting.
+
+The harness does not yet label a run that was replaced this way; the verdict of a cancelled run says nothing about
+why (CIRISHarness#23).
+
 ## Callers: running before the caller is on the default branch
 
 `workflow_dispatch` answers 404 for a caller workflow that is not yet on the repository's default branch: GitHub only

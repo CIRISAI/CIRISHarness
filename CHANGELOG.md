@@ -31,6 +31,10 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
     aside and says so. `ab: pin` and the like are still refused as "arm B is arm A".
   - `capture sheet` shows each still's floor, masks and a quiet hook that broke.
   - examples/client/ux_refactor_ab.yaml shows a mask and the floor setting.
+- docs/reference.md states the mesh group's limit (CIRISHarness#23): one run runs and at most one waits per
+  repository; a newer dispatch replaces the waiting run, which ends `cancelled` with no failing step. Serialize
+  dispatches, or use a lane that holds no mesh. The README said "others wait in a queue"; it now says one waits.
+  The docs only: no run is labelled as replaced yet.
 - The scrub marker is `harness-scrubbed.json`, no longer a hidden file, so upload-artifact (which leaves hidden files out by default) ships it with the evidence and a reader can see that the evidence was scrubbed and what the scrub did (RATCHET run 49062083107).
 
 ## 0.7.2 (2026-12-12)
