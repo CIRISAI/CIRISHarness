@@ -5,7 +5,13 @@ platform_leg.py's: `ciris-harness platform ...`.)
     ciris-harness mesh --kind mesh --chunk '{"chunk": "all", "mode": "suite", "spec": "..."}' --records records --work "$W"
 
 WHAT RUNS. The gate job runs the consumer's destinations check and plans the target when the manifest has cards (a
-consumer without cards has nothing to gate, and writes no gate record). The mesh job runs the built-in provider,
+consumer without cards has nothing to gate, and writes no gate record). When the cards come from a bundle
+(`cards_bundle`, cards_bundle.py) the card gate is the PRODUCER's, run in the producer's CI at the bundle's commit:
+it is not run again here (the full gate needs the producer's whole tree, which the bundle does not carry). The
+record is then the bundle's provenance (repo, version, commit, sha256), `pass` because resolving it verified every
+file (one that does not verify never gets this far: `error`), with `gated_by: producer`; a target is still planned.
+Either way, a consumer's OWN gate runs too: a `consumer_gate(cfg, target)` in its adapters module, returning
+{"verdict": one of the four, "failure": why or None, ...}; its verdict joins the job's. The mesh job runs the built-in provider,
 `native_provider`, over the chunk `resolve` emitted:
 
   mode suite    the run spec's suites (suite.py, H4), each against the components install.py put on this runner;
@@ -43,6 +49,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from ciris_harness import capped
+from ciris_harness import cards_bundle as cb
 from ciris_harness import components as comp
 from ciris_harness import fixture as fxm
 from ciris_harness import harness_config as hc
@@ -80,28 +87,73 @@ def _record(kind: str, verdict: str, why: Optional[str], extra: dict) -> dict:
     comps = comp.from_env()
     if comps is not None:
         doc["components"] = comps
+    bundle = hc.bundle_named()
+    if bundle is not None:
+        doc["cards_bundle"] = bundle
     doc.update(extra)
     return doc
 
 
-def gate(target: str = "", cfg: Optional[hc.HarnessConfig] = None) -> Optional[dict]:
-    """The consumer's card gate: the destinations check, then the target's plan. None when it has no cards."""
-    cfg = cfg or hc.current()
-    if cfg.cards is None:
+def consumer_gate(cfg: hc.HarnessConfig, target: str) -> Optional[dict]:
+    """The consumer's own gate: `consumer_gate(cfg, target)` in its adapters module, as a row
+    {verdict, failure, ...}; None when it declares none. One that raises or answers outside the four verdicts is
+    `error` by name."""
+    if not cfg.adapters:
         return None
+    fn = getattr(hc.import_adapters(cfg), "consumer_gate", None)
+    if fn is None:
+        return None
+    try:
+        row = fn(cfg, target)
+    except Exception as e:  # noqa: BLE001 - the consumer's check raised: the row says what
+        return {"verdict": "error", "failure": f"consumer_gate raised {type(e).__name__}: {e}"}
+    if not isinstance(row, dict) or row.get("verdict") not in su.ORDER:
+        return {"verdict": "error", "failure": f"consumer_gate answered {row!r}, not {{verdict: one of "
+                                               f"{list(su.ORDER)}, failure}}"}
+    return {**row, "failure": row.get("failure")}
+
+
+def _with_own(doc: dict, own: Optional[dict]) -> dict:
+    """The gate record with the consumer's own gate's row joined: the worse verdict, both reasons."""
+    if own is None:
+        return doc
+    doc["consumer_gate"] = own
+    v = su.worst([doc["verdict"], own["verdict"]])
+    if own["verdict"] != "pass":
+        doc["failure"] = "; ".join(x for x in (doc.get("failure"), f"consumer_gate: {own.get('failure')}") if x)
+    doc.update(verdict=v, ok=v == "pass")
+    return doc
+
+
+def gate(target: str = "", cfg: Optional[hc.HarnessConfig] = None) -> Optional[dict]:
+    """The consumer's card gate: the destinations check, then the target's plan; with cards from a bundle, the
+    bundle's provenance instead of the producer's gate. The consumer's own gate joins either. None when it has no
+    cards and no gate of its own."""
+    cfg = cfg or hc.current()
+    own = consumer_gate(cfg, target)
+    if cfg.cards is None:
+        return None if own is None else _with_own(_record("gate", "pass", None, {}), own)
     from ciris_harness import card_plan as cp  # noqa: PLC0415
     j = cp.Journey(cfg=cfg)
-    r = cp.check_exits(j)
-    extra: dict = {"problems": r.problems, "reached": r.reached}
-    if r.problems:
-        return _record("gate", "fail", "; ".join(r.problems[:5]), extra)
+    extra: dict = {}
+    if cfg.cards_bundle:
+        b = hc.bundle_named(cfg)
+        extra.update(cards_bundle=b, gated_by="producer",
+                     gate=f"the cards were gated by their producer, {b['repo']}, at commit {b['commit']} (the card "
+                          f"bundle for client {b['version']}, zip sha256 {b['sha256']}, every file verified); the "
+                          "producer's gate is not run again here")
+    else:
+        r = cp.check_exits(j)
+        extra.update(problems=r.problems, reached=r.reached)
+        if r.problems:
+            return _with_own(_record("gate", "fail", "; ".join(r.problems[:5]), extra), own)
     if target and target in j.ov.destinations:
         try:
             from ciris_harness.first_run import DEFAULT_TEXTS  # noqa: PLC0415
             extra["plan"] = cp.plan(j, target, texts=dict(DEFAULT_TEXTS)).as_dict()
         except cp.PlanError as e:
-            return _record("gate", "fail", f"{target}: {e}", extra)
-    return _record("gate", "pass", None, extra)
+            return _with_own(_record("gate", "fail", f"{target}: {e}", extra), own)
+    return _with_own(_record("gate", "pass", None, extra), own)
 
 
 # ── the built-in mesh provider ───────────────────────────────────────────────
@@ -351,6 +403,8 @@ def gate_row(spec: dict, root: Path, env: dict, place: str, values: dict, secret
     try:
         try:
             manifest_gate = hc.HarnessConfig.resolve(cwd=root, env=dict(env)).log_gate
+        except cb.BundleError as e:       # never a skipped gate because the card bundle could not be taken
+            return {"name": lg.NAME, "verdict": "error", "detail": str(e), "place": place}
         except hc.HarnessError:
             manifest_gate = None
         gate = lg.for_run(manifest_gate, spec, root)
@@ -409,6 +463,8 @@ def run_case(case: dict, spec: dict, chunk: dict, clock: capped.MeshClock, work:
     try:
         cfg = hc.HarnessConfig.resolve(cwd=root, env=dict(env))
         manifest_red = cfg.known_red
+    except cb.BundleError as e:           # never a run without its known-red marks because the bundle failed
+        return {**out, "verdict": "error", "failure": f"BundleError: {e}"}
     except hc.HarnessError:
         manifest_red = None
     try:

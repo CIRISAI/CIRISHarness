@@ -47,6 +47,9 @@ def sha256(path: Path) -> str:
 
 
 def _rel(cfg: hc.HarnessConfig, p: Path) -> str:
+    inside = cfg.bundle_rel(p)          # a card from the bundle: named the same on every runner (replay's drift)
+    if inside is not None:
+        return inside
     base = cfg.manifest.parent if cfg.manifest is not None else Path.cwd()
     try:
         return Path(p).resolve().relative_to(base.resolve()).as_posix()

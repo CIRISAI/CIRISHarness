@@ -59,3 +59,7 @@ def own_port_slice():
         mp.setenv(native.PORTS_ENV, f"{lo}-{hi}")
         yield (lo, hi)
     fh.close()
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "network: fetches from GitHub; skipped offline, never skipped in CI ($CI)")

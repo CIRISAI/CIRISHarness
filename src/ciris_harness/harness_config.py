@@ -20,6 +20,11 @@ server's suites, edge, RATCHET) loads a configuration without vendoring the clie
 members in `V2_MEMBERS`; naming one in a version-1 manifest fails by name and says to bump the version. One of
 them is not a path: `build` maps a component to how the consumer builds it (builds_of, BUILD_KEYS; build.py).
 
+THE CARD BUNDLE. `cards_bundle` (version 2) names another repository's release that publishes the card members
+(cards_bundle.py): resolve fetches it (or takes it from the runner's cache), verifies every file, and sets the members
+the bundle provides to paths inside it, with origin `cards_bundle`. A member given both locally (argument, manifest or
+environment) and by the bundle is refused by name; a bundle that cannot be fetched is a BundleError, never a fall back.
+
 THE ENGINE. `ENGINE_MODULES` below is the `ciris_harness` package, module for module. The layering tests
 (the package's tests/test_layering.py, and CIRISClient's testing/test_harness_layering.py) hold each of them to
 imports of the standard library, PyYAML and each other, and the package to exactly this list.
@@ -75,6 +80,7 @@ ENGINE_MODULES = (
     "with_ai",            # the with-AI first run's model: its provider's named secret, present and taken, or why not
     "fixture",            # a roll's home from a URL fixture, and a run's home packed as a fixture
     "roll_leg",           # mode roll on a platform leg: the host runs the from-version, the consumer's upgrade replaces it
+    "cards_bundle",       # the card inputs fetched from another repository's release, verified, cached
 )
 #: The package the engine modules live in.
 ENGINE_PACKAGE = "ciris_harness"
@@ -113,6 +119,7 @@ MEMBERS: dict[str, str] = {
     "csd4_requirements": "file",  # the CSD/4 requirements
     "platform_legs": "file",      # the platform legs: per platform, the build command and limits (platform_leg.py)
     "build": "builds",            # component -> how the consumer builds it ({cmd, output, ...}; see BUILD_KEYS)
+    "cards_bundle": "bundle",     # the card members from another repository's release ({repo, version, pin_from})
 }
 #: Members a manifest of each version knows.
 V1_MEMBERS = ("host", "cards", "registry", "card_model", "overlays", "destinations", "cases", "dials", "source_root",
@@ -156,18 +163,22 @@ class HarnessConfig:
     csd4_requirements: Path | None = None
     platform_legs: Path | None = None
     build: dict | None = field(default=None, hash=False)   # component -> its build (builds_of)
+    #: the card bundle taken (cards_bundle.py): repo, version, commit, the zip's sha256, ... ; None without one
+    cards_bundle: dict | None = field(default=None, hash=False)
     manifest: Path | None = None
     #: the manifest version the configuration was read as (the current one when there is no manifest)
     version: int = MANIFEST_VERSION
-    #: member -> "argument" | "manifest" | "environment": where each value came from, for the run record
+    #: member -> "argument" | "manifest" | "environment" | "cards_bundle": where each value came from, for the record
     origin: dict = field(default_factory=dict, compare=False, hash=False)
 
     # ── resolving ────────────────────────────────────────────────────────────
 
     @classmethod
     def resolve(cls, manifest: str | Path | None = None, env: dict | None = None, cwd: str | Path | None = None,
-                search: bool = True, **given) -> "HarnessConfig":
-        """Arguments first, then the manifest, then the environment. `search=False`: no manifest unless named."""
+                search: bool = True, fetcher=None, **given) -> "HarnessConfig":
+        """Arguments first, then the manifest, then the environment. `search=False`: no manifest unless named.
+        With `cards_bundle`, the members the bundle provides are its paths, and giving one of them too is refused;
+        `fetcher(url, limit) -> bytes` replaces the HTTPS fetch (cards_bundle.py)."""
         env = dict(os.environ if env is None else env)
         cwd = Path(cwd) if cwd is not None else Path.cwd()
         unknown = set(given) - set(MEMBERS)
@@ -191,6 +202,18 @@ class HarnessConfig:
                 where = f"the manifest {mpath}" if mpath is not None else f"any manifest (no {MANIFEST_NAME} from {cwd} up)"
                 raise HarnessError(f"harness member `{name}` is not given: no argument, not in {where}, "
                                    f"and ${ENV_PREFIX}{name.upper()} is unset")
+        if values.get("cards_bundle") is not None:
+            from ciris_harness import cards_bundle as cb  # noqa: PLC0415 - it imports this module
+            base = mpath.parent if origin["cards_bundle"] == "manifest" else cwd
+            found, values["cards_bundle"] = cb.take(values["cards_bundle"], base, env, fetcher)
+            twice = sorted(m for m in found if m in origin)
+            if twice:
+                said = ", ".join(f"`{m}` ({origin[m]})" for m in twice)
+                raise HarnessError(f"harness member(s) {said} are given here and by the card bundle for client "
+                                   f"{values['cards_bundle']['version']} ({values['cards_bundle']['repo']}); a "
+                                   "member comes from one place: drop the local one")
+            for m, p in found.items():
+                values[m], origin[m] = p, "cards_bundle"
         return cls(manifest=mpath, origin=origin, version=version, **values)
 
     @staticmethod
@@ -244,6 +267,9 @@ class HarnessConfig:
         def rel(p):
             if not isinstance(p, Path):
                 return p
+            inside = self.bundle_rel(p)
+            if inside is not None:
+                return inside
             if base is not None:
                 try:
                     return p.resolve().relative_to(base.resolve()).as_posix()
@@ -256,6 +282,16 @@ class HarnessConfig:
         out["harness"] = self.version
         out["origin"] = dict(self.origin)
         return out
+
+    def bundle_rel(self, p) -> str | None:
+        """`cards_bundle:<path in the bundle>` for a path inside the unpacked card bundle (the same on every runner,
+        wherever its cache is), else None."""
+        if not self.cards_bundle or not self.cards_bundle.get("root"):
+            return None
+        try:
+            return "cards_bundle:" + Path(p).resolve().relative_to(Path(self.cards_bundle["root"]).resolve()).as_posix()
+        except ValueError:
+            return None
 
     def describe(self) -> str:
         """`git describe` of the tree the manifest sits in (the consumer's version a record names), or `unknown`."""
@@ -369,6 +405,9 @@ def builds_of(raw, base: Path, where: str) -> dict:
 def _value(name: str, kind: str, raw, base: Path, where: str):
     if kind == "builds":
         return builds_of(raw, base, where)
+    if kind == "bundle":
+        from ciris_harness import cards_bundle as cb  # noqa: PLC0415 - it imports this module
+        return cb.parse_spec(raw, where)
     if not isinstance(raw, (str, Path)) or not str(raw):
         raise HarnessError(f"harness member `{name}` ({where}) is a non-empty string, not {raw!r}")
     if kind == "str":
@@ -399,6 +438,19 @@ def current() -> HarnessConfig:
     if _CURRENT is None:
         _CURRENT = HarnessConfig.resolve()
     return _CURRENT
+
+
+#: What a job record says of the card bundle: where it came from, what it is (cards_bundle.py).
+BUNDLE_RECORD_KEYS = ("repo", "version", "version_from", "commit", "sha256", "url")
+
+
+def bundle_named(cfg: HarnessConfig | None = None) -> dict | None:
+    """The card bundle of `cfg` (else of the configuration already in effect; never resolves one) as a job record
+    names it: repo, version, where the version came from, commit, the zip's sha256, url. None without a bundle."""
+    cfg = cfg if cfg is not None else _CURRENT
+    if cfg is None or not cfg.cards_bundle:
+        return None
+    return {k: cfg.cards_bundle.get(k) for k in BUNDLE_RECORD_KEYS}
 
 
 def use(cfg: HarnessConfig | None) -> HarnessConfig | None:

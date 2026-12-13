@@ -29,6 +29,7 @@ ciris-harness plan new_id --mode node                     # the card runner: pla
 | `harness_config` | the manifest (`ciris-harness.json`, versions 1 and 2), the engine list |
 | `harness_ports` | the protocols a host implements (`Screen`, `Navigator`, `NodeReader`, ...) and `register()` |
 | `csd_engine` | the one door to the card model (`check_csd5.py`, loaded by path from the manifest) |
+| `cards_bundle` | the card members fetched from another repository's release (`cards_bundle`), every file verified, extracted safely, cached per runner |
 | `card_plan`, `card_drive`, `card_dial`, `card_coordinator`, `card_reach`, `api_device`, `case_proxy` | planning and driving |
 | `run_record` | the seeded, replayable run record; names the engine version from `importlib.metadata` |
 | `first_run` | the card runner's command line |

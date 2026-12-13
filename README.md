@@ -94,6 +94,53 @@ jobs:
 
 Complete, working versions for each repository are in [`examples/`](examples/): client, server, agent and edge.
 
+### Using another repository's cards
+
+The card runner reads `cards`, `registry`, `card_model` and the other card members as paths. A repository that does
+not own the cards (CIRISAgent runs CIRISClient's) need not commit a copy: the manifest names the release that
+publishes them, and every job takes them from there before it reads them.
+
+```json
+{
+  "harness": 2,
+  "host": "CIRISAgent",
+  "cards_bundle": {
+    "repo": "CIRISAI/CIRISClient",
+    "version": "pin",
+    "pin_from": "requirements.txt:^ciris-client==([0-9][0-9A-Za-z.+-]*)"
+  }
+}
+```
+
+- `version` is `X.Y.Z`, or `pin`: read from a file in your repository with `pin_from: "<path>:<regex>"` (the path
+  relative to the manifest, the regex with one group, matched line by line), so the cards are the ones of the client
+  you install. No match, two different matches, or no such file is refused by name.
+- The bundle is the asset `ciris-client-<version>-cards.zip` on the release `v<version>`. At its root,
+  `manifest.json` is `{"bundle": 1, "client_version": "<version>", "commit": "<sha>", "files": {"<path>":
+  "<sha256>"}}` and `ciris-harness.fragment.json` gives the members it provides (any of `cards`, `registry`,
+  `card_model`, `overlays`, `destinations`, `cases`, `dials`), paths relative to the zip root.
+- It is fetched over HTTPS without a token (a public release needs none, so a caller grants nothing new), with a
+  timeout. Every file other than `manifest.json` must be listed with its sha256, and every listed file present; a
+  `client_version` other than the one asked for is refused. It is extracted with the fixtures' checks: no absolute
+  path, no `..`, no symlink, capped in size and entries.
+- It is cached under the work directory (`$HARNESS_WORK`, or `$CIRIS_HARNESS_BUNDLE_CACHE`) by version and the zip's
+  sha256, so each runner fetches it once; a cached tree is verified again before it is used.
+- A member the bundle provides must not also be given locally (manifest, argument or environment): that is refused
+  by name. A bundle that cannot be fetched is `error`, "the card bundle for client X could not be fetched: ...",
+  and nothing falls back to a local copy.
+- The `gate` job does not run the producer's card gate on bundled cards: the full gate needs the producer's whole
+  tree (baselines, `formal/`), which the bundle does not carry, and the producer's CI already ran it at the bundle's
+  commit. The gate record is the bundle's provenance with `gated_by: producer` ("the cards were gated by their
+  producer, <repo>, at commit <sha>"), `pass` only because every file verified; a bundle that does not verify is
+  `error` before this. A `target` is still planned from the bundle.
+- A consumer's own gate runs either way: define `consumer_gate(cfg, target)` in the `adapters` module, returning
+  `{"verdict": "pass" | "fail" | "unimplemented" | "error", "failure": why or None}`. Its row is the record's
+  `consumer_gate`, and the worse verdict is the job's; one that raises or answers anything else is `error`.
+- Every record names it: version, where the version came from, commit, the zip's sha256. Card paths in a record are
+  written `cards_bundle:<path>`, the same on every runner, so `replay` compares like with like.
+
+[`examples/agent/ciris-harness.json`](examples/agent/ciris-harness.json) is the worked example.
+
 ### Run it on your own machine
 
 ```sh

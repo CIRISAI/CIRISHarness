@@ -259,7 +259,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     build = builds_of(resolved) if holds_mesh and not engine["roll_blocked"] else []
     reach = inputs["reach"] or spec.get("reach") or ("canonical" if len(legs) > 1 else "local")
     return {
-        "host": cfg.host, "manifest_version": cfg.version, "mode": mode, "target": inputs["target"],
+        "host": cfg.host, "manifest_version": cfg.version, "cards_bundle": hc.bundle_named(cfg), "mode": mode, "target": inputs["target"],
         "spec": str(spec_path.relative_to(root)) if spec_path else "", "reach": reach,
         "cap": cap.as_dict(), "minutes": cap.minutes, "ttl_s": cap.ttl_s,
         "components": comp.identities(resolved), "mesh": mesh, "platform": platform, "build": build,
@@ -475,6 +475,10 @@ def summary(out: dict) -> str:
     lines = ["## harness: resolve", "", f"- host `{out['host']}` (manifest {out['manifest_version']}), mode "
              f"`{out['mode']}`, reach `{out['reach']}`", f"- cap: {out['cap']['note']}; identity TTL "
              f"{out['ttl_s']} s; mesh jobs time out at {capped.JOB_TIMEOUT_MIN} min (bring-up, mesh, teardown)"]
+    b = out.get("cards_bundle")
+    if b:
+        lines.append(f"- cards: the bundle for client {b['version']} from {b['repo']} (commit {b['commit']}, zip "
+                     f"sha256 {b['sha256']}; version from {b['version_from']})")
     for c in out["components"].values():
         lines.append(f"- {c['name']}: {c['status']} `{c['spec']}` -> {c['version'] or c['commit'] or '-'}"
                      + (f" ({c['note']})" if c["note"] else ""))
