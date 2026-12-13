@@ -57,7 +57,7 @@ ENGINE_MODULES = (
     "first_run",          # the CLI, and the five-platform entry `establish`
     "components",         # components to exact identities (server, agent, client, edge), for the record
     "run_spec",           # the versioned run spec: a dial, extended (display names, stills)
-    "capped",             # the cap: mesh time clamped to 60, the mesh clock and watchdog, identity TTL, job timeout
+    "capped",             # the cap: mesh time clamped to 60 (330 for a no-node suite run), the mesh clock and watchdog, identity TTL, job timeout
     "resolve",            # the reusable workflow's `resolve` job
     "mesh",               # the bodies of the `gate`, `mesh` and `platform` jobs, each writing a record
     "teardown",           # the `if: always()` teardown: sign out, stop process groups, delete homes
@@ -82,6 +82,7 @@ ENGINE_MODULES = (
     "fixture",            # a roll's home from a URL fixture, and a run's home packed as a fixture
     "roll_leg",           # mode roll on a platform leg: the host runs the from-version, the consumer's upgrade replaces it
     "cards_bundle",       # the card inputs fetched from another repository's release, verified, cached
+    "lanes",              # lanes (H13): a no-node suite run over several runners, the deal of its cases, completeness
 )
 #: The package the engine modules live in.
 ENGINE_PACKAGE = "ciris_harness"

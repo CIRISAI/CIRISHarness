@@ -14,6 +14,12 @@ Eric's rulings (2026-12-10):
   * The job's `timeout-minutes` is a separate, larger literal that bounds bring-up plus mesh plus teardown. GitHub
     cannot compute a timeout from an input, so the literal is `JOB_TIMEOUT_MIN`, and a test holds every
     mesh-holding job in the reusable workflow to it and holds it to at least BRINGUP + CAP + TEARDOWN.
+
+A SUITE RUN THAT STARTS NO NODE (lanes.py: mode `suite`, `server: none`, no topology, nothing in its plan that starts
+a node) holds no mesh and reaches no network of nodes, so it has a cap of its own: SUITE_CAP_MINUTES, its job literal
+SUITE_JOB_TIMEOUT_MIN (bring-up SUITE_BRINGUP_MINUTES + the cap + teardown SUITE_TEARDOWN_MINUTES), held by a test on
+the workflow's `suite` job. Its clock, watchdog and teardown are the same as a mesh's. Anything that starts a node
+keeps the mesh cap of 60.
 """
 
 from __future__ import annotations
@@ -39,6 +45,14 @@ TTL_MARGIN_MINUTES = 10
 TTL_FLOOR_S = 600
 #: The `timeout-minutes` literal of every mesh-holding job in the reusable workflow (bring-up + cap + teardown).
 JOB_TIMEOUT_MIN = 120
+#: The cap on minutes a suite run that starts no node may run (lanes.py); the mesh cap is unchanged for the rest.
+SUITE_CAP_MINUTES = 330
+#: Minutes before a no-node suite run's clock starts: checkout, installs, the suite's setup.
+SUITE_BRINGUP_MINUTES = 15
+#: Minutes after its deadline for teardown and the uploads (its evidence can be large).
+SUITE_TEARDOWN_MINUTES = 15
+#: The `timeout-minutes` literal of the reusable workflow's `suite` job (bring-up + cap + teardown).
+SUITE_JOB_TIMEOUT_MIN = 360
 
 IDENTITY_TTL_ENV = "CIRIS_NODE_IDENTITY_TTL_S"
 DEADLINE_ENV = "HARNESS_MESH_MINUTES"
@@ -54,6 +68,8 @@ class Cap:
     minutes: int               # what the mesh may be held for, after the clamp
     clamped: bool              # True when the request was above the cap
     note: str                  # the sentence the summary prints
+    cap: int = CAP_MINUTES     # the cap that applied: CAP_MINUTES, or SUITE_CAP_MINUTES for a no-node suite run
+    job_timeout_min: int = JOB_TIMEOUT_MIN
 
     @property
     def seconds(self) -> int:
@@ -64,15 +80,19 @@ class Cap:
         return identity_ttl_s(self.minutes)
 
     def as_dict(self) -> dict:
-        return {"requested": self.requested, "minutes": self.minutes, "clamped": self.clamped, "cap": CAP_MINUTES,
-                "ttl_s": self.ttl_s, "job_timeout_min": JOB_TIMEOUT_MIN, "note": self.note}
+        return {"requested": self.requested, "minutes": self.minutes, "clamped": self.clamped, "cap": self.cap,
+                "ttl_s": self.ttl_s, "job_timeout_min": self.job_timeout_min, "note": self.note,
+                **({"no_node": True} if self.cap == SUITE_CAP_MINUTES else {})}
 
 
-def clamp(requested=None) -> Cap:
-    """`duration_minutes` to the minutes a mesh may be held. None or "" is the default; above the cap is clamped
-    and said so; zero, negative, fractional or non-numeric is a CapError naming what was given."""
+def clamp(requested=None, no_node: bool = False) -> Cap:
+    """`duration_minutes` to the minutes a mesh may be held (or, `no_node`, a suite run that starts no node may
+    run). None or "" is the default; above the cap is clamped and said so; zero, negative, fractional or non-numeric
+    is a CapError naming what was given."""
+    top, job = (SUITE_CAP_MINUTES, SUITE_JOB_TIMEOUT_MIN) if no_node else (CAP_MINUTES, JOB_TIMEOUT_MIN)
+    held = ("a suite run that starts no node runs at most" if no_node else "the mesh is held at most")
     if requested is None or (isinstance(requested, str) and not requested.strip()):
-        return Cap(requested, DEFAULT_MINUTES, False, f"duration_minutes {DEFAULT_MINUTES} (the default)")
+        return Cap(requested, DEFAULT_MINUTES, False, f"duration_minutes {DEFAULT_MINUTES} (the default)", top, job)
     if isinstance(requested, bool):
         raise CapError(f"duration_minutes is a whole number of minutes, not {requested!r}")
     try:
@@ -84,11 +104,10 @@ def clamp(requested=None) -> Cap:
     n = int(v)
     if n < 1:
         raise CapError(f"duration_minutes is at least 1, not {n}")
-    if n > CAP_MINUTES:
-        return Cap(requested, CAP_MINUTES, True,
-                   f"duration_minutes {n} is above the cap; clamped to {CAP_MINUTES} (the mesh is held at most "
-                   f"{CAP_MINUTES} minutes)")
-    return Cap(requested, n, False, f"duration_minutes {n}")
+    if n > top:
+        return Cap(requested, top, True,
+                   f"duration_minutes {n} is above the cap; clamped to {top} ({held} {top} minutes)", top, job)
+    return Cap(requested, n, False, f"duration_minutes {n}", top, job)
 
 
 def identity_ttl_s(mesh_minutes: float) -> int:
@@ -99,6 +118,11 @@ def identity_ttl_s(mesh_minutes: float) -> int:
 def job_timeout_holds(job_timeout_min: int = JOB_TIMEOUT_MIN) -> bool:
     """A job's literal bounds bring-up, the longest mesh and its teardown."""
     return job_timeout_min >= BRINGUP_MINUTES + CAP_MINUTES + TEARDOWN_MINUTES
+
+
+def suite_job_timeout_holds(job_timeout_min: int = SUITE_JOB_TIMEOUT_MIN) -> bool:
+    """The `suite` job's literal bounds its bring-up, the longest no-node suite run and its teardown."""
+    return job_timeout_min >= SUITE_BRINGUP_MINUTES + SUITE_CAP_MINUTES + SUITE_TEARDOWN_MINUTES
 
 
 def schedule_after_deadline(schedule, minutes: int) -> list[str]:
@@ -132,10 +156,11 @@ class MeshClock:
     _timer: Optional[threading.Timer] = field(default=None, repr=False)
 
     @classmethod
-    def from_env(cls, env: Optional[dict] = None, **kw) -> "MeshClock":
-        """The clock for a mesh-holding job: the minutes `resolve` published (already clamped)."""
+    def from_env(cls, env: Optional[dict] = None, no_node: bool = False, **kw) -> "MeshClock":
+        """The clock for a mesh-holding job (or, `no_node`, a lane of a suite run that starts no node): the minutes
+        `resolve` published (already clamped), clamped again to the cap that applies."""
         e = os.environ if env is None else env
-        return cls(clamp(e.get(DEADLINE_ENV) or None), **kw)
+        return cls(clamp(e.get(DEADLINE_ENV) or None, no_node=no_node), **kw)
 
     def start(self) -> float:
         if self.started is None:

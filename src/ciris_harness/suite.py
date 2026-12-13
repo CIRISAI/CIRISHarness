@@ -17,6 +17,7 @@ A run spec declares suites by name:
         needs: [other]                        # run only when these suites (declared before it) passed
         containers: [qa-postgres, "label=ciris.qa=1"]   # docker containers it starts: stopped and removed after it
         homes: {agent: "{work}/home"}         # the homes it creates, by name: the run's, for fixture_out and teardown
+        cases: harness/m4-cases.json          # its cases, dealt over lanes (lanes.py): {slice} names this lane's
 
 A suite with `legs:` is a PLATFORM suite (platform_leg.py runs it on the app legs, with the same `cmd`, `report`,
 `says`, `timeout_minutes`, `needs`); the mesh job runs only the suites without `legs`.
@@ -28,7 +29,9 @@ suite's own empty directory), `server_bin`, `server_python`, `agent_bin`, `agent
 (from components.install), `server_wheel`, `agent_wheel` (the path of a `kind: wheel` build, which the suite
 installs itself), `topology`, `known_red_flag` (`--include-known-red` when the run asked for it, else
 nothing), `port_lo`, `port_hi`, `seed`, and `nodes` (a JSON file of the nodes the native provider started, when it
-started any). A slot the run has no value for is an error naming it; a slot whose component could not be installed
+started any), `lane` and `lanes` (this lane's number from 1, and how many; 1 and 1 outside lanes), and `slice` (a
+suite with `cases:` only: the path of a JSON list of the case names this lane runs, lanes.py). A slot the run has
+no value for is an error naming it; a slot whose component could not be installed
 makes the suite `unimplemented`, naming why. The process runs in its own process group, registered for teardown,
 with `CIRIS_NODE_IDENTITY_TTL_S` set from the mesh clock, and is stopped at the mesh deadline (an `error`).
 
@@ -82,7 +85,7 @@ FORMATS = ("native", "junit", "json", "agent")
 EXIT = "exit"
 MESH_FORMATS = (*FORMATS, EXIT)
 SUITE_KEYS = {"cmd", "report", "format", "redact", "env", "setup", "cwd", "ports", "says", "timeout_minutes", "needs",
-              "containers", "homes", "outputs", "inputs"}
+              "containers", "homes", "outputs", "inputs", "cases"}
 HOME_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 #: A container a suite starts: a docker name, or every container carrying a label.
 CONTAINER_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}|label=[A-Za-z0-9][A-Za-z0-9_./-]*(?:=[^\s=]+)?)$")
@@ -127,6 +130,8 @@ class Suite:
     #: names of values carried between runners (crossdial.py): published after the suite, waited for before it
     outputs: tuple = ()
     inputs: tuple = ()
+    #: the suite's cases file, relative to the consumer's checkout (lanes.py), or ""
+    cases: str = ""
 
     @property
     def port_range(self) -> Optional[tuple]:
@@ -177,10 +182,18 @@ def validate(name: str, body, where: str = "run spec") -> Suite:
                                               and isinstance(v, str) and v.strip() for k, v in homes.items()):
         raise SuiteError(f"{w}: `homes` maps a name ({HOME_NAME_RE.pattern}, not `roll`) to a path under {{work}}, "
                          f"not {homes!r}")
+    cases = body.get("cases")
+    if cases is not None and (not isinstance(cases, str) or not cases.strip()):
+        raise SuiteError(f"{w}: `cases` is the path of a JSON list of cases in the consumer's checkout, not {cases!r}")
+    uses_slice = any("{slice}" in str(x) for x in [body["cmd"], body.get("report") or "", *setup, *env.values(),
+                                                    *homes.values()])
+    if uses_slice and not cases:
+        raise SuiteError(f"{w}: `{{slice}}` is this lane's share of the suite's `cases`, and the suite declares no "
+                         "`cases`")
     return Suite(name, body["cmd"], body.get("report") or "", body["format"], tuple(red),
                  {k: str(v) for k, v in env.items()}, tuple(setup), str(body.get("cwd") or "."),
                  tuple(ports) if ports else None, float(tm) if tm else None, tuple(needs), tuple(ctrs), dict(homes),
-                 tuple(body.get("outputs") or ()), tuple(body.get("inputs") or ()))
+                 tuple(body.get("outputs") or ()), tuple(body.get("inputs") or ()), str(cases or ""))
 
 
 def from_spec(spec: dict, where: str = "run spec") -> list[Suite]:

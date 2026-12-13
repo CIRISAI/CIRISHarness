@@ -111,3 +111,29 @@ def test_a_mesh_that_ends_first_cancels_the_watchdog():
 def test_the_job_reads_the_minutes_resolve_published():
     assert capped.MeshClock.from_env({capped.DEADLINE_ENV: "35"}).cap.minutes == 35
     assert capped.MeshClock.from_env({}).cap.minutes == 20
+
+
+# ── a suite run that starts no node (H13, lanes.py) ──────────────────────────
+
+def test_a_suite_run_that_starts_no_node_is_clamped_to_330_and_a_mesh_still_to_60():
+    c = capped.clamp(400, no_node=True)
+    assert (c.minutes, c.clamped, c.cap, c.job_timeout_min) == (330, True, 330, 360)
+    assert "clamped to 330 (a suite run that starts no node runs at most 330 minutes)" in c.note
+    assert capped.clamp(120, no_node=True).minutes == 120 and not capped.clamp(330, no_node=True).clamped
+    assert capped.clamp(None, no_node=True).minutes == capped.DEFAULT_MINUTES
+    assert capped.clamp(120).minutes == 60                       # planted: anything that starts a node keeps 60
+    assert capped.clamp(120).as_dict()["cap"] == 60 and capped.clamp(120, no_node=True).as_dict()["cap"] == 330
+    with pytest.raises(capped.CapError, match="duration_minutes"):
+        capped.clamp(0, no_node=True)
+
+
+def test_the_suite_job_literal_bounds_its_bring_up_run_and_teardown():
+    assert capped.SUITE_JOB_TIMEOUT_MIN == 360 and capped.suite_job_timeout_holds()
+    assert capped.SUITE_JOB_TIMEOUT_MIN >= (capped.SUITE_BRINGUP_MINUTES + capped.SUITE_CAP_MINUTES
+                                            + capped.SUITE_TEARDOWN_MINUTES)
+    assert not capped.suite_job_timeout_holds(capped.JOB_TIMEOUT_MIN)   # planted: the mesh job's 120
+
+
+def test_a_lane_reads_the_minutes_resolve_published_under_its_own_cap():
+    assert capped.MeshClock.from_env({capped.DEADLINE_ENV: "200"}, no_node=True).cap.minutes == 200
+    assert capped.MeshClock.from_env({capped.DEADLINE_ENV: "200"}).cap.minutes == 60
