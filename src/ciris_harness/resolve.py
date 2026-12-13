@@ -726,6 +726,12 @@ def summary(out: dict) -> str:
             c, v = a["arms"][arm]["client"], a["arms"][arm]["variant"]
             lines.append(f"- arm {arm.upper()}: client `{c.get('spec')}` -> {c.get('version') or c.get('commit')}"
                          + (f", {' '.join(f'{k}={x}' for k, x in v.items())}" if v else ""))
+        if a.get("aa"):
+            aside = a.get("variant_set_aside") or {}
+            lines.append("- A/A: arm B is arm A's client with no variant, so every difference between the arms is "
+                         "noise between two runs"
+                         + (f"; the spec's variant {' '.join(f'{k}={x}' for k, x in aside.items())} is set aside "
+                            "for this run" if aside else ""))
         lines.append(f"- A/B: seed {a['seed']}; each arm holds its own mesh for {a['minutes_per_arm']} min "
                      f"({a['mesh_minutes']} mesh-minutes across both arms and every leg)")
     for name, d in (out.get("deal") or {}).items():

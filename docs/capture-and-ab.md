@@ -51,6 +51,92 @@ into a `stills` row of its record:
 
 The stills are uploaded as `harness-capture-<leg>`, never under the records.
 
+### Frames and the noise floor
+
+A screen that is not still makes two pictures of the same thing differ: a caret blinks, an animation runs. So
+each still is taken in two frames, 0.4 seconds apart. The first frame is the still. The second is kept beside it
+as `<moment>/<device>.frame2.png`. The share of pixels by which the second frame differs from the first is the
+still's **noise floor**: what moved on that screen with nothing changed.
+
+```yaml
+stills_floor: {frames: 2, interval_s: 0.4}     # the default
+```
+
+- `frames` is 1 to 4. `frames: 1` takes one frame, as before, and measures no floor.
+- `interval_s` is 0 to 2 seconds. Each still holds the run for `(frames - 1) x interval_s`.
+- With three or four frames, the floor is the largest difference between the still and any later frame.
+- A later frame that cannot be taken leaves the still as it is. The floor is then `null`, and `floor_why` names
+  the frame and the reason. The later frames are kept all together or not at all.
+
+The manifest's entry for a still gains:
+
+| member | value |
+|---|---|
+| `frames` | the later frames, each `{path, sha256}`; `[]` when there are none |
+| `floor` | the share of pixels, 0 to 1, or `null` |
+| `floor_why` | why the floor is `null`, else `""` |
+| `mask` | the still's masks, as the spec gave them |
+| `quiet`, `quiet_why` | what the host's `quiet` part did (below) |
+
+When every frame has the still's sha256 the floor is 0 and needs no image library. When they differ, the figure
+needs Pillow. The leg does not install it, so on a leg a still whose frames differ has `floor: null` in the
+manifest, and `floor_why` says so. `ab compare` and `capture sheet` compute the floor again from the frames, where
+Pillow is.
+
+**What the floor does not catch.** Two frames 0.4 seconds apart catch a blinking caret and a running animation.
+They do not catch:
+
+- a slow fade or a slow scroll, which moves too little in 0.4 seconds;
+- a caret whose blink falls outside the two frames. A caret that changes every half second changes between two
+  frames 0.4 seconds apart about four times in five. `frames: 3` spans a whole blink and always sees it;
+- a difference in data: a clock, a generated name, a list in another order. That does not move within one arm. It
+  differs between the arms every time and reads as a change. Use a mask for it, or an A/A run to see it.
+
+### Masks
+
+A still may name rectangles to leave out of every pixel figure, the noise floor and the A/B difference alike:
+
+```yaml
+stills:
+  - name: you_step
+    device: app
+    after: 3
+    mask:
+      - {x: 0.08, y: 0.31, w: 0.84, h: 0.06, why: "the name field: its caret blinks"}
+      - {x: 0, y: 0, w: 1, h: 0.04, why: "the status bar's clock"}
+```
+
+`x`, `y`, `w` and `h` are fractions of the image, from 0 to 1, measured from the top left. A figure is then the
+share of the pixels outside the masks. A pixel a mask touches is masked. Resolve refuses, by name:
+
+- a `mask` that is not a list, or has more than 8 rectangles;
+- a rectangle with an unknown member, or a `x`, `y`, `w` or `h` that is not a number from 0 to 1;
+- a rectangle with no area (`w` or `h` of 0), or one that reaches past the image (`x + w` or `y + h` over 1);
+- a rectangle with no `why`, or a `why` longer than one line of 200 characters.
+
+The masks are in the manifest, in the comparison record, and on both pages: drawn over the still and listed with
+their reasons, so a reader knows what was not compared. Masks that cover the whole still leave no figure, and the
+record says so. A mask is a rectangle in the image. Test tags resolved to their bounds are not built.
+
+### The host's `quiet` part
+
+A host may register `quiet`, to make the app hold still while it is photographed:
+
+```python
+def quiet(device: str, screen):
+    ...                       # in test mode: freeze animations, hide the caret
+    return restore            # a callable or a context manager, called after the frames; or None
+```
+
+The camera calls it before a still's frames and undoes it after the last one. A quiet hook never costs a still:
+
+| `quiet` in the manifest | when |
+|---|---|
+| `absent` | the host registers no `quiet` part. Nothing happens. |
+| `applied` | the part ran and was undone. |
+| `error` | the part raised, its undo raised, or it returned something that cannot be undone. `quiet_why` has the text. The still is taken all the same. |
+| `not called` | the device is not driven by this process. |
+
 ## A/B
 
 Two arms of one run spec, on every platform leg:
@@ -82,13 +168,25 @@ Resolve refuses, by name:
 
 - no platform legs (the arms are clients);
 - a mode other than `run` or `scene`;
-- an arm B that resolves to arm A (the same client and no variant);
+- an arm B that resolves to arm A (the same client and no variant), unless it is asked for as `ab: aa` (below);
 - a variant that is not `CIRIS_VARIANT_<NAME>=<value>`, a name given twice, or more than 16;
 
 The cap is on how long one mesh is held: 20 minutes by default, at most 60. Each arm's legs are held to it like any
 other leg, and nothing is halved. Five platform legs already hold their nodes side by side; an arm is more legs. What
 doubles is the cost, so the resolve summary states it: both arms' clients, the seed, and the total mesh-minutes
 (minutes x 2 arms x legs).
+
+### A/A: the same client twice
+
+`ab: aa` runs arm A's client in both arms, with no variant. Nothing differs between the arms except the two runs,
+so every difference in the comparison is noise between runs: timing, data that is drawn fresh, runner variance.
+The noise floor measures one arm against itself 0.4 seconds later. An A/A run measures one run against another.
+
+- The plan, the comparison record (`"aa": true`) and the page ("A/A comparison") are labelled.
+- `ab: aa` as an input over a spec that names a variant runs that spec as A/A. The spec's variant is set aside,
+  and the resolve summary and the plan (`variant_set_aside`) say which.
+- `aa` with a variant beside it (the `ab_variant` input, or `ab: {client: aa, variant: ...}` in the spec) is
+  refused by name.
 
 ### How arm B's client gets built
 
@@ -130,6 +228,19 @@ Per moment it gives:
   it. If that install fails, the figures are null and the record says why. Stills of different sizes
   have no figure, and say so.
 - a still missing from an arm: which arm, and the manifest's reason.
+- each arm's noise floor (`a.floor`, `b.floor`), computed here from the arm's frames;
+- `floor`: the larger of the two arms' floors, or `null` when either is unknown. `floor_why` names the arm and
+  the reason;
+- `beyond_noise`: `true` when `pixel_diff` is more than 1.5 times `floor`, `false` when it is not, `null` when
+  `pixel_diff` or `floor` is unknown. When no compared pixel differs it is `false`, with or without a floor. The
+  margin and the rule are in the record's `noise` member;
+- `mask`: the moment's masks. Every figure above leaves them out.
+
+A capture taken before there were frames has no second frame. Its moments compare as they did, with
+`floor: null`, `floor_why: "arm a: no second frame; arm b: no second frame"` and `beyond_noise: null`.
+
+`beyond_noise` is a reading aid, not a verdict. It never changes the run's verdict, and it has the floor's
+limits: `true` can still be a difference in data, and `false` can hide a change smaller than the noise beside it.
 
 ### The verdict
 
@@ -151,7 +262,9 @@ A sample, trimmed:
           "arms": {"a": {"client": {"spec": "pin", "version": "0.6.9"}, "variant": {}},
                    "b": {"client": {"spec": "sha:3f2a9c1", "version": "3f2a9c1e0b7d"},
                          "variant": {"CIRIS_VARIANT_ONBOARDING": "refactor"}}}},
+ "aa": false,
  "pixel_diff": {"library": "Pillow 13.0.0", "why": ""},
+ "noise": {"margin": 1.5, "rule": "beyond_noise is true when pixel_diff is more than 1.5 times the floor ..."},
  "platforms": {"android": {
    "verdict": "fail", "problems": [],
    "arms": {"a": {"verdict": "pass", "destination": {"name": "new_id", "reached": true, "steps": 28, "seconds": 41.7}},
@@ -159,19 +272,35 @@ A sample, trimmed:
    "plan": {"same": true, "a_steps": 28, "b_steps": 28, "diff": []},
    "moments": [
     {"name": "you_step", "device": "app", "differ": true, "pixel_diff": 0.183,
-     "a": {"sha256": "6401fc…", "status": "pass"}, "b": {"sha256": "9be20a…", "status": "pass"}},
-    {"name": "done", "device": "app", "differ": null, "pixel_diff": null,
+     "floor": 0.002, "floor_why": "", "beyond_noise": true,
+     "mask": [{"x": 0.08, "y": 0.31, "w": 0.84, "h": 0.06, "why": "the name field: its caret blinks"}],
+     "a": {"sha256": "6401fc…", "status": "pass", "frames": 2, "floor": 0.002, "floor_why": "", "quiet": "absent"},
+     "b": {"sha256": "9be20a…", "status": "pass", "frames": 2, "floor": 0.0, "floor_why": "", "quiet": "absent"}},
+    {"name": "done", "device": "app", "differ": null, "pixel_diff": null, "beyond_noise": null,
+     "floor": null, "floor_why": "arm b: the still is missing", "mask": [],
      "why": "missing in arm b: b: error (step 28 never ran on device app)",
-     "a": {"sha256": "5eb794…", "status": "pass"}, "b": {"sha256": null, "status": "error"}}]}}
+     "a": {"sha256": "5eb794…", "status": "pass", "frames": 2, "floor": 0.0, "floor_why": ""},
+     "b": {"sha256": null, "status": "error", "frames": 0, "floor": null, "floor_why": "the still is missing"}}]}}
 }
 ```
 
 ### The page
 
 `index.html` is one file. It has no external assets: the stills are embedded, up to 40 MB, and linked beside it
-past that (the page says so). Each moment shows arm A and arm B side by side, with its caption, both hashes, and
-"identical", "differs: 18.30% of pixels", or why a still is missing. It reads on a phone and follows the reader's
-light or dark setting.
+past that (the page says so). Each moment shows arm A and arm B side by side, with its caption, both hashes and
+each arm's own noise floor. Its heading says one of:
+
+- "identical";
+- "differs: 18.30% of pixels (noise floor 0.20%)", a difference beyond the noise;
+- "4.43% of pixels, within the noise floor (4.60%)";
+- "differs: 4.43% of pixels (noise floor unknown: ...)", when there is no floor to read it against;
+- "the files differ, and no compared pixel does", when the only difference is under a mask or in the file's
+  metadata;
+- why a still is missing.
+
+A moment's masks are drawn over both stills and listed with their reasons. A quiet hook that broke is named under
+its still. The page states the rule and what the floor does not catch. The step summary counts the moments on each
+side of the floor. The page reads on a phone and follows the reader's light or dark setting.
 
 ## A worked example: the client's UX refactor
 
@@ -311,7 +440,10 @@ Every capture leaves two things in the leg's capture directory:
   starts and ends, stills, each step's end, and clip starts and stops, all on one clock. An editor can import the
   CSV.
 - **The contact sheet**, `contact.html`: every still as a tile (name, device, step, display name, caption, or why it
-  is missing), the clips, and the cut list. It is self-contained like the A/B page.
+  is missing), the clips, and the cut list. A still taken in several frames says its noise floor, or why there is
+  none. On a leg, frames that differ have none, because Pillow is not installed there; run `capture sheet` again
+  where it is. A still's masks are drawn on it and listed, and a quiet hook that broke is named. The sheet is
+  self-contained like the A/B page.
 
 `ciris-harness capture sheet --dir <capture dir>` makes them for any capture directory. Editing is not the
 harness's job.
@@ -330,13 +462,15 @@ Titles, music and the edit are not the harness's job.
 
 ## What your host registers
 
-All optional. A part that is missing makes what needs it `unimplemented`, by name.
+All optional. A part that is missing makes what needs it `unimplemented`, by name. The exception is `quiet`:
+without it nothing happens, the stills are taken as they are, and the manifest says `quiet: "absent"`.
 
 ```python
 harness_ports.register(
     "CIRISClient",
     screen=...,                                  # as today
     still=lambda device, screen, path: bool,     # a still of a Screen without screenshot()
+    quiet=lambda device, screen: restore,        # hold the app still for a still's frames; restore() undoes it
     record=lambda device, screen, path: rec,     # rec.stop() -> bool
     display_name=lambda device, screen, name: bool,
     platform=...,                                # as today
@@ -348,11 +482,22 @@ harness_ports.register(
 The tests drive every rule above with fakes: a fake host, fake legs and subprocesses, fake recorders, a fake image
 library, fake media fetches and a fake card planner. These parts have not run against a real app yet:
 
-- the real `still`, `record` and `display_name` parts (CIRISClient's host adapter);
+- the real `still`, `record`, `display_name` and `quiet` parts (CIRISClient's host adapter). No host registers
+  `quiet` yet;
 - an arm B client built from `HARNESS_CLIENT_TREE` on a runner;
-- Pillow's figure on real screenshots (the fake answers the same calls Pillow does);
+- the noise floor, the masks and `beyond_noise` on real screenshots. Every frame, floor and mask in the tests is a
+  fake screen read by a fake image library that answers the calls Pillow does. One test runs the masked figure on
+  Pillow itself, over two generated images, and is skipped where Pillow is not installed, which includes this
+  repository's CI. The 0.4 second interval and the margin of 1.5 are chosen, not measured: no run has yet shown
+  that a real caret or animation lands within them;
+- an A/A run on real runners (`ab: aa` is tested in `resolve` and in the comparison, over fake legs);
+- whether a second frame's wait disturbs a real scene's pacing or a clip;
 - the workflow's new steps on GitHub, including a scene across two real runners and the issue mailbox under a real
   token (the coordinator, worker and barrier are tested over an in-memory mailbox).
+
+The pixel difference between two arms has run on real screenshots once: CIRISClient's first A/B run (Linux,
+harness v0.5.1, Pillow 13.0.0). That run compared two arms that draw the same thing and reported 4.43% at one
+moment, which is why the noise floor exists (CIRISHarness#28).
 
 The scene planner has also run on CIRISClient's real cards: `scene plan` cut the two-phone example above into its
 beats, and refused a misspelt act with the list of real ones.

@@ -220,8 +220,10 @@ A mesh started in CI reaches real networks, so every mesh has a time limit:
 - Every node is started with an identity that expires shortly after the limit, so a node that escapes teardown
   cannot linger on the network.
 - Teardown always runs, even when the run failed or was cancelled.
-- One mesh per repository runs at a time. Others wait in a queue. A run in mode `gate` or `plan` holds no mesh and
-  does not wait.
+- One mesh per repository runs at a time, and **only one more run can wait**. A newer dispatch replaces the run
+  that is waiting, which ends `cancelled` with no failing step. Serialize dispatches
+  ([docs/reference.md](docs/reference.md#concurrency-one-mesh-runs-and-only-one-run-waits)). A run in mode `gate`
+  or `plan` holds no mesh and does not wait.
 - A suite run that starts no node of its own holds no mesh either (`mode: suite`, `server: none` and no topology,
   as workflow INPUTS). It is capped at **330 minutes** and runs on `lanes: <n>` runners at once (1 to 32). There are
   two kinds:

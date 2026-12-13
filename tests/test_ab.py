@@ -1,7 +1,10 @@
 """A/B (#4 item 2): two arms of one spec, same server and seed, each its own platform leg; the two together held to
 the cap; arm B's client and variant handed to the consumer's host through the job's environment; the comparison
 record (per moment, per arm, the plans) and its page; the verdict the worse arm. Fakes: component reads, the
-legs' records and stills (written as the real leg and camera write them), and an image library."""
+legs' records and stills (written as the real leg and camera write them), and an image library.
+
+Noise and change (CIRISHarness#28): each arm's floor from its second frame, the moment's floor the larger, and
+`beyond_noise` by the stated margin; masks left out of every figure and shown; `ab: aa`, arm A twice."""
 
 from __future__ import annotations
 
@@ -133,11 +136,45 @@ def test_the_spec_may_name_arm_b(consumer):
     ({"ab": "v0.6.9", "platforms": "none"}, "this run has no `platforms`"),
     ({"ab": "v0.6.9", "mode": "suite"}, "ab compares card runs"),
     ({"ab": "pin"}, "arm B is arm A"),
+    ({"ab": "pin"}, "(`ab: aa` asks for that on purpose"),
     ({"ab": "nightly"}, "client 'nightly' is not a form client takes"),
+    ({"ab": "aa", "ab_variant": "CIRIS_VARIANT_X=1"}, "`aa` is arm A twice, to measure the noise between two runs; "
+                                                       "it takes no variant (CIRIS_VARIANT_X=1)"),
+    ({"ab": "aa", "platforms": "none"}, "this run has no `platforms`"),
 ])
 def test_what_an_a_b_run_cannot_do_is_refused_by_name(consumer, inputs, want):
     with pytest.raises((r.ResolveFailure, c.ResolveError), match=re.escape(want)):
         go(consumer, **inputs)
+
+
+def test_aa_is_arm_a_twice_asked_for_by_name(consumer):
+    out = go(consumer, ab="aa", seed="42", platforms="linux")
+    a, b = out["platform"]
+    assert (a["name"], b["name"]) == ("linux-a", "linux-b") and a["client"] == b["client"]
+    assert a["variant"] == b["variant"] == {} and a["seed"] == b["seed"] == "42"
+    assert out["ab"]["aa"] is True and out["ab"]["mesh_minutes"] == 40 and out["ab"]["variant_set_aside"] == {}
+    assert "- A/A: arm B is arm A's client with no variant" in r.summary(out) and "set aside" not in r.summary(out)
+    plain = go(consumer, ab="v0.6.9")
+    assert plain["ab"]["aa"] is False and "variant_set_aside" not in plain["ab"] and "A/A" not in r.summary(plain)
+    (consumer / "runs" / "aa.yaml").write_text(yaml.safe_dump({**SPEC, "run": "aa", "ab": "aa"}), encoding="utf-8")
+    assert go(consumer, spec="aa", platforms="linux")["ab"]["aa"] is True, "the spec may ask for it too"
+
+
+def test_an_aa_input_runs_an_a_b_spec_as_a_a_and_says_which_variant_it_set_aside(consumer):
+    (consumer / "runs" / "ab.yaml").write_text(yaml.safe_dump({**SPEC, "run": "ab", "ab": {
+        "client": "v0.6.9", "variant": "CIRIS_VARIANT_X=1"}}), encoding="utf-8")
+    out = go(consumer, spec="ab", ab="aa", platforms="linux")
+    a, b = out["platform"]
+    assert a["client"] == b["client"] and b["variant"] == {} and "CIRIS_VARIANT_X" not in ab.leg_env(b)
+    assert out["ab"]["aa"] is True and out["ab"]["variant_set_aside"] == {"CIRIS_VARIANT_X": "1"}
+    assert "the spec's variant CIRIS_VARIANT_X=1 is set aside for this run" in r.summary(out)
+    for name, body in (("both", {"client": "aa", "variant": "CIRIS_VARIANT_X=1"}), ("plain", "aa")):
+        (consumer / "runs" / f"{name}.yaml").write_text(yaml.safe_dump({**SPEC, "run": name, "ab": body}),
+                                                        encoding="utf-8")
+    with pytest.raises(r.ResolveFailure, match=re.escape("it takes no variant (CIRIS_VARIANT_X=1)")):
+        go(consumer, spec="both", platforms="linux")
+    with pytest.raises(r.ResolveFailure, match=re.escape("it takes no variant (CIRIS_VARIANT_Y=2)")):
+        go(consumer, spec="plain", ab_variant="CIRIS_VARIANT_Y=2", platforms="linux")
 
 
 def test_each_arm_is_held_to_the_per_mesh_cap_like_any_leg_and_the_total_is_stated(consumer):
@@ -212,9 +249,11 @@ def png(tag: str) -> bytes:
 
 
 def write_arm(root: Path, platform: str, arm: str, verdict="pass", stills=None, plan_values=("x",), steps=3,
-              manifest=True, first_run=True):
+              manifest=True, first_run=True, second=None, mask=None, quiet=None):
     """An arm's artifacts as the workflow downloads them: records/<artifact>/{platform,first_run}-<p>.json and
-    capture/harness-capture-<leg>/stills/{manifest.json,<moment>/<device>.png}."""
+    capture/harness-capture-<leg>/stills/{manifest.json,<moment>/<device>.png}. `second` maps a moment to its second
+    frame's content (as the camera writes it since #28); a moment not in it is a manifest from before there were
+    frames. `mask` maps a moment to its masks; `quiet` is (state, why) on every row."""
     leg = f"{platform}-{arm}"
     rd = root / "records" / f"harness-records-platform-{leg}"
     rd.mkdir(parents=True)
@@ -242,6 +281,14 @@ def write_arm(root: Path, platform: str, arm: str, verdict="pass", stills=None, 
         f.write_bytes(png(content))
         rows.append({"name": name, "device": "app", "status": "pass", "why": "", "path": f"{name}/app.png",
                      "sha256": hashlib.sha256(png(content)).hexdigest(), "step": 1, "caption": f"the {name} screen"})
+        if name in (second or {}):
+            (sd / name / "app.frame2.png").write_bytes(png(second[name]))
+            rows[-1]["frames"] = [{"path": f"{name}/app.frame2.png",
+                                   "sha256": hashlib.sha256(png(second[name])).hexdigest()}]
+        if name in (mask or {}):
+            rows[-1]["mask"] = mask[name]
+        if quiet:
+            rows[-1]["quiet"], rows[-1]["quiet_why"] = quiet
     if manifest:
         sd.mkdir(parents=True, exist_ok=True)
         (sd / "manifest.json").write_text(json.dumps({"stills": rows}), encoding="utf-8")
@@ -254,9 +301,17 @@ class FakeImage:
     def convert(self, mode):
         return self
 
+    def paste(self, value, box):
+        """Pillow's paste of a colour into (left, upper, right, lower): one row of pixels here."""
+        self.data = bytes(value if box[0] <= i < box[2] and box[1] < box[3] else x for i, x in enumerate(self.data))
+
+    def histogram(self):
+        return [self.data.count(0), self.data.count(1)] + [0] * 254
+
 
 class FakePil:
-    """Image.open / ImageChops.difference / .histogram, as Pillow answers them, over 4 'pixels' = the last 4 bytes."""
+    """Image.open / ImageChops.difference / .paste / .histogram, as Pillow answers them, over 4 'pixels' = the last
+    4 bytes."""
 
     class Image:
         @staticmethod
@@ -267,10 +322,7 @@ class FakePil:
     class ImageChops:
         @staticmethod
         def difference(a, b):
-            diff = [0 if x == y else 1 for x, y in zip(a.data, b.data)]
-            img = FakeImage(b"")
-            img.histogram = lambda: [diff.count(0)] + [diff.count(1)] + [0] * 254
-            return img
+            return FakeImage(bytes(0 if x == y else 1 for x, y in zip(a.data, b.data)))
 
     lib = (Image, ImageChops, "Pillow (fake)")
 
@@ -303,6 +355,129 @@ def test_stills_of_different_sizes_have_no_figure_and_say_so(tmp_path):
     (m,) = ab.compare(ab.discover(tmp_path / "records", tmp_path / "capture"),
                       lib=FakePil.lib)["platforms"]["linux"]["moments"]
     assert m["pixel_diff"] is None and "different sizes (4x1 and 8x1)" in m["why"]
+
+
+# ─── noise and change ────────────────────────────────────────────────────────
+
+def moments_of(tmp_path, lib=FakePil.lib, plan=None):
+    doc = ab.compare(ab.discover(tmp_path / "records", tmp_path / "capture"), plan=plan, lib=lib)
+    return doc, {m["name"]: m for m in doc["platforms"]["linux"]["moments"]}
+
+
+def test_a_difference_is_read_against_the_larger_of_the_two_arms_floors(tmp_path):
+    # caret: one pixel blinks in arm A, and the arms differ by that pixel. changed: both arms are still and differ.
+    write_arm(tmp_path, "linux", "a", stills={"caret": "AAAA", "changed": "AAAA", "same": "AAAA"},
+              second={"caret": "AAAB", "changed": "AAAA", "same": "AAAA"})
+    write_arm(tmp_path, "linux", "b", stills={"caret": "AAAB", "changed": "BBAA", "same": "AAAA"},
+              second={"caret": "AAAB", "changed": "BBAA", "same": "AAAA"})
+    doc, m = moments_of(tmp_path)
+    c = m["caret"]
+    assert (c["pixel_diff"], c["floor"], c["beyond_noise"]) == (0.25, 0.25, False)
+    assert (c["a"]["floor"], c["b"]["floor"], c["a"]["frames"], c["floor_why"]) == (0.25, 0.0, 2, "")
+    assert (m["changed"]["pixel_diff"], m["changed"]["floor"], m["changed"]["beyond_noise"]) == (0.5, 0.0, True)
+    assert (m["same"]["differ"], m["same"]["pixel_diff"], m["same"]["beyond_noise"]) == (False, 0.0, False)
+    assert doc["noise"] == {"margin": 1.5, "rule": ab.NOISE_RULE} and "1.5 times the floor" in ab.NOISE_RULE
+    assert ab.noise_counts(doc) == {"identical": 1, "within": 1, "beyond": 1, "unknown": 0}
+    text = ab.write(doc, tmp_path / "ab")[1].read_text(encoding="utf-8")
+    assert "25.00% of pixels, within the noise floor (25.00%)" in text
+    assert "differs: 50.00% of pixels (noise floor 0.00%)" in text and text.count(">identical<") == 1
+    assert "noise floor 25.00%</div>" in text, "each arm's own floor under its still"
+    assert "does not catch a slow fade or a difference in the data" in text
+
+
+def test_beyond_noise_is_more_than_the_margin_times_the_floor():
+    assert ab.NOISE_MARGIN == 1.5
+    assert ab.beyond_noise(0.30, 0.20) is False, "exactly the margin is within it"
+    assert ab.beyond_noise(0.31, 0.20) is True
+    assert ab.beyond_noise(0.0443, 0.046) is False and ab.beyond_noise(0.183, 0.002) is True, "the issue's two"
+    assert ab.beyond_noise(0.001, 0.0) is True, "a still screen has no noise to hide a difference in"
+    assert ab.beyond_noise(0.0, None) is False, "no compared pixel differs: nothing to read against a floor"
+    assert ab.beyond_noise(0.1, None) is None and ab.beyond_noise(None, 0.1) is None
+
+
+def test_a_manifest_from_before_there_were_frames_compares_as_it_did_with_no_floor(tmp_path):
+    write_arm(tmp_path, "linux", "a", stills={"done": "AAAA"})
+    write_arm(tmp_path, "linux", "b", stills={"done": "AAAB"})
+    doc, m = moments_of(tmp_path)
+    d = m["done"]
+    assert (d["differ"], d["pixel_diff"], d["why"]) == (True, 0.25, ""), "as before"
+    assert (d["floor"], d["beyond_noise"], d["mask"]) == (None, None, [])
+    assert d["floor_why"] == "arm a: no second frame; arm b: no second frame"
+    assert (d["a"]["floor"], d["a"]["floor_why"], d["a"]["frames"]) == (None, "no second frame", 1)
+    assert ab.noise_counts(doc)["unknown"] == 1
+    text = ab.write(doc, tmp_path / "ab")[1].read_text(encoding="utf-8")
+    assert ("differs: 25.00% of pixels (noise floor unknown: arm a: no second frame; arm b: no second frame)"
+            in text)
+
+
+def test_one_arm_without_a_floor_leaves_the_moment_without_one(tmp_path):
+    write_arm(tmp_path, "linux", "a", stills={"done": "AAAA"}, second={"done": "AAAA"})
+    write_arm(tmp_path, "linux", "b", stills={"done": "AAAB"})
+    _, m = moments_of(tmp_path)
+    d = m["done"]
+    assert (d["a"]["floor"], d["b"]["floor"], d["floor"], d["beyond_noise"]) == (0.0, None, None, None)
+    assert d["floor_why"] == "arm b: no second frame"
+
+
+def test_without_an_image_library_a_floor_whose_frames_differ_is_null_and_says_why(tmp_path):
+    write_arm(tmp_path, "linux", "a", stills={"done": "AAAA"}, second={"done": "AAAB"})
+    write_arm(tmp_path, "linux", "b", stills={"done": "BBBB"}, second={"done": "BBBB"})
+    _, m = moments_of(tmp_path, lib=())
+    d = m["done"]
+    assert (d["pixel_diff"], d["floor"], d["beyond_noise"]) == (None, None, None)
+    assert d["b"]["floor"] == 0.0, "equal hashes need no library"
+    assert d["floor_why"] == "arm a: no image library (Pillow) could be imported where the comparison ran"
+
+
+LAST = {"x": 0.75, "y": 0, "w": 0.25, "h": 1, "why": "the <caret> in the name field"}
+
+
+def test_a_mask_is_left_out_of_both_figures_and_the_page_draws_and_lists_it(tmp_path):
+    write_arm(tmp_path, "linux", "a", stills={"caret": "AAAA", "more": "AAAA"},
+              second={"caret": "AAAB", "more": "AAAA"}, mask={"caret": [LAST], "more": [LAST]})
+    write_arm(tmp_path, "linux", "b", stills={"caret": "AAAB", "more": "ABAB"},
+              second={"caret": "AAAB", "more": "ABAB"}, mask={"caret": [LAST], "more": [LAST]})
+    doc, m = moments_of(tmp_path)
+    c = m["caret"]
+    assert (c["differ"], c["pixel_diff"], c["floor"], c["beyond_noise"], c["mask"]) == (True, 0.0, 0.0, False, [LAST])
+    assert c["a"]["floor"] == 0.0, "arm A's blinking pixel is under the mask, so its floor leaves it out too"
+    assert (m["more"]["pixel_diff"], m["more"]["beyond_noise"]) == (round(1 / 3, 6), True), "1 of 3 compared pixels"
+    text = ab.write(doc, tmp_path / "ab")[1].read_text(encoding="utf-8")
+    assert "the files differ, and no compared pixel does (the difference is under a mask)" in text
+    assert text.count("Not compared (1 masked region): the &lt;caret&gt; in the name field "
+                      "(x 0.75, y 0, w 0.25, h 1).") == 2
+    assert text.count('<span class="mask" title="the &lt;caret&gt; in the name field" '
+                      'style="left:75%;top:0%;width:25%;height:100%"></span>') == 4, "on both arms' stills"
+    assert "<caret>" not in text
+
+
+def test_masks_only_one_arm_s_manifest_names_are_still_left_out(tmp_path):
+    write_arm(tmp_path, "linux", "a", stills={"done": "AAAA"}, mask={"done": [LAST]})
+    write_arm(tmp_path, "linux", "b", stills={"done": "AAAB"})
+    _, m = moments_of(tmp_path)
+    assert (m["done"]["mask"], m["done"]["pixel_diff"]) == ([LAST], 0.0)
+
+
+def test_a_quiet_hook_that_broke_is_on_the_page_beside_its_still(tmp_path):
+    write_arm(tmp_path, "linux", "a", stills={"done": "AAAA"}, quiet=("error", "RuntimeError: no <hooks>"))
+    write_arm(tmp_path, "linux", "b", stills={"done": "AAAB"}, quiet=("applied", ""))
+    doc, m = moments_of(tmp_path)
+    assert (m["done"]["a"]["quiet"], m["done"]["b"]["quiet"]) == ("error", "applied")
+    text = ab.write(doc, tmp_path / "ab")[1].read_text(encoding="utf-8")
+    assert text.count("quiet: error (RuntimeError: no &lt;hooks&gt;)") == 1
+
+
+def test_an_a_a_run_s_record_and_page_are_labelled(tmp_path, capsys):
+    write_arm(tmp_path, "linux", "a", stills={"done": "AAAA"}, second={"done": "AAAA"})
+    write_arm(tmp_path, "linux", "b", stills={"done": "AAAB"}, second={"done": "AAAB"})
+    doc, _ = moments_of(tmp_path, plan={"aa": True, "seed": "1", "minutes_per_arm": 20, "arms": {}})
+    assert doc["aa"] is True
+    text = ab.write(doc, tmp_path / "ab")[1].read_text(encoding="utf-8")
+    assert "<title>A/A comparison</title>" in text and "<h1>A/A comparison" in text and "A/B" not in text
+    assert "both arms are the same client with no variant" in text
+    doc, _ = moments_of(tmp_path, plan={"seed": "1", "minutes_per_arm": 20, "arms": {}})
+    text = ab.write(doc, tmp_path / "ab2")[1].read_text(encoding="utf-8")
+    assert doc["aa"] is False and "<title>A/B comparison</title>" in text and "A/A" not in text
 
 
 def test_an_arm_that_failed_does_not_hide_the_other_and_the_verdict_is_the_worse(tmp_path):
@@ -372,6 +547,27 @@ def test_the_command_reads_resolve_s_record_and_writes_into_the_records(tmp_path
                     "--out", str(tmp_path / "ab"), "--into", str(tmp_path / "records" / "ab")]) == 0
     doc = json.loads((tmp_path / "records" / "ab" / ab.RECORD).read_text(encoding="utf-8"))
     assert doc["plan"]["arms"]["b"]["client"]["version"] == "v0.6.9" and doc["verdict"] == "pass"
+
+
+def test_the_command_s_line_counts_the_moments_on_each_side_of_the_floor(tmp_path, consumer, capsys, monkeypatch):
+    monkeypatch.setattr(ab.st, "image_lib", lambda: FakePil.lib)
+    write_arm(tmp_path, "linux", "a", stills={"caret": "AAAA", "changed": "AAAA", "old": "AAAA"},
+              second={"caret": "AAAB", "changed": "AAAA"})
+    write_arm(tmp_path, "linux", "b", stills={"caret": "AAAB", "changed": "BBAA", "old": "AAAB"},
+              second={"caret": "AAAB", "changed": "BBAA"})
+    rd = tmp_path / "records" / "harness-records-resolve"
+    rd.mkdir()
+    (rd / "resolve.json").write_text(json.dumps(r.record(go(consumer, ab="aa", platforms="linux", capture="stills"),
+                                                         None, {})), encoding="utf-8")
+    summary = tmp_path / "summary.md"
+    assert ab.main(["compare", "--records", str(tmp_path / "records"), "--capture", str(tmp_path / "capture"),
+                    "--out", str(tmp_path / "ab"), "--summary", str(summary)]) == 0
+    line = capsys.readouterr().out
+    assert line.startswith("A/A: pass; moments: 0 identical, 1 within the noise floor, 1 beyond it, 1 that differ "
+                           "with no floor to read them against; page ")
+    assert summary.read_text(encoding="utf-8").startswith("## harness: A/A\n\n")
+    doc = json.loads((tmp_path / "ab" / ab.RECORD).read_text(encoding="utf-8"))
+    assert doc["aa"] is True and doc["pixel_diff"]["library"] == "Pillow (fake)"
 
 
 # ─── the workflow ────────────────────────────────────────────────────────────

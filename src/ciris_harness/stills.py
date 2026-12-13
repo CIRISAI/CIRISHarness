@@ -18,12 +18,33 @@ writes nothing is an `error`; a moment whose step never ran is an `error`. Nothi
 THE MANIFEST (`<record>.stills/manifest.json`): every moment with its name, device, the step it followed, the file,
 its sha256, its status and why, the caption, and the device's display name as the run spec set it (applied in the
 app later; run_spec.display_names says why not yet). Stills are stored as `<moment>/<device>.png`.
+
+THE NOISE FLOOR (CIRISHarness#28). A screen that is not still (a blinking caret, a running animation) makes two
+pictures of the same thing differ. So each still is taken `stills_floor.frames` times (default 2, `interval_s` 0.4
+apart; `frames: 1` turns it off). The first frame is the still. The later ones are kept beside it
+(`<moment>/<device>.frame2.png`) and listed with their sha256 under `frames`. The moment's `floor` is the largest
+share of pixels by which a later frame differs from the still: 0.0 when every frame has the still's hash, a figure
+when an image library (Pillow) can be imported where the still is taken, else null with `floor_why`. `ab compare`
+and `capture sheet` compute it again from the frames (`floor_of`), where Pillow is. A later frame that cannot be
+taken leaves the still as it is and the floor null, saying why. What a floor from two frames 0.4 s apart does not
+catch is in docs/capture-and-ab.md.
+
+MASKS. A still may name up to MASK_MAX rectangles, `mask: [{x, y, w, h, why}]`, in fractions of the image. They are
+left out of every pixel figure (`pixel_difference`), the floor's and an A/B comparison's, and the manifest carries
+them so a page can show what was not compared.
+
+QUIET. A host may register a `quiet` part, `quiet(device, Screen) -> restore` (a callable, a context manager, or
+None): called before a still's frames and undone after them. It is where an app in test mode freezes its animations
+and hides its caret. The manifest's `quiet` is `absent` (no part), `applied`, `error` (with `quiet_why`; the still
+is taken all the same), or `not called` (the device is not driven by this process).
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
+import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +53,15 @@ from typing import Callable, Optional
 from ciris_harness import harness_ports as ports
 
 MANIFEST = "manifest.json"
+#: The frames of one still: how many, and the seconds between them (the run spec's `stills_floor`).
+FLOOR_DEFAULT = {"frames": 2, "interval_s": 0.4}
+FLOOR_FRAMES_MAX = 4
+FLOOR_INTERVAL_MAX_S = 2.0
+#: The most rectangles one still may mask.
+MASK_MAX = 8
+MASK_KEYS = ("x", "y", "w", "h", "why")
+NO_SECOND_FRAME = "no second frame"
+NO_IMAGE_LIB = "no image library (Pillow) could be imported where the comparison ran"
 
 
 @dataclass(frozen=True)
@@ -40,11 +70,98 @@ class Moment:
     device: str
     after: object = "end"        # a step number, or "end"
     caption: str = ""
+    mask: tuple = ()             # rectangles left out of every pixel figure: {x, y, w, h, why}
 
 
 def moments(spec: dict) -> list[Moment]:
     """The run spec's `stills` (already validated by run_spec.validate)."""
-    return [Moment(s["name"], s["device"], s.get("after", "end"), s.get("caption", "")) for s in spec.get("stills") or []]
+    return [Moment(s["name"], s["device"], s.get("after", "end"), s.get("caption", ""),
+                   tuple(dict(m) for m in s.get("mask") or ())) for s in spec.get("stills") or []]
+
+
+def floor_settings(spec: Optional[dict]) -> dict:
+    """The run spec's `stills_floor` over the defaults: {frames, interval_s} (validated by run_spec.validate)."""
+    return {**FLOOR_DEFAULT, **((spec or {}).get("stills_floor") or {})}
+
+
+# ─── pixel figures: the share of pixels that differ, outside the masks ───────
+
+def image_lib():
+    """Pillow, when it can be imported (optional; never a dependency of this package)."""
+    try:
+        img, chops = importlib.import_module("PIL.Image"), importlib.import_module("PIL.ImageChops")
+        return img, chops, f"Pillow {getattr(importlib.import_module('PIL'), '__version__', '?')}"
+    except Exception:  # noqa: BLE001 — absent or broken, either way there is no figure
+        return None
+
+
+def mask_boxes(mask, width: int, height: int) -> list[tuple]:
+    """Each mask as a pixel box (left, top, right, bottom), rounded outward: a pixel a mask touches is masked."""
+    out = []
+    for m in mask or ():
+        box = (max(0, math.floor(round(m["x"] * width, 6))), max(0, math.floor(round(m["y"] * height, 6))),
+               min(width, math.ceil(round((m["x"] + m["w"]) * width, 6))),
+               min(height, math.ceil(round((m["y"] + m["h"]) * height, 6))))
+        if box[2] > box[0] and box[3] > box[1]:
+            out.append(box)
+    return out
+
+
+def boxes_area(boxes: list) -> int:
+    """The pixels the boxes cover together; a pixel under two boxes counts once."""
+    xs = sorted({v for b in boxes for v in (b[0], b[2])})
+    ys = sorted({v for b in boxes for v in (b[1], b[3])})
+    return sum((x1 - x0) * (y1 - y0) for x0, x1 in zip(xs, xs[1:]) for y0, y1 in zip(ys, ys[1:])
+               if any(b[0] <= x0 and x1 <= b[2] and b[1] <= y0 and y1 <= b[3] for b in boxes))
+
+
+def pixel_difference(a: Path, b: Path, lib=None, mask=()) -> tuple[Optional[float], str]:
+    """(share of the compared pixels that differ in any channel, 0..1, or None; why None). The compared pixels are
+    those outside `mask`."""
+    lib = lib if lib is not None else image_lib()
+    if not lib:
+        return None, NO_IMAGE_LIB
+    img, chops, _ = lib
+    try:
+        ia, ib = img.open(a).convert("RGBA"), img.open(b).convert("RGBA")
+    except Exception as e:  # noqa: BLE001
+        return None, f"a still could not be decoded ({type(e).__name__}: {e})"
+    if ia.size != ib.size:
+        return None, f"the stills are different sizes ({ia.size[0]}x{ia.size[1]} and {ib.size[0]}x{ib.size[1]})"
+    diff = chops.difference(ia, ib).convert("L")
+    boxes = mask_boxes(mask, ia.size[0], ia.size[1])
+    for box in boxes:
+        diff.paste(0, box)
+    total = ia.size[0] * ia.size[1]
+    compared = total - boxes_area(boxes)
+    if total and not compared:
+        return None, "the masks cover the whole still"
+    return (round((total - diff.histogram()[0]) / compared, 6) if total else 0.0), ""
+
+
+def percent(share: float) -> str:
+    """A share as a page prints it: two decimals, and a share too small for them is not printed as zero."""
+    return "<0.01%" if 0 < share < 0.00005 else f"{share * 100:.2f}%"
+
+
+def floor_of(entry: dict, stills_root: Path, lib=None) -> tuple[Optional[float], str]:
+    """(a manifest entry's noise floor, why None): the largest share of pixels by which a later frame differs from
+    the still, outside the entry's masks. A manifest written before there were frames has `no second frame`."""
+    frames = entry.get("frames")
+    if not frames:
+        return None, (entry.get("floor_why") if frames is not None else "") or NO_SECOND_FRAME
+    if not entry.get("path"):
+        return None, "the still was not taken"
+    worst_share = 0.0
+    for f in frames:
+        if f.get("sha256") == entry.get("sha256"):
+            continue
+        share, why = pixel_difference(Path(stills_root) / entry["path"], Path(stills_root) / f["path"], lib,
+                                      entry.get("mask") or ())
+        if share is None:
+            return None, why
+        worst_share = max(worst_share, share)
+    return worst_share, ""
 
 
 def stills_dir(record_path: Path | str) -> Path:
@@ -58,10 +175,13 @@ class Camera:
     steps belong to (their `device` is None)."""
 
     def __init__(self, out_dir: Path, wanted: list[Moment], screens: dict, default: Optional[str] = None,
-                 display_names: Optional[dict] = None, still: Optional[Callable] = None):
+                 display_names: Optional[dict] = None, still: Optional[Callable] = None,
+                 frames: int = FLOOR_DEFAULT["frames"], interval_s: float = FLOOR_DEFAULT["interval_s"],
+                 quiet: Optional[Callable] = None, sleep: Callable = time.sleep, lib=None):
         self.out, self.wanted, self.screens, self.default = Path(out_dir), list(wanted), dict(screens), default
         self.display_names = display_names or {}
-        self._still = still
+        self._still, self._quiet, self._sleep, self._lib = still, quiet, sleep, lib
+        self.frames, self.interval_s = int(frames), float(interval_s)
         self.taken: list[dict] = []
         self.last: dict[str, int] = {}
         self._done: set = set()
@@ -91,14 +211,71 @@ class Camera:
             return "error", f"{how} answered, and no file was written at {path}"
         return "pass", ""
 
+    def _quieten(self, device: str) -> tuple[str, str, Optional[Callable]]:
+        """(the manifest's `quiet`, why, the undo) from the host's `quiet` part. Never raises: a quiet hook that
+        breaks is written down, and the still is taken."""
+        try:
+            part = self._quiet or ports.host().quiet
+            if part is None:
+                return "absent", "", None
+            if self.screens.get(device) is None:
+                return "not called", f"device {device} is not driven by this process", None
+            restore = part(device, self.screens[device])
+            if restore is None:
+                return "applied", "", None
+            if hasattr(restore, "__enter__") and hasattr(restore, "__exit__"):
+                restore.__enter__()
+                return "applied", "", lambda: restore.__exit__(None, None, None)
+            if callable(restore):
+                return "applied", "", restore
+            return "error", (f"the host's `quiet` part returned {restore!r}, which is neither a callable, a context "
+                             "manager nor None; nothing was undone"), None
+        except Exception as e:  # noqa: BLE001 — the manifest says what broke; a quiet hook never costs a still
+            return "error", f"{type(e).__name__}: {e}", None
+
+    def _later_frames(self, m: Moment, path: Path) -> tuple[list, str]:
+        """(the frames after the still, each {path, sha256}; why there are none). All of them or none: a floor
+        from fewer frames than were asked for would read as a quieter screen than was measured."""
+        if self.frames < 2:
+            return [], "one frame per still (stills_floor.frames: 1)"
+        out = []
+        for i in range(2, self.frames + 1):
+            self._sleep(self.interval_s)
+            f = path.with_name(f"{m.device}.frame{i}.png")
+            status, why = self._capture(m.device, f)
+            if status != "pass":
+                for taken in out:
+                    (self.out / taken["path"]).unlink(missing_ok=True)
+                f.unlink(missing_ok=True)
+                return [], f"frame {i} was not taken: {status} ({why})"
+            out.append({"path": f.relative_to(self.out).as_posix(),
+                        "sha256": hashlib.sha256(f.read_bytes()).hexdigest()})
+        return out, ""
+
     def take(self, m: Moment, step: Optional[int]) -> dict:
         path = self.out / m.name / f"{m.device}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
-        status, why = self._capture(m.device, path)
+        quiet, quiet_why, undo = self._quieten(m.device)
+        try:
+            status, why = self._capture(m.device, path)
+            frames, floor_why = self._later_frames(m, path) if status == "pass" else ([], "the still was not taken")
+        finally:
+            if undo is not None:
+                try:
+                    undo()
+                except Exception as e:  # noqa: BLE001 — written down; the still is already taken
+                    quiet, quiet_why = "error", f"undoing it: {type(e).__name__}: {e}"
         entry = {"name": m.name, "device": m.device, "step": step, "after": m.after, "caption": m.caption,
                  "path": path.relative_to(self.out).as_posix() if status == "pass" else None,
                  "sha256": hashlib.sha256(path.read_bytes()).hexdigest() if status == "pass" else None,
-                 "status": status, "why": why, "taken": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+                 "status": status, "why": why, "taken": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                 "mask": [dict(x) for x in m.mask], "frames": frames, "floor": None, "floor_why": floor_why,
+                 "quiet": quiet, "quiet_why": quiet_why}
+        if frames:
+            entry["floor"], entry["floor_why"] = floor_of(entry, self.out, self._lib)
+            if entry["floor"] is None and entry["floor_why"] == NO_IMAGE_LIB:
+                entry["floor_why"] = ("the frames differ, and no image library (Pillow) could be imported where the "
+                                      "still was taken; `ab compare` and `capture sheet` compute it where one is")
         if m.device in self.display_names:
             entry["display_name"] = self.display_names[m.device]
         self.taken.append(entry)
@@ -128,6 +305,7 @@ class Camera:
                        else f"device {m.device} ran no step")
                 self.taken.append({"name": m.name, "device": m.device, "step": None, "after": m.after,
                                    "caption": m.caption, "path": None, "sha256": None, "status": "error", "why": why,
+                                   "mask": [dict(x) for x in m.mask],
                                    **({"display_name": self.display_names[m.device]}
                                       if m.device in self.display_names else {})})
                 self._done.add((m.name, m.device))
