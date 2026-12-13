@@ -128,6 +128,14 @@ publishes them, and every job takes them from there before it reads them.
 - A member the bundle provides must not also be given locally (manifest, argument or environment): that is refused
   by name. A bundle that cannot be fetched is `error`, "the card bundle for client X could not be fetched: ...",
   and nothing falls back to a local copy.
+- The `gate` job does not run the producer's card gate on bundled cards: the full gate needs the producer's whole
+  tree (baselines, `formal/`), which the bundle does not carry, and the producer's CI already ran it at the bundle's
+  commit. The gate record is the bundle's provenance with `gated_by: producer` ("the cards were gated by their
+  producer, <repo>, at commit <sha>"), `pass` only because every file verified; a bundle that does not verify is
+  `error` before this. A `target` is still planned from the bundle.
+- A consumer's own gate runs either way: define `consumer_gate(cfg, target)` in the `adapters` module, returning
+  `{"verdict": "pass" | "fail" | "unimplemented" | "error", "failure": why or None}`. Its row is the record's
+  `consumer_gate`, and the worse verdict is the job's; one that raises or answers anything else is `error`.
 - Every record names it: version, where the version came from, commit, the zip's sha256. Card paths in a record are
   written `cards_bundle:<path>`, the same on every runner, so `replay` compares like with like.
 

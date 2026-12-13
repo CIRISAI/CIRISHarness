@@ -32,8 +32,9 @@ that fails is a BundleError ("the card bundle for client X could not be fetched:
 
 CACHING. Under `$CIRIS_HARNESS_BUNDLE_CACHE`, else `$HARNESS_WORK`, else `$RUNNER_TEMP/harness`, else
 `~/.cache/ciris-harness`: `cards-bundles/<owner>__<repo>/<version>/<zip sha256>/` is the unpacked tree and
-`<zip sha256>.json` beside it what the record keeps. A later resolve on the same runner re-verifies the tree against
-its manifest and takes it without fetching; a tree that no longer verifies is fetched again.
+`<zip sha256>.json` beside it what the record keeps. A later resolve on the same runner removes any `__pycache__`
+(importing the card model writes one; bytecode is never taken from the cache), re-verifies the tree against its
+manifest and takes it without fetching; a tree that no longer verifies is fetched again.
 """
 
 from __future__ import annotations
@@ -264,6 +265,10 @@ def _cached(vdir: Path, version: str):
             continue
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            # Importing the card model writes __pycache__ beside it. Bytecode is never taken from the cache: it is
+            # removed before the tree is verified, so a planted .pyc cannot stand in for a verified .py.
+            for pyc in sorted(root.rglob("__pycache__"), reverse=True):
+                shutil.rmtree(pyc)
             doc = verify(root, version)
         except (BundleError, OSError, ValueError):
             continue
