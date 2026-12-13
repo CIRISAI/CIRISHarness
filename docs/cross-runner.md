@@ -51,7 +51,7 @@ own artifacts. A message is one small artifact. A place reads by listing the run
 GitHub gives every job a credential for its own run's artifacts. It is the one `actions/upload-artifact` and
 `actions/download-artifact` use. A job has it whatever the caller granted: `contents: read` is enough, and the
 caller passes nothing. Nobody creates it or rotates it. It is the job's own and expires with it: in the self-test
-a job with a 55-minute limit held one good for 65 minutes.
+a job with a 55-minute limit held one good for 65 minutes, and a job with a 15-minute limit one good for 25.
 
 The runner gives that credential to actions and not to `run:` steps. So this repository has a small action,
 `.github/actions/runtime-env` (one file of JavaScript, no dependencies). It returns the credential as step
@@ -92,8 +92,10 @@ A place that cannot write or read the mailbox ends in `error`, naming the call a
 404) is an error at once. A read waits no longer than the time it was given, plus at most one request of 5 seconds,
 so a mailbox that stops answering cannot hold a leg past its deadline.
 
-Measured on GitHub's runners (the self-test below, Linux, macOS and Windows): a message reaches the other place in
-0.1 to 2.7 seconds. Three places traded three rounds of ping and pong with each other in under 20 seconds.
+Measured on GitHub's runners (the self-test below, Linux, macOS and Windows, two runs): while mail is moving, a
+message reaches the other place in 0.1 to 3.2 seconds. The first message after a long quiet wait took up to 6.5
+seconds, because a place that has seen no mail lists only every 5 seconds. Three places traded three rounds of ping
+and pong with each other in 13 to 22 seconds.
 
 ### The fallback: one issue
 
@@ -114,7 +116,7 @@ summary has a `mailbox:` line, and every place's record names it (`cross.mailbox
 | What the caller grants | Nothing more than `contents: read`. | Nothing more than `contents: read`; it passes the secret. |
 | Who can write to it | Only the run's own jobs. | Anyone who may comment on the issue. On a public repository that is any signed-in user. |
 | Who can read it | Anyone who may read the repository's artifacts. On a public repository that is any signed-in user. | Anyone who may read the repository's issues. On a public repository that is anyone. |
-| Speed of one message | 0.1 to 2.7 s, measured. | 1 to 3 s, estimated; it has not run under a real token. |
+| Speed of one message | 0.1 to 3.2 s while mail is moving, up to 6.5 s after a quiet wait; measured. | 1 to 3 s, estimated; it has not run under a real token. |
 | Limit | 500 artifacts a job (GitHub's). | The token's hourly API budget. |
 | What is left afterwards | Nothing: the artifacts are deleted. | A closed, empty issue for each run, and the notification emails GitHub sent for each comment. |
 | Interface | Internal to GitHub, not documented. See below. | GitHub's documented REST API. |
