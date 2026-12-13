@@ -478,20 +478,23 @@ def test_a_run_that_holds_no_mesh_does_not_queue_behind_the_repository_s_mesh(wf
     assert "github.run_id" in own and "github.run_attempt" in own and "github.run_id" not in mesh
 
 
-NO_NODE_CLAUSE = "(inputs.mode == 'suite' && inputs.server == 'none' && inputs.topology == '')"
+NO_NODE_CLAUSE = ("(inputs.mode == 'suite' && inputs.server == 'none' && inputs.topology == '' "
+                  "&& inputs.reach != 'canonical')")
 
 
 def test_a_suite_run_that_starts_no_node_takes_a_group_of_its_own_run_from_the_inputs_alone(wf):
     """H13: mode suite, server none and no topology, as INPUTS, take the per-run group (GitHub keeps one pending run
-    per group and cancels the queued ones, CIRISHarness#23); resolve.no_node_inputs is the same condition."""
+    per group and cancels the queued ones, CIRISHarness#23), unless reach is canonical (case c: the network suite
+    holds the repository's mesh group, one at a time); resolve.own_group_inputs is the same condition."""
     group = str(wf["concurrency"]["group"])
     cond, _, rest = group.partition("&& format('harness-nomesh-")
     assert NO_NODE_CLAUSE in cond and "github.run_id" in rest.split("||")[0]
     i = lambda **k: r.inputs_from(json.dumps(k))                           # noqa: E731
-    assert r.no_node_inputs(i(mode="suite", server="none", topology=""))
+    assert r.own_group_inputs(i(mode="suite", server="none", topology=""))
     for k in ({"mode": "run", "server": "none"}, {"mode": "suite", "server": "pin"},
-              {"mode": "suite", "server": "none", "topology": "pair"}):
-        assert not r.no_node_inputs(i(**k)), k
+              {"mode": "suite", "server": "none", "topology": "pair"},
+              {"mode": "suite", "server": "none", "reach": "canonical"}):       # case (c) holds the mesh group
+        assert not r.own_group_inputs(i(**k)), k
     # the spec cannot reach the group: no `spec`, no step output, only inputs
     assert "spec" not in cond and "steps." not in cond and "needs." not in cond
 

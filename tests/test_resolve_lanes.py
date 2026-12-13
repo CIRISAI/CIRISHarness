@@ -171,11 +171,12 @@ def test_lanes_on_a_mesh_run_and_the_pool_anywhere_are_unimplemented_by_name(con
 
 def test_the_no_node_condition_is_the_workflow_s_own(consumer):
     i = lambda **k: r.inputs_from(json.dumps(k))                           # noqa: E731
-    assert r.no_node_inputs(i(mode="suite", server="none"))
-    assert r.no_node_inputs(i(mode="suite", server="NONE"))                 # GitHub's == ignores case
-    assert not r.no_node_inputs(i(mode="suite", server="none", topology="pair"))
-    assert not r.no_node_inputs(i(mode="run", server="none"))
-    assert not r.no_node_inputs(i(mode="suite"))
+    assert r.own_group_inputs(i(mode="suite", server="none"))
+    assert r.own_group_inputs(i(mode="suite", server="NONE"))               # GitHub's == ignores case
+    assert not r.own_group_inputs(i(mode="suite", server="none", topology="pair"))
+    assert not r.own_group_inputs(i(mode="run", server="none"))
+    assert not r.own_group_inputs(i(mode="suite"))
+    assert not r.own_group_inputs(i(mode="suite", server="none", reach="canonical"))   # case (c): the mesh group
 
 
 def test_the_outputs_carry_the_lane_plan(consumer, tmp_path):

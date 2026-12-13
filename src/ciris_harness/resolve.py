@@ -22,10 +22,16 @@ the adapters module (the manifest's `adapters`) may define `pins()` returning {c
 CIRISClient's returns its VENDORING.md §1 server pin and its own commit.
 
 NO-NODE SUITE RUNS AND LANES (lanes.py, H13). As workflow INPUTS, mode `suite`, `server: none` and an empty
-`topology` take a concurrency group of the run's own (the workflow's expression reads inputs only), so no_node_inputs
-recomputes that same condition here, and a run that took the group and whose plan would start a node anyway (a
-`server` or `topology` in the spec, a `schedule`, `faults`, a `scenario`, platform legs) is refused by name. Such a
-run holds no mesh: its cap is capped.SUITE_CAP_MINUTES, the output `lanes` is the `suite` job's matrix (one entry per
+`topology` make a suite run that starts no node of its own (no_node_inputs); one whose plan would start a node anyway
+(a `server` or `topology` in the spec, a `schedule`, `faults`, a `scenario`, platform legs) is refused by name. Two
+cases, told apart by the input `reach` (the workflow's expression reads inputs only; own_group_inputs is the same
+condition here, and a mismatch either way is refused):
+  (a) PRIVATE, `reach` not `canonical`: a concurrency group of the run's own. A no-node suite's nodes must stay
+      private (no network reach): a resolved reach other than `local` is refused.
+  (c) NETWORK, input `reach: canonical`: the episodes' agents are nodes that dial the canonical. It takes the
+      repository's mesh group (one at a time), must declare `nodes_at_once` (the peak number of network nodes it puts
+      up; the summary says it first), and a spec `reach` other than `canonical` is refused.
+Both hold no mesh: its cap is capped.SUITE_CAP_MINUTES, the output `lanes` is the `suite` job's matrix (one entry per
 lane, `lanes: <n>`, 1..32), and `mesh` is empty. A spec that says `server: none` while the input is left at `pin`
 keeps the repository's mesh group: it runs as a mesh run (one runner, the mesh cap, `lanes` 1). In mode `suite` a
 `server: none` (input or spec) is not used, and neither is `edge`, which is the server's own pin; with platform legs
@@ -205,10 +211,16 @@ def not_yet(inputs: dict, no_node: bool = False) -> list[str]:
 
 
 def no_node_inputs(inputs: dict) -> bool:
-    """The workflow's concurrency condition, from the inputs alone, as GitHub evaluates it (its `==` ignores case):
-    `inputs.mode == 'suite' && inputs.server == 'none' && inputs.topology == ''`."""
+    """A suite run that starts no node of its own, from the inputs alone, as GitHub compares (ignoring case):
+    `inputs.mode == 'suite' && inputs.server == 'none' && inputs.topology == ''`. Cases (a) and (c) both."""
     return (str(inputs.get("mode") or "").lower() == "suite" and str(inputs.get("server") or "").lower() == "none"
             and str(inputs.get("topology") or "") == "")
+
+
+def own_group_inputs(inputs: dict) -> bool:
+    """The workflow's condition for a no-node suite's group of its own (case a): no_node_inputs and
+    `inputs.reach != 'canonical'`. A network no-node suite (case c) takes the repository's mesh group."""
+    return no_node_inputs(inputs) and str(inputs.get("reach") or "").lower() != "canonical"
 
 
 def node_starters(inputs: dict, spec: dict) -> list[str]:
@@ -228,6 +240,24 @@ def node_starters(inputs: dict, spec: dict) -> list[str]:
     if platforms_of(inputs["platforms"]):
         out.append(f"platforms {inputs['platforms']!r} (platform legs start an app and a node)")
     return out
+
+
+def no_node_reach(inputs: dict, spec: dict, network: bool) -> None:
+    """The group a no-node suite took, from its inputs, against the reach its plan has: refused when they differ."""
+    if network:
+        if spec.get("reach") not in (None, "canonical"):
+            raise ResolveFailure(f"the spec's reach {spec['reach']!r} is not the input's 'canonical': this run took "
+                                 "the repository's mesh group as a network suite; say one reach")
+        if spec.get("nodes_at_once") is None:
+            raise ResolveFailure("a network suite (reach canonical, server none) declares `nodes_at_once` in its "
+                                 "spec: the peak number of network nodes it puts up on the canonical")
+        return
+    reach = inputs["reach"] or spec.get("reach") or "local"
+    if reach != "local":
+        raise ResolveFailure(f"a no-node suite's nodes must stay private (no network reach): this run took a "
+                             f"concurrency group of its own, and its reach is {reach!r}. To put its nodes on the "
+                             "canonical, pass `reach: canonical` as a workflow INPUT (it then takes the "
+                             "repository's mesh group) and declare `nodes_at_once`")
 
 
 def lanes_asked(inputs: dict, no_node: bool) -> int:
@@ -288,12 +318,15 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         spec_path = run_spec.find(inputs["spec"], cfg.runs, root)
         spec = run_spec.load(spec_path)
     no_node = no_node_inputs(inputs)
+    network = no_node and not own_group_inputs(inputs)
     if no_node:
         starts = node_starters(inputs, spec)
         if starts:
-            raise ResolveFailure("this run took a concurrency group of its own (mode suite, server none and no "
-                                 "topology as workflow inputs: a run that starts no node), and its plan would start "
-                                 "one: " + "; ".join(starts))
+            raise ResolveFailure(("this run took the repository's mesh group as a network suite that starts no node "
+                                  if network else "this run took a concurrency group of its own ")
+                                 + "(mode suite, server none and no topology as workflow inputs: a run that starts "
+                                   "no node), and its plan would start one: " + "; ".join(starts))
+        no_node_reach(inputs, spec, network)
     n_lanes = lanes_asked(inputs, no_node)
     cap = capped.clamp(pick(inputs, spec, "duration_minutes", spec.get("duration_minutes")), no_node=no_node)
     late = capped.schedule_after_deadline(spec.get("schedule"), cap.minutes)
@@ -385,7 +418,9 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         "spec": str(spec_path.relative_to(root)) if spec_path else "", "reach": reach,
         "cap": cap.as_dict(), "minutes": cap.minutes, "ttl_s": cap.ttl_s,
         "components": comp.identities(resolved), "mesh": mesh, "platform": platform, "build": build,
-        "no_node": no_node, "lanes": lanes_plan, "deal": deal,
+        "no_node": no_node, "network": network, "nodes_at_once": spec.get("nodes_at_once"),
+        "group": "own" if mode not in MESH_MODES or own_group_inputs(inputs) else "mesh",
+        "lanes": lanes_plan, "deal": deal,
         "unused_spec_keys": run_spec.unused(spec), "display_names": run_spec.display_names(spec),
         "strictness": inputs["strictness"], "capture": inputs["capture"], "evidence": inputs["evidence"],
         "roll_from": roll_from, "case": case, "ab": ab_plan, "scene": scene_out, "dial": dial_out,
@@ -596,10 +631,17 @@ def write_outputs(path: Path, out: dict) -> None:
 
 
 def summary(out: dict) -> str:
-    lines = ["## harness: resolve", "", f"- host `{out['host']}` (manifest {out['manifest_version']}), mode "
-             f"`{out['mode']}`, reach `{out['reach']}`", f"- cap: {out['cap']['note']}; identity TTL "
-             f"{out['ttl_s']} s; "
-             + (f"a suite run that starts no node: no mesh, no repository mesh group; {len(out['lanes'])} lane(s), "
+    lines = ["## harness: resolve", ""]
+    if out.get("network"):
+        lines.append(f"- this run puts up to {out['nodes_at_once']} nodes on the canonical for up to {out['minutes']} "
+                     f"minutes from {len(out['lanes'])} runners")
+    lines += [f"- host `{out['host']}` (manifest {out['manifest_version']}), mode "
+              f"`{out['mode']}`, reach `{out['reach']}`", f"- cap: {out['cap']['note']}; identity TTL "
+              f"{out['ttl_s']} s; "
+             + ("a suite run that starts no node: no mesh, "
+                + ("the repository's mesh group (its nodes reach the canonical)" if out.get("network")
+                   else "a group of its own (its nodes stay private)")
+                + f"; {len(out['lanes'])} lane(s), "
                 f"each timing out at {capped.SUITE_JOB_TIMEOUT_MIN} min (bring-up, run, teardown)"
                 if out.get("no_node") else
                 f"mesh jobs time out at {capped.JOB_TIMEOUT_MIN} min (bring-up, mesh, teardown)")]

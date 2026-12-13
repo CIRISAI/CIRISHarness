@@ -21,15 +21,23 @@
 #     modes outside resolve.MESH_MODES) takes a group of its own run instead, so it does not queue behind a mesh.
 #   * Records are kept 14 days.
 #
-# A SUITE RUN THAT STARTS NO NODE (H13; ciris_harness/lanes.py): to run lanes in parallel without holding the
-# repository's mesh group, pass `mode: suite`, `server: none` (and no topology) as workflow INPUTS. The group is
-# evaluated from inputs alone, so a spec that says `server: none` while the input stays `pin` keeps the mesh group and
-# runs as a mesh run (one runner, the mesh cap, `lanes` 1). Such a run takes a group of its own run, like gate and
-# plan: GitHub keeps one pending run per group and silently cancels the queued ones (CIRISHarness#23), which a group
-# per run avoids. `resolve` refuses one whose plan would start a node anyway. It holds no mesh: `duration_minutes` is
-# clamped to 330 (capped.SUITE_CAP_MINUTES), and the `suite` job runs one lane per runner (`lanes: <n>`, 1..32), each
-# with `timeout-minutes` 360 (capped.SUITE_JOB_TIMEOUT_MIN: bring-up 15 + 330 + teardown 15), its records uploaded as
-# harness-records-suite-<lane> and its suites' `{work}/evidence/` as harness-evidence-suite-<lane>.
+# A SUITE RUN THAT STARTS NO NODE (H13; ciris_harness/lanes.py): `mode: suite`, `server: none` and no topology, as
+# workflow INPUTS (the group is evaluated from inputs alone, so a spec that says `server: none` while the input stays
+# `pin` keeps the mesh group and runs as a mesh run: one runner, the mesh cap, `lanes` 1). Two cases, by input `reach`:
+#   (a) PRIVATE (`reach` not `canonical`): to run lanes in parallel without holding the repository's mesh group. It
+#       takes a group of its own run, like gate and plan: GitHub keeps one pending run per group and silently cancels
+#       the queued ones (CIRISHarness#23), which a group per run avoids. A no-node suite's nodes must stay private
+#       (no network reach); `resolve` refuses one whose reach is not local.
+#   (c) NETWORK (input `reach: canonical`): the episodes' agents are nodes that dial the canonical, and none is started
+#       by the run itself. It takes the repository's MESH group, one at a time, and its spec declares `nodes_at_once`
+#       (the summary's first line: up to N nodes on the canonical for up to M minutes from L runners). Tell the
+#       Bridge session, which runs canonical-1, the run size before the first run.
+# `resolve` recomputes the group condition both ways and refuses a mismatch, and refuses a plan that would start a
+# node anyway. Neither holds a mesh: `duration_minutes` is clamped to 330 (capped.SUITE_CAP_MINUTES), and the
+# `suite` job runs one lane per runner (`lanes: <n>`, 1..32), each with `timeout-minutes` 360
+# (capped.SUITE_JOB_TIMEOUT_MIN: bring-up 15 + 330 + teardown 15) and CIRIS_NODE_IDENTITY_TTL_S derived from its
+# minutes as for a mesh, so the agents' nodes expire; its records uploaded as harness-records-suite-<lane> and its
+# suites' `{work}/evidence/` as harness-evidence-suite-<lane>.
 #
 # THE CONSUMER'S OWN BUILD (`server: build`, or `build:<sha>`; ciris_harness/build.py): when a component resolves
 # to a build, the `build` job checks the consumer out at that commit, runs the consumer's setup action (fixed path
@@ -124,7 +132,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ (contains(fromJSON('["gate", "plan"]'), inputs.mode) || (inputs.mode == 'suite' && inputs.server == 'none' && inputs.topology == '')) && format('harness-nomesh-{0}-{1}-{2}', github.repository, github.run_id, github.run_attempt) || format('harness-mesh-{0}', github.repository) }}
+  group: ${{ (contains(fromJSON('["gate", "plan"]'), inputs.mode) || (inputs.mode == 'suite' && inputs.server == 'none' && inputs.topology == '' && inputs.reach != 'canonical')) && format('harness-nomesh-{0}-{1}-{2}', github.repository, github.run_id, github.run_attempt) || format('harness-mesh-{0}', github.repository) }}
   cancel-in-progress: false
 
 env:
