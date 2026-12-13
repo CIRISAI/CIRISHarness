@@ -127,7 +127,9 @@ def test_missing_duplicate_and_extra_names_are_each_an_error_by_name():
     assert any("not in its cases: zz" in w for w in whys)
     rows = ln.completeness(planned(["a"], ["c"]), {"s1.json": record(1, ("a", "pass")),
                                                    "s2.json": record(2, ("c", "pass"), ("a", "pass"))})
-    assert [r["why"] for r in rows] == ["suite m4: case(s) reported more than once: a (lane 1, lane 2)"]
+    assert [r["why"] for r in rows] == ["suite m4: case(s) reported more than once: a (lane 1, lane 2)",
+                                        "suite m4: case(s) reported outside their lane's slice: a (by lane 2, dealt "
+                                        "to lane 1)"]
 
 
 def test_a_lane_with_no_record_leaves_its_names_missing():
@@ -155,3 +157,13 @@ def test_a_slice_slot_without_cases_and_a_bad_cases_member_are_refused_by_name()
     with pytest.raises(su.SuiteError, match="`cases` is the path"):
         su.validate("m4", {"cmd": "run", "report": "r", "format": "json", "cases": ""})
     assert su.validate("m4", {"cmd": "run {lane} {lanes}", "report": "r", "format": "json"}).cases == ""
+
+
+def test_a_case_reported_by_a_lane_it_was_not_dealt_to_is_an_error_by_name():
+    """Completeness is over the union of the lanes: lane 1 running lane 2's case while lane 2 reports nothing would
+    otherwise pass."""
+    rows = ln.completeness(planned(["a", "b"], ["c"]), {"s1.json": record(1, ("a", "pass"), ("b", "pass"),
+                                                                          ("c", "pass")),
+                                                        "s2.json": record(2)})
+    assert [(r["verdict"], r["why"]) for r in rows] == [
+        ("error", "suite m4: case(s) reported outside their lane's slice: c (by lane 1, dealt to lane 2)")]

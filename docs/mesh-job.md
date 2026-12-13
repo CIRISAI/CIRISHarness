@@ -87,8 +87,9 @@ repository's mesh group, pass `server: none` (and no topology) as workflow INPUT
   cases file in its own checkout has the sha256 resolve dealt from, or the suite is an `error`.
 - **Completeness.** Each lane's record names its lane, the lane count, its slices' names and the sha256 of the cases
   file and of each slice. At the merge, for a suite with `cases`, the names the lanes' reports give must be the cases
-  list exactly: each missing name, duplicate (in two lanes, or twice in one) or extra name is an `error`, named. A
-  case reported as skipped counts as present and is `unimplemented`, never a pass.
+  list exactly, each from the lane it was dealt to: each missing name, duplicate (in two lanes, or twice in one),
+  extra name, or name reported by a lane other than its own is an `error`, named. A case reported as skipped counts
+  as present and is `unimplemented`, never a pass.
 - **Evidence.** A suite writes what is to be kept beside the run (RATCHET's raw per-episode logs, about 180 MB a
   battery, scored after the run) to `{work}/evidence/`, its own work directory's. Each lane uploads every suite's
   `{work}/evidence/`, with the harness's redacted logs of the suites, as `harness-evidence-suite-<n>` (14 days;

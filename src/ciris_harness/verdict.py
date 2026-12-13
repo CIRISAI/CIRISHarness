@@ -16,8 +16,8 @@ empty matrix), and a mesh or platform job after a failed build (the build's row 
 LANES (lanes.py, H13): each lane of a suite run that starts no node (`--planned suite=<resolve's lanes>`) must have a
 record of command `suite` naming it; a planned lane with no record is an `error` by name, and a `suite` job that
 failed or was cancelled with no red record is one too. For every suite with `cases`, the union of the test names
-the lanes' reports name must be the cases list exactly: each missing name, duplicate or extra name is an `error`,
-named; a skipped case is present but `unimplemented`. (Without `--planned`, the lanes and the deal come from the
+the lanes' reports name must be the cases list exactly, each from its own lane: each missing, duplicate, extra or
+misplaced name is an `error`, named; a skipped case is present but `unimplemented`. (Without `--planned`, the lanes and the deal come from the
 resolve record.) Only `harness-records-*` are merged; a lane's evidence is an artifact of its own.
 The merged record is redacted by key as well as by value before it is written (a node's report carries bearer
 tokens), and its sha256 is an output, so a caller can name exactly the record it got.

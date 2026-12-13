@@ -16,7 +16,8 @@ writes its slice (a JSON list of names, exactly the bytes slice_bytes gives) int
 hands its path to the command as `{slice}`; `{lane}` and `{lanes}` are always filled (1 and 1 outside lanes).
 
 COMPLETENESS. At the verdict merge, for each suite with `cases`, the names the lanes' reports name must be the
-cases list exactly: a missing name, a duplicate (two lanes, or twice in one) or an extra name is an `error`, named;
+cases list exactly, each from the lane it was dealt to: a missing name, a duplicate (two lanes, or twice in one), an
+extra name or a name reported by another lane than its own is an `error`, named;
 a case reported as skipped is present but `unimplemented`, never a pass. A planned lane with no record is an
 `error` by name (verdict.py).
 """
@@ -193,13 +194,20 @@ def expected(entries_: list) -> dict:
     return out
 
 
+def _label(chunk: dict) -> str:
+    return f"lane {chunk['lane']}" if chunk.get("lane") else f"chunk {chunk.get('chunk')}"
+
+
 def completeness(planned: list, docs: dict) -> list[dict]:
-    """The verdict rows for every suite with `cases`: each missing, duplicate or extra name an `error`, a skipped
-    case `unimplemented`, else one `pass` row. `docs` are the job records by file; a record counts when it is a
-    lane's or a mesh chunk's and its chunk carries slices."""
+    """The verdict rows for every suite with `cases`: each missing, duplicate or extra name an `error`, and each
+    name reported by a lane it was not dealt to; a skipped case `unimplemented`, else one `pass` row. `docs` are the
+    job records by file; a record counts when it is a lane's or a mesh chunk's and its chunk carries slices."""
     want = expected(planned)
     rows = []
     for suite, names in sorted(want.items()):
+        dealt_to = {n: _label(e) for e in planned or [] if isinstance(e, dict)
+                    for n in ((e.get("slices") or {}).get(suite) or {}).get("names") or []}
+        misplaced: dict = {}
         seen: list = []
         where: dict = {}
         skipped: list = []
@@ -207,7 +215,7 @@ def completeness(planned: list, docs: dict) -> list[dict]:
             chunk = d.get("chunk") if isinstance(d.get("chunk"), dict) else {}
             if d.get("command") not in ("suite", "mesh") or suite not in (chunk.get("slices") or {}):
                 continue
-            label = f"lane {chunk['lane']}" if chunk.get("lane") else f"chunk {chunk.get('chunk')}"
+            label = _label(chunk)
             for r in d.get("suites") or []:
                 if not isinstance(r, dict) or r.get("suite") != suite:
                     continue
@@ -216,6 +224,8 @@ def completeness(planned: list, docs: dict) -> list[dict]:
                     n = n if isinstance(n, str) else json.dumps(n, default=str)
                     seen.append(n)
                     where.setdefault(n, []).append(label)
+                    if n in dealt_to and dealt_to[n] != label:
+                        misplaced.setdefault(n, []).append(label)
                     if isinstance(t, dict) and t.get("verdict") == "unimplemented":
                         skipped.append(n)
         count = Counter(seen)
@@ -236,7 +246,12 @@ def completeness(planned: list, docs: dict) -> list[dict]:
             rows.append({"file": tag, "command": "cases", "verdict": "error",
                          "why": f"suite {suite}: name(s) reported that are not in its cases: "
                                 + ", ".join(map(str, extra))})
-        if not (missing or dups or extra):
+        if misplaced:
+            rows.append({"file": tag, "command": "cases", "verdict": "error",
+                         "why": f"suite {suite}: case(s) reported outside their lane's slice: "
+                                + ", ".join(f"{n} (by {', '.join(misplaced[n])}, dealt to {dealt_to[n]})"
+                                            for n in sorted(misplaced, key=str))})
+        if not (missing or dups or extra or misplaced):
             if skipped:
                 rows.append({"file": tag, "command": "cases", "verdict": "unimplemented",
                              "why": f"suite {suite}: every case was reported; skipped (not a pass): "
