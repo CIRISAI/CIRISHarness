@@ -52,6 +52,15 @@
 #
 # SECRETS are named one by one. Never `secrets: inherit`. No input is spliced into a shell line: each goes
 # through `env:` (an input is text a person typed).
+#
+# A RUN ACROSS RUNNERS NEEDS NO SECRET (ciris_harness/artifact_mailbox.py): its places talk through the run's own
+# artifacts, with the credential every job already holds for them (the one actions/upload-artifact uses). The runner
+# gives that credential to actions and not to `run:` steps, so this repository's runtime-env action returns it as
+# step outputs and the mailbox steps take it through their own `env:`: the probe in `resolve`, the hold step of a
+# node chunk, the run step of a leg, and the sweep in `verdict`. No other step holds it. The action is taken by
+# commit from this repository (a `./` action in a called workflow would be read from the CALLER's checkout), it runs
+# only in a dial or a scene, and it never fails a job: without it the run says why and takes the fallback or ends
+# `unimplemented`. The caller grants nothing more: `contents: read` is enough.
 name: CIRIS harness
 
 on:
@@ -85,8 +94,10 @@ on:
       ANTHROPIC_API_KEY:  {required: false}
       DEEPINFRA_API_KEY:  {required: false}
       MEDIA_TOKEN:        {required: false}
-      # A scene across runners (crossrun.py): a fine-grained token, Issues read and write on the consumer's
-      # repository only, for the run's mailbox issue. Handed only to the steps that use it.
+      # OPTIONAL, AND ONLY A FALLBACK (crossrun.py): a run across runners uses the run's own artifacts as its mailbox
+      # and needs no secret. If the artifacts do not answer, and this is set, the mailbox is one issue in the
+      # consumer's repository instead: a fine-grained token, Issues read and write on that repository only. Handed
+      # only to the steps that use it.
       HARNESS_RENDEZVOUS_TOKEN: {required: false}
     outputs:
       verdict:       {description: "pass | fail | unimplemented | error", value: "${{ jobs.verdict.outputs.verdict }}"}
@@ -170,11 +181,12 @@ jobs:
       lanes: ${{ steps.r.outputs.lanes }}
       ab: ${{ steps.r.outputs.ab }}
       cross: ${{ steps.r.outputs.cross }}
+      mailbox: ${{ steps.r.outputs.mailbox }}
       rendezvous: ${{ steps.rv.outputs.rendezvous }}
       joint: ${{ steps.r.outputs.joint }}
     env:
       INPUTS: ${{ toJSON(inputs) }}
-      # whether the caller passed the mailbox token (true/false), never the token itself
+      # whether the caller passed the fallback mailbox token (true/false), never the token itself
       HARNESS_RENDEZVOUS_SET: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN != '' }}
       CALLER_INPUTS: ${{ toJSON(github.event.inputs) }}
       GH_TOKEN: ${{ github.token }}
@@ -190,15 +202,37 @@ jobs:
         with: {repository: "${{ steps.c.outputs.repository }}", ref: "${{ steps.c.outputs.ref }}", persist-credentials: false}
       - name: Install the consumer's harness, when it carries one
         run: eval "$HARNESS_INSTALL"
+      # A RUN ACROSS RUNNERS (crossrun.py, artifact_mailbox.py). Only a dial or a scene can be one, so only they ask.
+      # The probe asks the results service once with the job's own credential and writes what it found; it always
+      # exits 0. Resolve reads the finding and never holds the credential.
+      - id: rt
+        name: The job's runtime credential (the mailbox of a run across runners)
+        if: contains(fromJSON('["dial", "scene"]'), inputs.mode)
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: CIRISAI/CIRISHarness/.github/actions/runtime-env@7347de03cfc0473e7dc1cc973215826151234312 # runtime-env
+      - id: mp
+        name: Do the run's own artifacts answer?
+        if: contains(fromJSON('["dial", "scene"]'), inputs.mode)
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          ACTIONS_RUNTIME_TOKEN: ${{ steps.rt.outputs.token }}
+          ACTIONS_RESULTS_URL: ${{ steps.rt.outputs.results_url }}
+        run: ciris-harness rendezvous probe --github-output "$GITHUB_OUTPUT"
       - id: r
         name: Resolve inputs, spec, components and the cap
+        env:
+          HARNESS_MAILBOX_PROBE: ${{ steps.mp.outputs.probe }}
         run: ciris-harness resolve --records records --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
-      # A SCENE ACROSS RUNNERS (crossrun.py): one issue in the consumer's repository is the legs' mailbox for this run.
+      # The address of the mailbox resolve chose: the run's own artifacts (nothing to open), or the fallback, one
+      # issue in the consumer's repository, opened here with the named secret.
       - id: rv
         name: Open the rendezvous for a scene across runners
         if: steps.r.outputs.cross != ''
         timeout-minutes: 5
         env:
+          HARNESS_MAILBOX: ${{ steps.r.outputs.mailbox }}
           HARNESS_RENDEZVOUS_TOKEN: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN }}
           HARNESS_CONSUMER_REPO: ${{ steps.c.outputs.repository }}
         run: ciris-harness rendezvous open --github-output "$GITHUB_OUTPUT"
@@ -295,8 +329,8 @@ jobs:
       # a candidate's release assets are read with this token (contents: read). A roll fixture that is another run's
       # artifact would need actions: read, which this workflow cannot ask for; resolve refuses it by name.
       GH_TOKEN: ${{ github.token }}
-      # a dial across runners' mailbox address (crossdial.py; repo and issue), empty otherwise; its token is the
-      # hold step's alone
+      # a dial across runners' mailbox address (crossdial.py), empty otherwise; its credential is the hold step's
+      # alone
       HARNESS_RENDEZVOUS: ${{ needs.resolve.outputs.rendezvous }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -316,6 +350,15 @@ jobs:
       # THE MODEL KEYS, named one by one and on this step only: a suite's `{model}` names the provider, and the
       # suite reads its key from the environment (a live safety battery, a memory benchmark on a real model). The
       # record and the logs redact every secret-named variable's value (run_record.env_secrets).
+      # THE MAILBOX'S CREDENTIAL, for a node chunk of a dial across runners: the job's own, from the runtime-env
+      # action, on the hold step only. A step that fails here leaves the hold step without it, and the chunk's
+      # record then says so by name.
+      - id: rt
+        name: The job's runtime credential (the mailbox of a dial across runners)
+        if: needs.resolve.outputs.mailbox == 'artifacts'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: CIRISAI/CIRISHarness/.github/actions/runtime-env@7347de03cfc0473e7dc1cc973215826151234312 # runtime-env
       - name: Hold the mesh (the clock starts at the first node)
         env:
           CHUNK: ${{ toJSON(matrix.chunk) }}
@@ -324,6 +367,8 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
           HARNESS_RENDEZVOUS_TOKEN: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN }}
+          ACTIONS_RUNTIME_TOKEN: ${{ steps.rt.outputs.token }}
+          ACTIONS_RESULTS_URL: ${{ steps.rt.outputs.results_url }}
         run: ciris-harness mesh --kind mesh --chunk "$CHUNK" --records records --work "$HARNESS_WORK"
       - name: Teardown
         if: always()
@@ -442,7 +487,7 @@ jobs:
       HARNESS_COMPONENTS: ${{ needs.resolve.outputs.components }}
       # The leg, and the inputs the leg reads, go through the environment: never spliced into a shell line.
       HARNESS_LEG: ${{ toJSON(matrix.leg) }}
-      # the mailbox's address (repo and issue) for a scene across runners; empty otherwise. The token is the leg step's.
+      # the mailbox's address for a scene or dial across runners; empty otherwise. Its credential is the leg step's.
       HARNESS_RENDEZVOUS: ${{ needs.resolve.outputs.rendezvous }}
       HARNESS_PLATFORM: ${{ matrix.leg.platform }}
       HARNESS_SPEC: ${{ inputs.spec }}
@@ -514,6 +559,14 @@ jobs:
       # node, launch, health, entry, then the mode (the first run to the target by card, then the consumer's suites).
       # This step's limit is the slowest bring-up (the emulator's boot and install, 35 min) + the cap (60) + teardown
       # (5), so the engine's own limits end it first and it writes its record.
+      # THE MAILBOX'S CREDENTIAL, for a leg of a scene or dial across runners: the job's own, from the runtime-env
+      # action, on the leg step only.
+      - id: rt
+        name: The job's runtime credential (the mailbox of a run across runners)
+        if: needs.resolve.outputs.mailbox == 'artifacts' && steps.decl.outputs.declared == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: CIRISAI/CIRISHarness/.github/actions/runtime-env@7347de03cfc0473e7dc1cc973215826151234312 # runtime-env
       - name: Bring the leg up and run it (the clock starts at the first node)
         if: steps.decl.outputs.declared == 'true'
         timeout-minutes: 100
@@ -521,6 +574,8 @@ jobs:
         # text (read from the environment, never a command line), and a suite's `{model}` (with_ai.py).
         env:
           HARNESS_RENDEZVOUS_TOKEN: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN }}
+          ACTIONS_RUNTIME_TOKEN: ${{ steps.rt.outputs.token }}
+          ACTIONS_RESULTS_URL: ${{ steps.rt.outputs.results_url }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
@@ -627,12 +682,23 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         timeout-minutes: 10
         with: {name: harness-ab, path: ab/, retention-days: 14, if-no-files-found: warn}
+      # THE RUN'S MAIL IS DELETED, whatever happened: every `harness-mail-*` artifact of the run (or, for the
+      # fallback, the issue's comments, and the issue is closed). What cannot be deleted is named in a warning and
+      # expires in a day.
+      - id: rt
+        name: The job's runtime credential (to delete the run's mail)
+        if: always() && needs.resolve.outputs.mailbox == 'artifacts'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: CIRISAI/CIRISHarness/.github/actions/runtime-env@7347de03cfc0473e7dc1cc973215826151234312 # runtime-env
       - name: Close the rendezvous
         if: always() && needs.resolve.outputs.rendezvous != ''
         timeout-minutes: 5
         env:
           HARNESS_RENDEZVOUS_TOKEN: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN }}
           HARNESS_RENDEZVOUS: ${{ needs.resolve.outputs.rendezvous }}
+          ACTIONS_RUNTIME_TOKEN: ${{ steps.rt.outputs.token }}
+          ACTIONS_RESULTS_URL: ${{ steps.rt.outputs.results_url }}
         run: ciris-harness rendezvous close
       - id: v
         name: Merge the records into one verdict

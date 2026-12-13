@@ -1,0 +1,125 @@
+# The mailbox of a run across runners, on real runners (ciris_harness/artifact_mailbox.py).
+#
+# WHY THIS EXISTS. The mailbox talks to GitHub's results service with the job's own runtime credential, as
+# actions/upload-artifact does. That interface is internal to GitHub: it is not documented and may change. The unit
+# tests drive a fake of it; only a real runner shows that the fake still matches. So this runs on every push, every
+# day, and by hand. When it goes red, the interface (or the runner's way of handing out the credential) changed, and
+# docs/cross-runner.md says what a consumer sees.
+#
+# WHAT IT PROVES, with `permissions: contents: read` and no secret:
+#   * `place`: three places on three operating systems, each ONE long-running process (the step below), meet at a
+#     barrier and then trade three rounds of ping and pong with each other. Each asserts it got its own value back
+#     from every other place, and got every other place's value.
+#   * `called`: the same between two places inside a REUSABLE WORKFLOW (mailbox-selftest-called.yml), which takes
+#     the runtime-env action by commit as harness.yml does, and sweeps its own box from a called job.
+#   * `sweep`: lists the run's mail, deletes all of it, lists again and fails if any is left, or if less mail was
+#     there than the places must have written.
+name: mailbox self-test
+
+on:
+  push:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mailbox-selftest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  place:
+    name: place ${{ matrix.place.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        place:
+          - {name: linux, os: ubuntu-latest}
+          - {name: macos, os: macos-latest}
+          - {name: windows, os: windows-latest}
+    runs-on: ${{ matrix.place.os }}
+    # the barrier waits up to 40 minutes for the slowest runner to be given; the exchange itself is a minute or two
+    timeout-minutes: 55
+    defaults:
+      run: {shell: bash}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install --quiet -e .
+      # Recorded, not asserted: the reason the action below exists. If GitHub ever gives the credential to a `run:`
+      # step, this line says so and nothing breaks.
+      - name: Does a run step hold the runtime credential by itself?
+        run: |
+          if [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
+            echo "::notice::a run: step holds ACTIONS_RUNTIME_TOKEN by itself now; the runtime-env action is no longer needed"
+          else
+            echo "no: a run: step is not given ACTIONS_RUNTIME_TOKEN (the runtime-env action hands it on)"
+          fi
+      # this tree's copy of the action; the called workflow takes the pinned commit, as harness.yml does
+      - id: rt
+        uses: ./.github/actions/runtime-env
+      - name: One process (the barrier, then three rounds of ping and pong with every other place)
+        timeout-minutes: 50
+        env:
+          ACTIONS_RUNTIME_TOKEN: ${{ steps.rt.outputs.token }}
+          ACTIONS_RESULTS_URL: ${{ steps.rt.outputs.results_url }}
+          BOX: ${{ github.run_id }}-${{ github.run_attempt }}-direct
+          ME: ${{ matrix.place.name }}
+        run: python -m ciris_harness mailbox place --box "$BOX" --me "$ME" --peers linux,macos,windows --rounds 3 --timeout 2400
+
+  called:
+    uses: ./.github/workflows/mailbox-selftest-called.yml
+    permissions:
+      contents: read
+    with:
+      box: called
+
+  sweep:
+    name: sweep (no mail is left in the run)
+    needs: [place, called]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install --quiet -e .
+      - id: rt
+        uses: ./.github/actions/runtime-env
+      # Kept in the log: each call's answer and each refusal the mailbox relies on. When this workflow goes red, this
+      # step shows what the service answers now.
+      - name: What the results service answers to each call
+        env:
+          ACTIONS_RUNTIME_TOKEN: ${{ steps.rt.outputs.token }}
+          ACTIONS_RESULTS_URL: ${{ steps.rt.outputs.results_url }}
+        run: python -m ciris_harness mailbox probe --shapes
+      # Three places wrote 10 messages each (a ready mark, 3 pings, 6 pongs); the called workflow swept its own.
+      # The count is asked for only when the places passed: a run that was cancelled or failed still has its mail
+      # deleted here, and the last step says what went wrong.
+      - name: Delete the run's mail and list again
+        env:
+          ACTIONS_RUNTIME_TOKEN: ${{ steps.rt.outputs.token }}
+          ACTIONS_RESULTS_URL: ${{ steps.rt.outputs.results_url }}
+          PLACE: ${{ needs.place.result }}
+        run: |
+          if [ "$PLACE" = success ]; then EXPECT=30; else EXPECT=0; fi
+          python -m ciris_harness mailbox sweep --assert-empty --expect-at-least "$EXPECT"
+      - name: The places and the called workflow all passed
+        env:
+          PLACE: ${{ needs.place.result }}
+          CALLED: ${{ needs.called.result }}
+        run: |
+          echo "place: $PLACE; called: $CALLED"
+          test "$PLACE" = success && test "$CALLED" = success

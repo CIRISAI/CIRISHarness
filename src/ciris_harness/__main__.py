@@ -3,6 +3,7 @@
 THE REUSABLE WORKFLOW'S JOBS (.github/workflows/harness.yml), in the order it calls them:
 
     ciris-harness resolve consumer --github-output "$GITHUB_OUTPUT"            # which repository and ref to check out
+    ciris-harness rendezvous probe --github-output "$GITHUB_OUTPUT"            # a dial or scene: do the run's artifacts answer?
     ciris-harness resolve --records records --github-output "$GITHUB_OUTPUT"   # inputs, spec, components, the matrices
     ciris-harness rendezvous open --github-output "$GITHUB_OUTPUT"             # a run across runners: its mailbox
     ciris-harness build --records records --out "$RUNNER_TEMP/harness-build"   # the consumer's own build ($HARNESS_BUILD)
@@ -18,7 +19,7 @@ THE REUSABLE WORKFLOW'S JOBS (.github/workflows/harness.yml), in the order it ca
     ciris-harness teardown --gate evidence                     # delete evidence with no scrub marker before the upload
     ciris-harness joint --records records --evidence evidence  # a joint check over every place's evidence
     ciris-harness ab compare --records records --capture capture --out ab   # an A/B run's two arms side by side
-    ciris-harness rendezvous close                             # close the mailbox
+    ciris-harness rendezvous close                             # delete the run's mail (or close the fallback issue)
     ciris-harness verdict --merge records/ --github-output "$GITHUB_OUTPUT"    # every record into one verdict
 
 OTHER TOOLS:
@@ -28,6 +29,7 @@ OTHER TOOLS:
     ciris-harness scene plan runs/two_phones.yaml              # a scene's beats, from the cards (scene run drives it)
     ciris-harness capture sheet --dir capture                  # a capture directory's contact sheet and cuts.csv
     ciris-harness churn attach --record mesh-all.json --readings seat.jsonl   # reach: canonical, judged afterwards
+    ciris-harness mailbox probe --shapes                       # the artifact mailbox by hand: probe, place, sweep
     ciris-harness --version
 
 THE CARD RUNNER. Anything that is not one of the tools above is the card runner's command line (`first_run.main`):
@@ -48,7 +50,7 @@ from ciris_harness import __version__
 TOOLS = {"resolve": "resolve", "components": "components", "mesh": "mesh", "teardown": "teardown",
          "verdict": "verdict", "platform": "platform_leg", "retry-on-fetch": "fetch_retry", "install": "install",
          "build": "build", "ab": "ab", "scene": "scene", "capture": "capture",
-         "rendezvous": "crossrun", "churn": "peer_churn", "joint": "joint"}
+         "rendezvous": "crossrun", "mailbox": "artifact_mailbox", "churn": "peer_churn", "joint": "joint"}
 
 
 def help_text() -> str:
@@ -72,9 +74,16 @@ def main(argv: list[str] | None = None) -> int:
             return importlib.import_module("ciris_harness.first_run").main(["--help"])
         except SystemExit as e:                      # argparse prints its help and exits 0
             return int(e.code or 0)
-    if argv and argv[0] in TOOLS:
-        return importlib.import_module(f"ciris_harness.{TOOLS[argv[0]]}").main(argv[1:])
-    return importlib.import_module("ciris_harness.first_run").main(argv)
+    from ciris_harness import artifact_mailbox  # noqa: PLC0415
+    try:
+        if argv and argv[0] in TOOLS:
+            return importlib.import_module(f"ciris_harness.{TOOLS[argv[0]]}").main(argv[1:])
+        return importlib.import_module("ciris_harness.first_run").main(argv)
+    except artifact_mailbox.MailboxError as e:
+        # The run's mailbox could not be written or read (a coordinator, a worker, a scene): the run was not
+        # established. Named with the HTTP status, and an exit code the leg reads as `error`, never `fail`.
+        print(f"ERROR mailbox: {e}", file=sys.stderr)
+        return artifact_mailbox.EXIT_CODE
 
 
 if __name__ == "__main__":

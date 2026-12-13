@@ -32,15 +32,35 @@ repository's token and secrets.
 tag you pinned. Nothing in your checkout replaces it. (Up to v0.7.2 a `harness/pyproject.toml` naming
 `ciris-harness` in the checkout was installed instead; no consumer carries one now, and that branch is gone.)
 
-**Secrets.** The workflow never uses `secrets: inherit`. It declares four optional secrets by name
-(`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPINFRA_API_KEY`, `MEDIA_TOKEN`) and receives only the ones your
-caller passes. The model provider keys are set in the environment of these steps only: the `platform` job's step
+**Secrets.** The workflow never uses `secrets: inherit`. It declares five optional secrets by name
+(`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPINFRA_API_KEY`, `MEDIA_TOKEN`, and `HARNESS_RENDEZVOUS_TOKEN`, the
+fallback mailbox described below) and receives only the ones your caller passes. The model provider keys are set in the environment of these steps only: the `platform` job's step
 that runs the leg (for your app, your node, the with-AI first run's key check and its `api_key` text, which is
 read from the environment and never put on a command line), the `mesh` step that runs your suites (a suite's
 `{model}` names the provider), and, in a lane of a suite run that starts no node, the step that runs the lane's
 suites and the lane's teardown; and the platform leg's engine teardown. Teardown runs only the harness's own code and
 has the keys for one thing: to replace them in the evidence before the upload. No other step has them, and a test holds the workflow to that. The with-AI key
 check sends the key only to its own provider's key endpoint (OpenRouter, Anthropic).
+
+**The mailbox of a run across runners.** A dial or a scene across runners passes its messages through the run's
+own artifacts ([docs/cross-runner.md](docs/cross-runner.md)). It needs no secret from you. Four steps hold the
+job's runtime credential (`ACTIONS_RUNTIME_TOKEN`) for it: the probe in `resolve`, a node chunk's hold step in
+`mesh`, a leg's run step in `platform`, and the sweep in `verdict`. A test holds the workflow to those four.
+
+- GitHub gives this credential to every job, whatever your caller grants. It is what `actions/upload-artifact` and
+  `actions/cache` use, so it can write, read and delete this run's artifacts and use your repository's Actions
+  cache. It is the job's own and expires with it: a job with a 55-minute limit held one good for 65 minutes.
+- The runner hands it to actions, not to `run:` steps. This repository's action `.github/actions/runtime-env` (one
+  file, no dependencies, taken by commit) returns it as step outputs, masked, and only those four steps take it.
+  The action runs only in a dial or a scene.
+- The hold step and the leg's run step also run your suites. Your own commands can read the credential there, as
+  they can read the model keys. Any action your setup hooks use has always received it from the runner.
+- Messages are not encrypted, and anyone who may read your repository's artifacts can read them until the verdict
+  job deletes them. On a public repository that is any signed-in user. The harness refuses to send a value that is
+  named like a secret or looks like one, but it cannot know every secret: send none.
+- The optional secret `HARNESS_RENDEZVOUS_TOKEN` is a fallback mailbox, one issue in your repository. Its steps are
+  the same four, with opening the issue in `resolve` in place of the probe. An issue on a public repository can be
+  read by anyone and commented on by any signed-in user, and the issue mailbox does not check who wrote a comment.
 
 **Fixtures are not redacted.** A fixture a run makes (`fixture_out`) is the node's home: its keys, its owner's
 credentials, its data. Make one only from a throwaway identity created for it. The harness packs only a home the

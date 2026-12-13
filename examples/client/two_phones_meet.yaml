@@ -6,8 +6,8 @@
 #       --capture marketing
 #
 # In the workflow it runs across runners: platforms "android ios", mode scene. The Android leg (a, the first beat's
-# device) coordinates and the iOS leg is its worker, through an issue mailbox. The caller passes the secret
-# HARNESS_RENDEZVOUS_TOKEN; without it the run ends `unimplemented`, naming it.
+# device) coordinates and the iOS leg is its worker, through the run's mailbox (its own artifacts). The caller
+# passes no secret for it.
 harness_run: 1
 scene: two_phones_meet
 says: "a new CIRIS ID on one phone, then a second phone added to it"

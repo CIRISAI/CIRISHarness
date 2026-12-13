@@ -69,7 +69,13 @@ from ciris_harness import card_plan as cp
 # ─── rendezvous ──────────────────────────────────────────────────────────────
 
 class Rendezvous:
-    """A mailbox of small JSON documents by key. `get` waits up to `timeout` for a key to exist."""
+    """A mailbox of small JSON documents by key. `get` waits up to `timeout` for a key to exist.
+
+    `durable` says what a `put` that returned means. False (the default): the write may have been lost, so a writer
+    repeats it until it sees the answer. True: the write was stored, or `put` raised; a writer says a thing once
+    (artifact_mailbox.ArtifactMailbox, where every write is one of the 500 artifacts GitHub allows a job)."""
+
+    durable = False
 
     def put(self, key: str, doc: dict) -> None:
         raise NotImplementedError
@@ -221,7 +227,13 @@ class RelayServer:
 
 class GitHubIssueRendezvous(Rendezvous):
     """The mailbox as comments on one issue: `put` is a comment `dial:<key>` with the JSON in a code fence, `get` is
-    the newest comment with that key. `api` is https://api.github.com (a fake in the tests). Stdlib only."""
+    the newest comment with that key. `api` is https://api.github.com (a fake in the tests). Stdlib only.
+
+    The fallback since artifact_mailbox.py (crossrun.choose). It reads the newest comment with the key WHOEVER wrote
+    it, and on a public repository any signed-in user may comment on an issue: a stranger who finds the issue during
+    the run can write a step or a value. The artifact mailbox takes writes only from the run's own jobs."""
+
+    kind = "issue"
 
     def __init__(self, repo: str, issue: int, token: str, api: str = "https://api.github.com", timeout: float = 15.0):
         self.repo, self.issue, self.token, self.api, self.timeout = repo, issue, token, api.rstrip("/"), timeout
@@ -376,20 +388,25 @@ class RemoteExecutor:
         n = self.n
         end = time.monotonic() + self.timeout + (step.wait_seconds or 0)
         attempt = 0
+        durable = getattr(self.rv, "durable", False)
         while True:
-            self.rv.put(self._k("step", n), {"op": op, "attempt": attempt, "step": step_doc(step), "values": values})
+            if attempt == 0 or not durable:          # a durable mailbox stored the step: it is not sent again
+                self.rv.put(self._k("step", n), {"op": op, "attempt": attempt, "step": step_doc(step),
+                                                 "values": values})
             res = self.rv.get(self._k("result", n), min(self.resend, max(0.1, end - time.monotonic())))
             if res is not None:
                 return res
             if time.monotonic() >= end:
                 return {"ok": False, "failure": f"device {self.device}: no result for step {step.n} within "
-                                                f"{self.timeout + (step.wait_seconds or 0):.0f}s ({attempt + 1} sends)"}
+                                                f"{self.timeout + (step.wait_seconds or 0):.0f}s "
+                                                f"({1 if durable else attempt + 1} sends)"}
             attempt += 1
-            self.resends += 1
+            if not durable:
+                self.resends += 1
 
     def stop(self) -> None:
         self.n += 1
-        for _ in range(3):
+        for _ in range(1 if getattr(self.rv, "durable", False) else 3):
             self.rv.put(self._k("step", self.n), {"op": "stop", "attempt": 0})
 
 
@@ -416,8 +433,9 @@ class Worker:
         while time.monotonic() - last_seen < idle_timeout:
             doc = self.rv.get(self._k("step", n), self.poll)
             if doc is None and n == 1:
-                # nothing asked yet: say hello again, in case the first one was lost
-                self.rv.put(self._k("hello"), {"device": self.device, "platform": platform, "t": time.time()})
+                # nothing asked yet: say hello again, in case the first one was lost (a durable mailbox lost none)
+                if not getattr(self.rv, "durable", False):
+                    self.rv.put(self._k("hello"), {"device": self.device, "platform": platform, "t": time.time()})
                 continue
             if doc is None:
                 # a step already performed may have been sent again (its result was lost): report it again
