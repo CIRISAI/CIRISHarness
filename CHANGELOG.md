@@ -3,6 +3,24 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- Static lanes for a suite run that starts no node (H13; lanes.py, docs/mesh-job.md "Lanes"): `mode: suite`,
+  `server: none` and no `topology`, as workflow inputs, take a concurrency group of the run's own (CIRISHarness#23),
+  are capped at 330 minutes (`capped.SUITE_CAP_MINUTES`; the mesh cap of 60 is unchanged) and run on `lanes: <n>`
+  runners (1..32) in a new `suite` job (`timeout-minutes: 360`), records as `harness-records-suite-<lane>` and each
+  suite's `{work}/evidence/` as `harness-evidence-suite-<lane>`. `resolve` refuses such a run whose plan would start a
+  node, and gains the output `lanes`. A suite's `cases:` file is dealt over the lanes (weight descending, ties by
+  sha256 of the name, greedy); new slots `{lane}`, `{lanes}`, `{slice}`; the verdict errors on a planned lane with no
+  record and on each missing, duplicate or extra case name, and a skipped case is `unimplemented`. In mode `suite`,
+  `server: none` (and `edge`) are not used, so `server: none` resolves. `lanes` other than 1 elsewhere stays
+  `unimplemented`; `pool:<n>` is H13b. examples/ratchet/ is the worked example.
+  A lane's evidence is scrubbed of the secret-named environment values (replaced by `[redacted]`) after the suite
+  and again by teardown, which stops the suite's processes first and has the lane's three model keys for that alone,
+  so a lane cancelled mid-suite uploads no key; evidence never scrubbed whose secrets teardown lacks is removed.
+  Symlinks and special files are removed from it. A case reported by a lane it was not dealt to is an `error`; a
+  plan carrying the deal over 64 KB of JSON is refused; `server: none` with platform legs is refused by name.
+
 ## 0.6.1 (2026-12-12)
 
 - An agent build may be a wheel (CIRISAgent#1452): `build.agent` takes `kind: wheel` with `output` a glob ending in

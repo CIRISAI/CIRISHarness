@@ -10,6 +10,7 @@ ciris-harness plan new_id --mode node                     # the card runner: pla
     ciris-harness resolve --github-output "$GITHUB_OUTPUT"    # the reusable workflow's resolve job
     ciris-harness verdict --merge records/ --github-output "$GITHUB_OUTPUT"
     ciris-harness mesh --kind mesh --chunk '{"mode": "suite", "spec": "harness/runs/native.yaml", "target": "all"}'
+    ciris-harness mesh --kind suite --chunk "$LANE"            # one lane of a suite run that starts no node (lanes.py)
     ciris-harness install --work "$W"                         # the components resolve decided, each in a venv
     ciris-harness platform run --leg '{"platform": "android", "mode": "run", "target": "new_id"}'   # one platform leg
     ciris-harness retry-on-fetch --cwd client -- ./gradlew assembleDebug   # a build retried only on a fetch failure
@@ -35,7 +36,8 @@ ciris-harness plan new_id --mode node                     # the card runner: pla
 | `first_run` | the card runner's command line |
 | `components` | components to exact identities: `pin`, tags, `pypi:`, `wheel:<url>#sha256=`, `build`, `build:<ref>`, `edge:<rev>` |
 | `run_spec` | the versioned run spec (`harness_run: 1`), a dial extended |
-| `capped` | the cap: `duration_minutes` clamped to 60, job timeout, identity TTL, the run's deadline |
+| `capped` | the cap: `duration_minutes` clamped to 60 (330 for a suite run that starts no node), job timeouts, identity TTL, the run's deadline |
+| `lanes` | lanes (H13): which runs start no node, the deal of a suite's `cases` over `lanes`, the slices, completeness at the merge |
 | `resolve`, `mesh`, `teardown`, `verdict` | the bodies of the reusable workflow's jobs |
 | `stills` | stills at named moments, through the `Screen` seam, with a manifest |
 | `capture` | what `capture` asks for, which device a leg is, clips through the host's `record` part, the cut list, the contact sheet |

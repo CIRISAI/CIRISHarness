@@ -154,4 +154,4 @@ def test_teardown_signs_out_stops_groups_and_deletes_only_its_own_homes(tmp_path
 
 def test_teardown_with_nothing_registered_is_quiet(tmp_path):
     assert td.teardown(tmp_path, roots=[tmp_path]) == {"sessions": [], "processes": [], "containers": [],
-                                                         "homes": []}
+                                                         "evidence": [], "homes": []}

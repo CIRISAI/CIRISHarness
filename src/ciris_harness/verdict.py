@@ -13,6 +13,12 @@ two), and an A/B run (`--planned ab=<resolve's ab>`) its comparison record; a mi
 A job resolve planned (`--planned mesh=<its matrix>`) that was skipped although every job it needs ended as it should
 is an `error` too. A legitimate skip is not: `platforms: none`, a mode that holds no mesh, no build asked for (each an
 empty matrix), and a mesh or platform job after a failed build (the build's row already says so).
+LANES (lanes.py, H13): each lane of a suite run that starts no node (`--planned suite=<resolve's lanes>`) must have a
+record of command `suite` naming it; a planned lane with no record is an `error` by name, and a `suite` job that
+failed or was cancelled with no red record is one too. For every suite with `cases`, the union of the test names
+the lanes' reports name must be the cases list exactly, each from its own lane: each missing, duplicate, extra or
+misplaced name is an `error`, named; a skipped case is present but `unimplemented`. (Without `--planned`, the lanes and the deal come from the
+resolve record.) Only `harness-records-*` are merged; a lane's evidence is an artifact of its own.
 The merged record is redacted by key as well as by value before it is written (a node's report carries bearer
 tokens), and its sha256 is an output, so a caller can name exactly the record it got.
 """
@@ -26,6 +32,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from ciris_harness import lanes as ln
 from ciris_harness import run_record as rr
 from ciris_harness import suite as su
 
@@ -66,6 +73,7 @@ RUNS_WHEN = {
     "build": {"resolve": ("success",)},
     "mesh": {"resolve": ("success",), "build": ("success", "skipped")},
     "platform": {"resolve": ("success",), "build": ("success", "skipped")},
+    "suite": {"resolve": ("success",), "build": ("success", "skipped")},
 }
 
 
@@ -96,6 +104,43 @@ def _legs(value) -> list:
     except ValueError:
         return []
     return [str(e.get("name") or e.get("platform")) for e in doc if isinstance(e, dict)] if isinstance(doc, list) else []
+
+
+def _entries(value) -> list:
+    """A matrix output (resolve's `lanes` or `mesh`) as a list of its entries."""
+    if isinstance(value, list):
+        return [e for e in value if isinstance(e, dict)]
+    try:
+        doc = json.loads(str(value or "").strip() or "[]")
+    except ValueError:
+        return []
+    return [e for e in doc if isinstance(e, dict)] if isinstance(doc, list) else []
+
+
+def _plan_of(job: str, planned: dict, docs: dict) -> list:
+    """What resolve planned for `job` (`suite`: its lanes; `mesh`: its chunks): `--planned`, else the resolve
+    record's."""
+    if job in planned:
+        return _entries(planned[job])
+    res = next((d.get("resolved") for d in docs.values() if d.get("command") == "resolve"), None) or {}
+    return _entries(res.get("lanes" if job == "suite" else job))
+
+
+def _lanes_rows(docs: dict, results: dict, planned: dict) -> list:
+    """A record for every planned lane, and completeness over every suite with `cases` (lanes.py)."""
+    out = []
+    lanes = _plan_of("suite", planned, docs)
+    if results.get("suite") not in ("skipped",):
+        seen = {(d.get("chunk") or {}).get("lane") for d in docs.values()
+                if d.get("command") == "suite" and isinstance(d.get("chunk"), dict)}
+        for e in lanes:
+            if e.get("lane") not in seen:
+                out.append({"file": f"(lane {e.get('lane')})", "command": "suite", "verdict": "error",
+                            "why": f"resolve planned lane {e.get('lane')} of {e.get('lanes')} and no record of it "
+                                   "came back"})
+    ran = [e for job, entries in (("suite", lanes), ("mesh", _plan_of("mesh", planned, docs)))
+           if results.get(job) != "skipped" for e in entries if e.get("slices")]
+    return out + ln.completeness(ran, docs)
 
 
 def _cross_chunks(value) -> list:
@@ -168,6 +213,7 @@ def merge(records: Path, job_results: Optional[dict] = None, planned: Optional[d
             rows.append({"file": f"(job {job})", "command": job, "verdict": "error",
                          "why": f"resolve planned the {job} job and it was skipped, with every job it needs done"})
     rows += _unaccounted(docs, job_results or {}, planned or {})
+    rows += _lanes_rows(docs, job_results or {}, planned or {})
     verdict = worst(r["verdict"] for r in rows)
     comps = next((d.get("components") for d in docs.values() if d.get("components")), None)
     meshes = {k: d["mesh"] for k, d in docs.items() if isinstance(d.get("mesh"), dict)}

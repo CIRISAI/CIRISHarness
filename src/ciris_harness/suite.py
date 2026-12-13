@@ -17,6 +17,7 @@ A run spec declares suites by name:
         needs: [other]                        # run only when these suites (declared before it) passed
         containers: [qa-postgres, "label=ciris.qa=1"]   # docker containers it starts: stopped and removed after it
         homes: {agent: "{work}/home"}         # the homes it creates, by name: the run's, for fixture_out and teardown
+        cases: harness/m4-cases.json          # its cases, dealt over lanes (lanes.py): {slice} names this lane's
 
 A suite with `legs:` is a PLATFORM suite (platform_leg.py runs it on the app legs, with the same `cmd`, `report`,
 `says`, `timeout_minutes`, `needs`); the mesh job runs only the suites without `legs`.
@@ -28,7 +29,9 @@ suite's own empty directory), `server_bin`, `server_python`, `agent_bin`, `agent
 (from components.install), `server_wheel`, `agent_wheel` (the path of a `kind: wheel` build, which the suite
 installs itself), `topology`, `known_red_flag` (`--include-known-red` when the run asked for it, else
 nothing), `port_lo`, `port_hi`, `seed`, and `nodes` (a JSON file of the nodes the native provider started, when it
-started any). A slot the run has no value for is an error naming it; a slot whose component could not be installed
+started any), `lane` and `lanes` (this lane's number from 1, and how many; 1 and 1 outside lanes), and `slice` (a
+suite with `cases:` only: the path of a JSON list of the case names this lane runs, lanes.py). A slot the run has
+no value for is an error naming it; a slot whose component could not be installed
 makes the suite `unimplemented`, naming why. The process runs in its own process group, registered for teardown,
 with `CIRIS_NODE_IDENTITY_TTL_S` set from the mesh clock, and is stopped at the mesh deadline (an `error`).
 
@@ -53,6 +56,13 @@ CERTIFY" (the log was unreadable) is error, and a failed gate is fail. junit: te
 <error> error, <skipped> unimplemented. json: {"verdict": ...} and/or {"tests": [{"name", "status"}]}. A report
 with nothing in it is `error`: a parser that finds nothing where a report should be fails loudly.
 
+EVIDENCE. A suite may leave files in `{work}/evidence/` (its own work directory's): in a lane of a no-node suite run
+the workflow uploads them as the lane's evidence artifact, `harness-evidence-suite-<lane>` (lanes.py), never into
+its records. After the suite ends, every secret-named environment value in those files is replaced by `[redacted]`
+(nothing else is changed: they are the consumer's raw logs); the suite's record member `evidence` counts them. The
+directory is registered for teardown first, with the names of the secrets in the suite's environment, so a lane
+cancelled or a harness killed mid-suite is scrubbed by teardown before the upload (teardown.py).
+
 REDACTION. Everything ingested goes through run_record.scrub: by KEY (token, secret, password, authorization, api
 key, ... and the suite's own `redact:` names) and by VALUE (every string found under such a key, and the value of
 every secret-named environment variable, wherever else it appears). CIRISServer#977 is why: a report.json carried
@@ -74,6 +84,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from ciris_harness import lanes as ln
 from ciris_harness import run_record as rr
 from ciris_harness import teardown as td
 
@@ -82,7 +93,7 @@ FORMATS = ("native", "junit", "json", "agent")
 EXIT = "exit"
 MESH_FORMATS = (*FORMATS, EXIT)
 SUITE_KEYS = {"cmd", "report", "format", "redact", "env", "setup", "cwd", "ports", "says", "timeout_minutes", "needs",
-              "containers", "homes", "outputs", "inputs"}
+              "containers", "homes", "outputs", "inputs", "cases"}
 HOME_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 #: A container a suite starts: a docker name, or every container carrying a label.
 CONTAINER_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}|label=[A-Za-z0-9][A-Za-z0-9_./-]*(?:=[^\s=]+)?)$")
@@ -127,6 +138,8 @@ class Suite:
     #: names of values carried between runners (crossdial.py): published after the suite, waited for before it
     outputs: tuple = ()
     inputs: tuple = ()
+    #: the suite's cases file, relative to the consumer's checkout (lanes.py), or ""
+    cases: str = ""
 
     @property
     def port_range(self) -> Optional[tuple]:
@@ -177,10 +190,18 @@ def validate(name: str, body, where: str = "run spec") -> Suite:
                                               and isinstance(v, str) and v.strip() for k, v in homes.items()):
         raise SuiteError(f"{w}: `homes` maps a name ({HOME_NAME_RE.pattern}, not `roll`) to a path under {{work}}, "
                          f"not {homes!r}")
+    cases = body.get("cases")
+    if cases is not None and (not isinstance(cases, str) or not cases.strip()):
+        raise SuiteError(f"{w}: `cases` is the path of a JSON list of cases in the consumer's checkout, not {cases!r}")
+    uses_slice = any("{slice}" in str(x) for x in [body["cmd"], body.get("report") or "", *setup, *env.values(),
+                                                    *homes.values()])
+    if uses_slice and not cases:
+        raise SuiteError(f"{w}: `{{slice}}` is this lane's share of the suite's `cases`, and the suite declares no "
+                         "`cases`")
     return Suite(name, body["cmd"], body.get("report") or "", body["format"], tuple(red),
                  {k: str(v) for k, v in env.items()}, tuple(setup), str(body.get("cwd") or "."),
                  tuple(ports) if ports else None, float(tm) if tm else None, tuple(needs), tuple(ctrs), dict(homes),
-                 tuple(body.get("outputs") or ()), tuple(body.get("inputs") or ()))
+                 tuple(body.get("outputs") or ()), tuple(body.get("inputs") or ()), str(cases or ""))
 
 
 def from_spec(spec: dict, where: str = "run spec") -> list[Suite]:
@@ -436,20 +457,30 @@ def _stop_group(proc: subprocess.Popen, grace: float = 10.0) -> None:
 
 def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[dict] = None,
         strictness: str = "strict", secrets=(), state_work: Optional[Path] = None,
-        on_start: Optional[Callable[[], None]] = None, docker: Optional[Callable] = None) -> dict:
+        on_start: Optional[Callable[[], None]] = None, docker: Optional[Callable] = None,
+        slice_names: Optional[list] = None) -> dict:
     """Run one suite and return its record member (already redacted). `values` fill the slots (`work` is set
     here); `clock` is the mesh clock (started when the command starts, unless already running); `state_work` is
-    where teardown's state lives."""
+    where teardown's state lives; `slice_names` is this lane's share of the suite's cases, written to
+    `{work}/slice.json` for the `{slice}` slot (lanes.py)."""
     sw = Path(work) / "suites" / s.name
     if sw.exists():
         import shutil  # noqa: PLC0415
         shutil.rmtree(sw)
     sw.mkdir(parents=True)
     vals = {**values, "work": str(sw)}
+    slice_rec = None
+    if slice_names is not None:
+        data = ln.slice_bytes(slice_names)
+        (sw / ln.SLICE_FILE).write_bytes(data)
+        vals["slice"] = str(sw / ln.SLICE_FILE)
+        slice_rec = {"path": vals["slice"], "count": len(slice_names), "sha256": ln.slice_sha256(slice_names)}
     base_env = dict(os.environ if env is None else env)
     secrets = tuple(secrets) + rr.env_secrets(base_env)
     rec: dict = {"suite": s.name, "format": s.format, "cmd": s.cmd, "started": None, "seconds": None,
                  "exit": None, "ports": list(s.port_range) if s.port_range else None}
+    if slice_rec:
+        rec["slice"] = slice_rec
 
     registered: list = []
 
@@ -484,6 +515,7 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
                                  "this runner")
         td.register_containers(state_work or Path(work), s.containers)
         registered.extend(s.containers)
+    td.register_evidence(state_work or Path(work), sw / ln.EVIDENCE_DIR, rr.env_secret_names(base_env))
     cwd = (Path(root) / s.cwd).resolve()
     log = sw.parent / f"{s.name}.log"
     out_env = {**base_env, **cenv, "HARNESS_SUITE": s.name, "HARNESS_SUITE_WORK": str(sw)}
@@ -526,6 +558,10 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
             timed_out = True
             _stop_group(proc)
         rec["seconds"], rec["exit"] = round(time.monotonic() - t0, 1), proc.returncode
+    ev = td.scrub_evidence(sw / ln.EVIDENCE_DIR, secrets)
+    if ev is not None:
+        rec["evidence"] = ev
+    td.mark_evidence_scrubbed(state_work or Path(work), sw / ln.EVIDENCE_DIR)
     stdout = log.read_text(encoding="utf-8", errors="replace")
     tail = _tail(log, secrets)
     if timed_out and own:

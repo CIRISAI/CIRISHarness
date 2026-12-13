@@ -34,10 +34,13 @@ means the engine code that runs is whatever that commit contains.
 
 **Secrets.** The workflow never uses `secrets: inherit`. It declares four optional secrets by name
 (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPINFRA_API_KEY`, `MEDIA_TOKEN`) and receives only the ones your
-caller passes. The model provider keys are set in the environment of two steps only: the `platform` job's step
+caller passes. The model provider keys are set in the environment of these steps only: the `platform` job's step
 that runs the leg (for your app, your node, the with-AI first run's key check and its `api_key` text, which is
-read from the environment and never put on a command line), and the `mesh` step that runs your suites (a suite's
-`{model}` names the provider). No other step has them, and a test holds the workflow to that. The with-AI key
+read from the environment and never put on a command line), the `mesh` step that runs your suites (a suite's
+`{model}` names the provider), and, in a lane of a suite run that starts no node, the step that runs the lane's
+suites and the lane's teardown. Teardown runs only the harness's own code and has the keys for one thing: to
+replace them in the suites' evidence before the upload, which runs even when the lane was cancelled mid-suite. No
+other step has them, and a test holds the workflow to that. The with-AI key
 check sends the key only to its own provider's key endpoint (OpenRouter, Anthropic).
 
 **Fixtures are not redacted.** A fixture a run makes (`fixture_out`) is the node's home: its keys, its owner's
@@ -64,5 +67,16 @@ cookies, passwords in URLs). Redaction is a safety net, not a guarantee. These g
 - A secret written in a shape the patterns do not know.
 
 Do not print secrets, do not key a record by one, and give numeric secrets a string form your suite never logs.
+
+**A lane's evidence** (a suite's `{work}/evidence/` in a suite run that starts no node, uploaded as
+`harness-evidence-suite-<lane>`) is the suite's own files, not parsed. The harness removes symlinks and anything that
+is not a plain file or directory from it, and replaces each secret-named environment value it finds with
+`[redacted]`, after the suite and again in teardown. That catches a value written as it is, and nothing else:
+
+- A value under six characters is not replaced.
+- A compressed, encoded or encrypted copy (a `.gz`, base64, URL-encoding, hex, an archive) is not caught.
+- A secret that is not in the environment of a secret-named variable is not known to the harness.
+
+Write no secret to your evidence.
 
 **Third-party actions.** Every action the workflow uses is pinned to a full commit SHA.

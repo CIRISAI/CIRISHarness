@@ -21,6 +21,16 @@
 #     modes outside resolve.MESH_MODES) takes a group of its own run instead, so it does not queue behind a mesh.
 #   * Records are kept 14 days.
 #
+# A SUITE RUN THAT STARTS NO NODE (H13; ciris_harness/lanes.py): to run lanes in parallel without holding the
+# repository's mesh group, pass `mode: suite`, `server: none` (and no topology) as workflow INPUTS. The group is
+# evaluated from inputs alone, so a spec that says `server: none` while the input stays `pin` keeps the mesh group and
+# runs as a mesh run (one runner, the mesh cap, `lanes` 1). Such a run takes a group of its own run, like gate and
+# plan: GitHub keeps one pending run per group and silently cancels the queued ones (CIRISHarness#23), which a group
+# per run avoids. `resolve` refuses one whose plan would start a node anyway. It holds no mesh: `duration_minutes` is
+# clamped to 330 (capped.SUITE_CAP_MINUTES), and the `suite` job runs one lane per runner (`lanes: <n>`, 1..32), each
+# with `timeout-minutes` 360 (capped.SUITE_JOB_TIMEOUT_MIN: bring-up 15 + 330 + teardown 15), its records uploaded as
+# harness-records-suite-<lane> and its suites' `{work}/evidence/` as harness-evidence-suite-<lane>.
+#
 # THE CONSUMER'S OWN BUILD (`server: build`, or `build:<sha>`; ciris_harness/build.py): when a component resolves
 # to a build, the `build` job checks the consumer out at that commit, runs the consumer's setup action (fixed path
 # .github/actions/harness-build-setup, resolved against the consumer's checkout: its toolchains and caches are its
@@ -90,8 +100,8 @@ on:
       model:             {type: string,  default: mock, description: "mock (no with-AI leg) | mock:<name> (with-AI, the mock model) | <provider>:<model id>"}
       faults:            {type: string,  default: "", description: "a schedule name in the spec, or an inline form"}
       seed:              {type: string,  default: "", description: "empty: drawn and recorded"}
-      duration_minutes:  {type: number,  default: 20, description: "minutes the mesh is held; clamped to 60"}
-      lanes:             {type: string,  default: "1", description: "<n> | pool:<n>"}
+      duration_minutes:  {type: number,  default: 20, description: "minutes the mesh is held; clamped to 60 (330 for a suite run with server none)"}
+      lanes:             {type: string,  default: "1", description: "<n> (1..32; mode suite, server none, no topology) | pool:<n>"}
       record:            {type: string,  default: "", description: "replay source"}
       strictness:
         type: choice
@@ -114,7 +124,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ contains(fromJSON('["gate", "plan"]'), inputs.mode) && format('harness-nomesh-{0}-{1}-{2}', github.repository, github.run_id, github.run_attempt) || format('harness-mesh-{0}', github.repository) }}
+  group: ${{ (contains(fromJSON('["gate", "plan"]'), inputs.mode) || (inputs.mode == 'suite' && inputs.server == 'none' && inputs.topology == '')) && format('harness-nomesh-{0}-{1}-{2}', github.repository, github.run_id, github.run_attempt) || format('harness-mesh-{0}', github.repository) }}
   cancel-in-progress: false
 
 env:
@@ -147,6 +157,7 @@ jobs:
       platform: ${{ steps.r.outputs.platform }}
       components: ${{ steps.r.outputs.components }}
       build: ${{ steps.r.outputs.build }}
+      lanes: ${{ steps.r.outputs.lanes }}
       ab: ${{ steps.r.outputs.ab }}
       cross: ${{ steps.r.outputs.cross }}
       rendezvous: ${{ steps.rv.outputs.rendezvous }}
@@ -317,6 +328,76 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: {name: "harness-fixture-${{ strategy.job-index }}", path: "${{ runner.temp }}/harness/fixture/", retention-days: 14, if-no-files-found: ignore}
 
+  # ONE LANE PER RUNNER of a suite run that starts no node (lanes.py): resolve's `lanes` output, empty for every other
+  # run (whose suites the `mesh` job runs, as before). No mesh, no node: the no-node cap, not the mesh's.
+  suite:
+    needs: [resolve, gate, build]
+    if: >-
+      always() && needs.resolve.result == 'success' && needs.resolve.outputs.lanes != '[]'
+      && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ${{ fromJSON(needs.resolve.outputs.lanes) }}
+    runs-on: ubuntu-latest
+    # bring-up (15) + the no-node cap (330) + teardown and uploads (15): capped.SUITE_JOB_TIMEOUT_MIN. The run's own
+    # deadline is the watchdog's.
+    timeout-minutes: 360
+    env:
+      HARNESS_MESH_MINUTES: ${{ needs.resolve.outputs.minutes }}
+      CIRIS_NODE_IDENTITY_TTL_S: ${{ needs.resolve.outputs.ttl_s }}
+      HARNESS_COMPONENTS: ${{ needs.resolve.outputs.components }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {repository: "${{ needs.resolve.outputs.repository }}", ref: "${{ needs.resolve.outputs.ref }}", persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with: {python-version: "3.12"}
+      - name: Install the harness
+        run: eval "$HARNESS_INSTALL"
+      - name: Fetch the consumer's build
+        if: needs.build.result == 'success'
+        timeout-minutes: 10
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: {pattern: "harness-build-*", path: "${{ runner.temp }}/harness/builds"}
+      # THE MODEL KEYS, named one by one and on this step only, as in the mesh job: a suite's `{model}` names the
+      # provider and the suite reads its key from the environment.
+      - name: Run this lane's suites (the clock starts at the first suite)
+        env:
+          LANE: ${{ toJSON(matrix.lane) }}
+          HARNESS_WORK: ${{ runner.temp }}/harness
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
+        run: ciris-harness mesh --kind suite --chunk "$LANE" --records records --work "$HARNESS_WORK"
+      # TEARDOWN HAS THE SAME THREE KEYS, named one by one, for one thing: to replace them in the suites' evidence
+      # before the upload below, which runs whatever happened. A lane cancelled, or a harness that died, mid-suite
+      # never got to scrub; teardown stops the suites' processes and then scrubs (teardown.py). It runs only the
+      # harness's own code. Evidence it cannot scrub is removed, never uploaded.
+      - name: Teardown (and scrub the evidence)
+        if: always()
+        env:
+          HARNESS_WORK: ${{ runner.temp }}/harness
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
+        run: ciris-harness teardown --work "$HARNESS_WORK"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: {name: "harness-records-suite-${{ matrix.lane.lane }}", path: records/, retention-days: 14, if-no-files-found: ignore}
+      # THE LANE'S EVIDENCE: each suite's `{work}/evidence/` (secret values replaced) and the harness's redacted logs
+      # of the suites, their own artifact, never under records/ (the verdict merges harness-records-* only).
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        timeout-minutes: 15
+        with:
+          name: "harness-evidence-suite-${{ matrix.lane.lane }}"
+          path: |
+            ${{ runner.temp }}/harness/suites/*/evidence/
+            ${{ runner.temp }}/harness/evidence/
+          retention-days: 14
+          if-no-files-found: warn
+
   platform:
     needs: [resolve, gate, build]
     if: >-
@@ -458,7 +539,7 @@ jobs:
         with: {name: "harness-clips-${{ matrix.leg.name }}", path: capture/clips/, retention-days: 14, if-no-files-found: ignore}
 
   verdict:
-    needs: [resolve, gate, build, mesh, platform]
+    needs: [resolve, gate, build, mesh, suite, platform]
     if: always()
     runs-on: ubuntu-latest
     # the merge (minutes) + a joint check's own bound (joint.MAX_MINUTES, 30) + checkout and downloads
@@ -527,17 +608,19 @@ jobs:
           GATE_RESULT: ${{ needs.gate.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           MESH_RESULT: ${{ needs.mesh.result }}
+          SUITE_RESULT: ${{ needs.suite.result }}
           PLATFORM_RESULT: ${{ needs.platform.result }}
           PLAN_BUILD: ${{ needs.resolve.outputs.build }}
           PLAN_MESH: ${{ needs.resolve.outputs.mesh }}
+          PLAN_SUITE: ${{ needs.resolve.outputs.lanes }}
           PLAN_PLATFORM: ${{ needs.resolve.outputs.platform }}
           PLAN_AB: ${{ needs.resolve.outputs.ab }}
           PLAN_JOINT: ${{ needs.resolve.outputs.joint }}
         run: >-
           ciris-harness verdict --merge records/
           --job-result "build=$BUILD_RESULT" --job-result "resolve=$RESOLVE_RESULT" --job-result "gate=$GATE_RESULT"
-          --job-result "mesh=$MESH_RESULT" --job-result "platform=$PLATFORM_RESULT"
-          --planned "gate=true" --planned "build=$PLAN_BUILD" --planned "mesh=$PLAN_MESH" --planned "platform=$PLAN_PLATFORM" --planned "ab=$PLAN_AB" --planned "joint=$PLAN_JOINT"
+          --job-result "mesh=$MESH_RESULT" --job-result "suite=$SUITE_RESULT" --job-result "platform=$PLATFORM_RESULT"
+          --planned "gate=true" --planned "build=$PLAN_BUILD" --planned "mesh=$PLAN_MESH" --planned "suite=$PLAN_SUITE" --planned "platform=$PLAN_PLATFORM" --planned "ab=$PLAN_AB" --planned "joint=$PLAN_JOINT"
           --out run-record.json --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

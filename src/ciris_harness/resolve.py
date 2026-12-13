@@ -21,6 +21,16 @@ PINS. A component's `pin` is the consumer's. The manifest member `pins` says it 
 the adapters module (the manifest's `adapters`) may define `pins()` returning {component: (label, commit)};
 CIRISClient's returns its VENDORING.md §1 server pin and its own commit.
 
+NO-NODE SUITE RUNS AND LANES (lanes.py, H13). As workflow INPUTS, mode `suite`, `server: none` and an empty
+`topology` take a concurrency group of the run's own (the workflow's expression reads inputs only), so no_node_inputs
+recomputes that same condition here, and a run that took the group and whose plan would start a node anyway (a
+`server` or `topology` in the spec, a `schedule`, `faults`, a `scenario`, platform legs) is refused by name. Such a
+run holds no mesh: its cap is capped.SUITE_CAP_MINUTES, the output `lanes` is the `suite` job's matrix (one entry per
+lane, `lanes: <n>`, 1..32), and `mesh` is empty. A spec that says `server: none` while the input is left at `pin`
+keeps the repository's mesh group: it runs as a mesh run (one runner, the mesh cap, `lanes` 1). In mode `suite` a
+`server: none` (input or spec) is not used, and neither is `edge`, which is the server's own pin; with platform legs
+it is refused by name (a leg brings its app up against the run's server).
+
 THE ADAPTERS MODULE IS IMPORTED HERE FOR ONE THING ONLY: `pins()`, and only when the run needs a pin (a used `server`
 or `client` given as `pin`) that the manifest's `pins` does not give. This job has only the harness and PyYAML
 installed, so a consumer whose adapters import its own dependencies declares `pins` and resolve never imports it.
@@ -47,6 +57,7 @@ from ciris_harness import crossdial as xd
 from ciris_harness import crossrun as xr
 from ciris_harness import harness_config as hc
 from ciris_harness import joint as jt
+from ciris_harness import lanes as ln
 from ciris_harness import fixture as fxm
 from ciris_harness import native
 from ciris_harness import peer_churn as pc
@@ -173,15 +184,61 @@ PINNED_BY_HOST = hc.PINNABLE
 NOT_YET = {
     "attest": (lambda v: v is True, "Sigstore provenance over the record is H12"),
     "faults": (lambda v: bool(v), "fault schedules are H8"),
-    "lanes": (lambda v: str(v) != "1", "lanes and the pool are H13"),
+    "lanes": (lambda v: str(v).startswith("pool:"), "H13b (claim pool; needs a write token)"),
     "record": (lambda v: bool(v), "replay of a record by the workflow is not wired yet (first_run replay is)"),
 }
 
 
-def not_yet(inputs: dict) -> list[str]:
+LANES_ON_A_MESH = ("lanes run in parallel only for a suite run that starts no node: pass `mode: suite`, "
+                   "`server: none` and no `topology` as workflow inputs; a mesh over lanes is not built")
+
+
+def not_yet(inputs: dict, no_node: bool = False) -> list[str]:
     """Each input that asks for what this engine cannot do yet, by name: the run's verdict is then at best
-    `unimplemented`, never a pass that did not do what was asked."""
-    return [f"{k}={inputs[k]!r}: unimplemented ({why})" for k, (asked, why) in NOT_YET.items() if asked(inputs[k])]
+    `unimplemented`, never a pass that did not do what was asked. `lanes: <n>` other than 1 is built for a no-node
+    suite run only (`no_node`)."""
+    out = [f"{k}={inputs[k]!r}: unimplemented ({why})" for k, (asked, why) in NOT_YET.items() if asked(inputs[k])]
+    n = ln.lane_count(inputs["lanes"])
+    if n is not None and n != 1 and not no_node:
+        out.append(f"lanes={inputs['lanes']!r}: unimplemented ({LANES_ON_A_MESH})")
+    return out
+
+
+def no_node_inputs(inputs: dict) -> bool:
+    """The workflow's concurrency condition, from the inputs alone, as GitHub evaluates it (its `==` ignores case):
+    `inputs.mode == 'suite' && inputs.server == 'none' && inputs.topology == ''`."""
+    return (str(inputs.get("mode") or "").lower() == "suite" and str(inputs.get("server") or "").lower() == "none"
+            and str(inputs.get("topology") or "") == "")
+
+
+def node_starters(inputs: dict, spec: dict) -> list[str]:
+    """What in a run's plan would start a node, by name: a run that took the no-node group must have none."""
+    out = []
+    server = (spec.get("components") or {}).get("server")
+    if server is not None and str(server) != "none":
+        out.append(f"the spec's components.server is {server!r}")
+    if spec.get("topology"):
+        out.append("the spec names a topology")
+    if spec.get("schedule"):
+        out.append("the spec has a schedule")
+    if spec.get("scenario"):
+        out.append("the spec names a scenario (the native provider's built-in case)")
+    if inputs.get("faults") or spec.get("faults"):
+        out.append("faults are asked for")
+    if platforms_of(inputs["platforms"]):
+        out.append(f"platforms {inputs['platforms']!r} (platform legs start an app and a node)")
+    return out
+
+
+def lanes_asked(inputs: dict, no_node: bool) -> int:
+    """How many lanes this run deals over: `lanes: <n>` for a no-node suite run (1..MAX_LANES, more refused by
+    name), else 1 (other values are `unimplemented`, by not_yet)."""
+    n = ln.lane_count(inputs["lanes"])
+    if n is None or not no_node:
+        return 1
+    if n > ln.MAX_LANES:
+        raise ResolveFailure(f"input `lanes` is at most {ln.MAX_LANES}, not {n}")
+    return n
 
 
 def host_pins(cfg: hc.HarnessConfig, need=PINNED_BY_HOST, reads: Optional[comp.Reads] = None) -> dict:
@@ -230,7 +287,15 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     if inputs["spec"]:
         spec_path = run_spec.find(inputs["spec"], cfg.runs, root)
         spec = run_spec.load(spec_path)
-    cap = capped.clamp(pick(inputs, spec, "duration_minutes", spec.get("duration_minutes")))
+    no_node = no_node_inputs(inputs)
+    if no_node:
+        starts = node_starters(inputs, spec)
+        if starts:
+            raise ResolveFailure("this run took a concurrency group of its own (mode suite, server none and no "
+                                 "topology as workflow inputs: a run that starts no node), and its plan would start "
+                                 "one: " + "; ".join(starts))
+    n_lanes = lanes_asked(inputs, no_node)
+    cap = capped.clamp(pick(inputs, spec, "duration_minutes", spec.get("duration_minutes")), no_node=no_node)
     late = capped.schedule_after_deadline(spec.get("schedule"), cap.minutes)
     if late:
         raise ResolveFailure("; ".join(late))
@@ -252,6 +317,11 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     used = [] if mode not in MESH_MODES else [n for n in comp.COMPONENTS if n != "client" or legs]
     if mode == "roll":                      # a long jump uses the component that rolls, and nothing else
         used = [engine["roll_component"]]
+    if mode == "suite" and str(specs.get("server") or "") == "none":   # no server; edge is the server's own pin
+        if legs:
+            raise ResolveFailure(f"server none with platform legs ({' '.join(legs)}): a leg brings its app up against "
+                                 "the run's server, so it needs one; give `server` a form, or drop `platforms`")
+        used = [n for n in used if n not in ("server", "edge")]
     consumer_commit = "" if inputs.get("consumer") else env.get("GITHUB_SHA", "")
     consumer_repo, consumer_ref = consumer(inputs, env)
     # a hand dispatch without @ref checks out the default branch, which `HEAD` names
@@ -272,6 +342,14 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
              "include_known_red": inputs["include_known_red"], "seed": inputs["seed"], "model": inputs["model"]}
     if roll_from:
         chunk["roll_from"] = roll_from
+    deal = None
+    if holds_mesh and mode != "roll":
+        try:
+            deal = ln.plan(root, su.from_spec(spec), n_lanes) or None
+        except ln.LanesError as e:
+            raise ResolveFailure(str(e)) from None
+    if deal and not no_node:                # one chunk runs every case: the deal over one lane
+        chunk["slices"] = ln.slices_for(deal, 1)
     # a roll the workflow cannot lay a home down for runs nothing: its `unimplemented` is the record's verdict
     mesh = [chunk] if holds_mesh and not legs and not engine["roll_blocked"] else []
     platform = [{"platform": p, "name": p, "runs_on": RUNS_ON[p], "mode": mode, "target": inputs["target"],
@@ -293,6 +371,13 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         except ab.AbError as e:
             raise ResolveFailure(str(e)) from None
         platform = ab.leg_entries(platform, ab_plan)
+    lanes_plan = []
+    if no_node:                             # no mesh: the `suite` job runs one lane per runner
+        lanes_plan, mesh = ln.entries(chunk, n_lanes, deal or {}), []
+    if deal:
+        big = ln.plan_too_big("lane", lanes_plan) if no_node else ln.plan_too_big("mesh", mesh)
+        if big:
+            raise ResolveFailure(big)
     build = builds_of(resolved) if holds_mesh and not engine["roll_blocked"] else []
     reach = inputs["reach"] or spec.get("reach") or ("canonical" if len(legs) > 1 else "local")
     return {
@@ -300,12 +385,13 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         "spec": str(spec_path.relative_to(root)) if spec_path else "", "reach": reach,
         "cap": cap.as_dict(), "minutes": cap.minutes, "ttl_s": cap.ttl_s,
         "components": comp.identities(resolved), "mesh": mesh, "platform": platform, "build": build,
+        "no_node": no_node, "lanes": lanes_plan, "deal": deal,
         "unused_spec_keys": run_spec.unused(spec), "display_names": run_spec.display_names(spec),
         "strictness": inputs["strictness"], "capture": inputs["capture"], "evidence": inputs["evidence"],
         "roll_from": roll_from, "case": case, "ab": ab_plan, "scene": scene_out, "dial": dial_out,
         "joint": jt.names(spec) if holds_mesh else [],
         "log_gate": gate.as_dict() if gate else None,
-        "unimplemented": not_yet(inputs) + shots + scene_later + dial_later
+        "unimplemented": not_yet(inputs, no_node) + shots + scene_later + dial_later
         + (engine["unimplemented"] if holds_mesh and not legs and not dial_out else [])
         + [f"component {c.name}: {c.note}" for c in resolved.values() if c.status == comp.UNIMPLEMENTED],
     }
@@ -500,7 +586,7 @@ def write_outputs(path: Path, out: dict) -> None:
     with Path(path).open("a", encoding="utf-8") as fh:
         for k in ("minutes", "ttl_s", "mode", "reach", "host"):
             fh.write(f"{k}={out[k]}\n")
-        for k in ("mesh", "platform", "components", "build"):
+        for k in ("mesh", "platform", "components", "build", "lanes"):
             fh.write(f"{k}={json.dumps(out[k], separators=(',', ':'), sort_keys=True)}\n")
         # empty when the run is not an A/B run, so a job can test `!= ''`
         fh.write(f"ab={json.dumps(out['ab'], separators=(',', ':'), sort_keys=True) if out.get('ab') else ''}\n")
@@ -512,7 +598,11 @@ def write_outputs(path: Path, out: dict) -> None:
 def summary(out: dict) -> str:
     lines = ["## harness: resolve", "", f"- host `{out['host']}` (manifest {out['manifest_version']}), mode "
              f"`{out['mode']}`, reach `{out['reach']}`", f"- cap: {out['cap']['note']}; identity TTL "
-             f"{out['ttl_s']} s; mesh jobs time out at {capped.JOB_TIMEOUT_MIN} min (bring-up, mesh, teardown)"]
+             f"{out['ttl_s']} s; "
+             + (f"a suite run that starts no node: no mesh, no repository mesh group; {len(out['lanes'])} lane(s), "
+                f"each timing out at {capped.SUITE_JOB_TIMEOUT_MIN} min (bring-up, run, teardown)"
+                if out.get("no_node") else
+                f"mesh jobs time out at {capped.JOB_TIMEOUT_MIN} min (bring-up, mesh, teardown)")]
     b = out.get("cards_bundle")
     if b:
         lines.append(f"- cards: the bundle for client {b['version']} from {b['repo']} (commit {b['commit']}, zip "
@@ -532,6 +622,11 @@ def summary(out: dict) -> str:
                          + (f", {' '.join(f'{k}={x}' for k, x in v.items())}" if v else ""))
         lines.append(f"- A/B: seed {a['seed']}; each arm holds its own mesh for {a['minutes_per_arm']} min "
                      f"({a['mesh_minutes']} mesh-minutes across both arms and every leg)")
+    for name, d in (out.get("deal") or {}).items():
+        lines.append(f"- suite {name}: {d['count']} cases from `{d['cases']}` (sha256 {d['cases_sha256'][:12]}) over "
+                     f"{len(d['lanes'])} lane(s): " + ", ".join(f"lane {x['lane']} {len(x['names'])} (weight "
+                                                                 f"{x['weight']:g})" for x in d["lanes"])
+                     + (f"; weight 1 by default for {len(d['defaulted'])}" if d["defaulted"] else ""))
     for d, v in out["display_names"].items():
         lines.append(f"- device {d} display name {v['display_name']!r}: {v['status']} ({v['why']})")
     if out.get("dial"):
