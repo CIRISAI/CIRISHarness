@@ -221,3 +221,29 @@ def test_symlinks_and_special_files_are_removed_from_evidence_before_upload(tmp_
     ev2.parent.mkdir(parents=True)
     os.symlink(outside, ev2)
     assert td.scrub_evidence(ev2, [SECRET])["removed"] == [str(ev2)] and not ev2.exists() and outside.is_dir()
+
+
+TTL_SCRIPT = """
+import json, os, sys
+names = json.load(open(sys.argv[1], encoding="utf-8"))
+json.dump({"tests": [{"name": n, "status": "pass", "why": os.environ.get("CIRIS_NODE_IDENTITY_TTL_S", "")}
+                     for n in names]}, open(os.path.join(sys.argv[2], "report.json"), "w", encoding="utf-8"))
+"""
+
+
+@pytest.mark.parametrize("job_ttl", [None, "21000"])
+def test_a_lane_exports_the_identity_ttl_of_its_cap_to_the_suite_and_names_it(consumer, job_ttl):
+    """Case (c): the agents' nodes dial the canonical, so they carry an identity that lapses: derived from the
+    lane's minutes as MeshClock derives it for a mesh (the job's value, from resolve, is kept when it is set)."""
+    (consumer / "m4.py").write_text(TTL_SCRIPT, encoding="utf-8")
+    e = lane_entries(consumer, 2)[0]
+    clock = capped.MeshClock(capped.clamp(330, no_node=True))
+    out = mesh.native_provider(e, clock, consumer / "w", root=consumer,
+                               env={"PATH": "/usr/bin:/bin", **({capped.IDENTITY_TTL_ENV: job_ttl} if job_ttl else {})},
+                               installer=lambda *a, **k: {})
+    assert out["verdict"] == "pass", out.get("failure")
+    (s,) = out["suites"]
+    want = int(job_ttl) if job_ttl else capped.identity_ttl_s(330)
+    assert abs(s["identity_ttl_s"] - want) <= 2                     # derived when the suite starts
+    assert {t["why"] for t in s["tests"]} == {str(s["identity_ttl_s"])}
+    assert want >= (330 + capped.TEARDOWN_MINUTES) * 60

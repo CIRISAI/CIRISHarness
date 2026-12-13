@@ -33,7 +33,9 @@ started any), `lane` and `lanes` (this lane's number from 1, and how many; 1 and
 suite with `cases:` only: the path of a JSON list of the case names this lane runs, lanes.py). A slot the run has
 no value for is an error naming it; a slot whose component could not be installed
 makes the suite `unimplemented`, naming why. The process runs in its own process group, registered for teardown,
-with `CIRIS_NODE_IDENTITY_TTL_S` set from the mesh clock, and is stopped at the mesh deadline (an `error`).
+with `CIRIS_NODE_IDENTITY_TTL_S` set from the mesh clock (the job's value, from resolve, kept when set; derived from
+the time left otherwise, as for a mesh's nodes; the record's `identity_ttl_s` names it: a network suite's agents'
+nodes carry identities that lapse by it), and is stopped at the mesh deadline (an `error`).
 
 HOMES. A suite that creates a node's home (the agent's qa_runner with `env: {CIRIS_HOME: "{work}/home"}`) names it
 in `homes:`, a name per path, with the suite's slots. Each must be inside the job's work directory (refused by name
@@ -84,6 +86,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from ciris_harness import capped
 from ciris_harness import lanes as ln
 from ciris_harness import run_record as rr
 from ciris_harness import teardown as td
@@ -535,6 +538,8 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
                             log_tail=_tail(log, secrets))
         clock.start()
         out_env = clock.node_env(out_env)
+        ttl = str(out_env.get(capped.IDENTITY_TTL_ENV, ""))
+        rec["identity_ttl_s"] = int(ttl) if ttl.isdigit() else ttl or None
         rec["started"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         fh.write(f"=== harness: run {' '.join(argv)}\n".encode("utf-8"))
         fh.flush()

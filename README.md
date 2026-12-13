@@ -222,12 +222,21 @@ A mesh started in CI reaches real networks, so every mesh has a time limit:
 - Teardown always runs, even when the run failed or was cancelled.
 - One mesh per repository runs at a time. Others wait in a queue. A run in mode `gate` or `plan` holds no mesh and
   does not wait.
-- A suite run that starts no node holds no mesh either. To run lanes in parallel without holding the repository's
-  mesh group, pass `server: none` (and no topology) as workflow INPUTS, with `mode: suite`. Such a run takes a group
-  of its own run (GitHub keeps one pending run per group and silently cancels the queued ones, CIRISHarness#23; a
-  group per run avoids it), is capped at **330 minutes**, and runs on `lanes: <n>` runners at once (1 to 32). A spec
-  that says `server: none` while the input is left at `pin` stays in the mesh group and runs as a mesh run. `resolve`
-  refuses a run that took the group of its own and would start a node anyway. See
+- A suite run that starts no node of its own holds no mesh either (`mode: suite`, `server: none` and no topology,
+  as workflow INPUTS). It is capped at **330 minutes** and runs on `lanes: <n>` runners at once (1 to 32). There are
+  two kinds:
+  - **Private.** A no-node suite's nodes must stay private (no network reach). To run lanes in parallel without
+    holding the repository's mesh group, pass `server: none` (and no topology) as workflow INPUTS. Such a run takes
+    a group of its own run (GitHub keeps one pending run per group and silently cancels the queued ones,
+    CIRISHarness#23; a group per run avoids it).
+  - **Network.** With the input `reach: canonical` as well, the suite's agents are nodes that dial the canonical. The
+    run takes the repository's mesh group, one at a time, its spec declares `nodes_at_once`, and its summary says
+    first how many nodes it puts on the canonical, for how long, from how many runners. Tell the Bridge session
+    (which runs canonical-1) the run size before the first run.
+
+  A spec that says `server: none` while the input is left at `pin` stays in the mesh group and runs as a mesh run.
+  `resolve` refuses a run whose group (from its inputs) does not match its plan, and one that would start a node.
+  A run that starts nodes keeps the cap of 60. See
   [docs/mesh-job.md](docs/mesh-job.md#lanes-a-suite-run-that-starts-no-node).
 
 ## Security
@@ -253,7 +262,7 @@ These inputs are accepted, and a run that uses one ends `unimplemented` and name
 | input | what is missing |
 |---|---|
 | `faults` | Fault schedules: cutting, delaying and flapping links. Killing and restarting nodes works today. |
-| `lanes` | Lanes are built for a suite run that starts no node (`mode: suite`, `server: none`, no topology). On any other run, `lanes` other than 1 is `unimplemented`; `pool:<n>` (a claim pool, which needs a write token) is H13b, `unimplemented` everywhere. |
+| `lanes` | Lanes are built for a suite run that starts no node of its own (`mode: suite`, `server: none`, no topology; private, or with `reach: canonical` on the network). On any other run, `lanes` other than 1 is `unimplemented`; `pool:<n>` (a claim pool, which needs a write token) is H13b, `unimplemented` everywhere. |
 | `attest` | Signed provenance for the run record. |
 | `record` | Replaying a record through the workflow. |
 

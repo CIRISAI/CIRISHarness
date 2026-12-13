@@ -44,7 +44,7 @@ KEYS = {
     "duration_minutes": "check",
     "schedule": "check", "repeat": "admit", "seed": "admit", "content": "check", "media": "check",
     "pace": "check", "beats": "check", "capture": "check", "ab": "check", "outputs": "admit", "stills": "check",
-    "fixture_out": "check", "nat": "check", "joint": "check",
+    "fixture_out": "check", "nat": "check", "joint": "check", "nodes_at_once": "check",
 }
 DEVICE_KEYS = {"platform", "destination", "answers", "of", "mode", "texts", "bindings", "media", "window", "person",
                "display_name", "api"}
@@ -112,6 +112,10 @@ def validate(doc, where: str = "run spec") -> dict:
             raise SpecError(f"{where}: components.{k} is a string (a component spec), not {v!r}")
     if "reach" in doc and not isinstance(doc["reach"], str):
         raise SpecError(f"{where}: `reach` is a provider name, not {doc['reach']!r}")
+    nao = doc.get("nodes_at_once")
+    if "nodes_at_once" in doc and (isinstance(nao, bool) or not isinstance(nao, int) or nao < 1):
+        raise SpecError(f"{where}: `nodes_at_once` is the peak number of network nodes the run puts up, a whole "
+                        f"number from 1, not {nao!r}")
     if "schedule" in doc and not isinstance(doc["schedule"], list):
         raise SpecError(f"{where}: `schedule` is a list of operations")
     devices = doc.get("devices") or {}

@@ -1,11 +1,15 @@
-# RATCHET: the Market 4 battery (spec: examples/ratchet/m4-battery.yaml) as a suite run that starts no node, dealt
-# over five lanes. `mode: suite`, `server: none` and an empty `topology` are passed as INPUTS: the concurrency group
-# is chosen from the inputs alone, so this run takes a group of its own and does not wait in the repository's mesh
-# group (where GitHub keeps one pending run and cancels the queued ones, CIRISHarness#23). Its time is capped at 330
-# minutes, not the mesh's 60, and each lane is a runner of its own (the `suite` job, 360 minutes).
+# RATCHET: the Market 4 battery (spec: examples/ratchet/m4-battery.yaml) as a NETWORK suite that starts no node (case
+# c), dealt over five lanes. Each episode's agent is a node that dials the canonical; the run starts no node of its
+# own. `mode: suite`, `server: none`, an empty `topology` and `reach: canonical` are passed as INPUTS: the concurrency
+# group is chosen from the inputs alone, and with `reach: canonical` this run takes the repository's mesh group, one
+# at a time. Its time is capped at 330 minutes, not the mesh's 60, each lane is a runner of its own (the `suite` job,
+# 360 minutes), and its agents' nodes carry identities that lapse soon after (CIRIS_NODE_IDENTITY_TTL_S).
 #
-# Neither a client nor an edge is used by a run with no node and no platform leg: `client: none`, and `edge` is not
-# used when the server is `none` (any value is recorded unused; `none` says so).
+# Before the first run, tell the Bridge session (which runs canonical-1) the run size: the resolve summary's first
+# line says it ("this run puts up to 20 nodes on the canonical for up to 150 minutes from 5 runners").
+#
+# Neither a client nor an edge is used by a run with no node of its own and no platform leg: `client: none`, and
+# `edge` is not used when the server is `none` (any value is recorded unused; `none` says so).
 name: m4-battery
 on:
   workflow_dispatch:
@@ -23,6 +27,7 @@ jobs:
       target: all
       server: none
       topology: ""
+      reach: canonical
       agent: v3.0.3
       client: none
       edge: none

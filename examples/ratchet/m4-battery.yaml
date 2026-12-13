@@ -1,10 +1,13 @@
 harness_run: 1
 run: m4_battery
-says: "the Market 4 battery: independent episodes, each on a local agent in a container of its own against a live model; no ciris-server node and no mesh"
-# A suite run that starts no node (lanes.py): pass `mode: suite`, `server: none` and no `topology` as workflow
-# INPUTS as well (harness-caller.yml), or the run waits in the repository's mesh group and runs on one runner.
+says: "the Market 4 battery: independent episodes, each on an agent in a container of its own against a live model, its node dialling the canonical; no ciris-server node of the run's own and no mesh"
+# A network suite that starts no node (lanes.py, case c): pass `mode: suite`, `server: none`, no `topology` and
+# `reach: canonical` as workflow INPUTS (harness-caller.yml). It takes the repository's mesh group, one at a time.
 components: {server: none, client: none, agent: v3.0.3}
 duration_minutes: 150
+# the peak number of network nodes the run puts up on the canonical at once (one agent per running episode, over
+# every lane): required for a network suite, and the first line of the resolve summary
+nodes_at_once: 20
 suites:
   m4:
     # {slice}: the JSON list of the episodes this lane runs, dealt by the harness from `cases`, heaviest first
