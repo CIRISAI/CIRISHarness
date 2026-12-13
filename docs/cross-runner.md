@@ -92,10 +92,11 @@ A place that cannot write or read the mailbox ends in `error`, naming the call a
 404) is an error at once. A read waits no longer than the time it was given, plus at most one request of 5 seconds,
 so a mailbox that stops answering cannot hold a leg past its deadline.
 
-Measured on GitHub's runners (the self-test below, Linux, macOS and Windows, two runs): while mail is moving, a
-message reaches the other place in 0.1 to 3.2 seconds. The first message after a long quiet wait took up to 6.5
-seconds, because a place that has seen no mail lists only every 5 seconds. Three places traded three rounds of ping
-and pong with each other in 13 to 22 seconds.
+Measured on GitHub's runners (the self-test below; Linux, macOS and Windows): over three runs, places waited 144
+times for a message they expected. Half of the messages came within 0.8 seconds and nine in ten within 2.9. The
+slowest eight took 3.3 to 15.2 seconds. Two things make a slow one: a place that has seen no mail for a while lists
+only every 5 seconds, and one write took about ten seconds on a slow runner. Three places traded three rounds of
+ping and pong with each other in 11 to 22 seconds after the barrier. These are what three runs showed, not limits.
 
 ### The fallback: one issue
 
@@ -116,7 +117,7 @@ summary has a `mailbox:` line, and every place's record names it (`cross.mailbox
 | What the caller grants | Nothing more than `contents: read`. | Nothing more than `contents: read`; it passes the secret. |
 | Who can write to it | Only the run's own jobs. | Anyone who may comment on the issue. On a public repository that is any signed-in user. |
 | Who can read it | Anyone who may read the repository's artifacts. On a public repository that is any signed-in user. | Anyone who may read the repository's issues. On a public repository that is anyone. |
-| Speed of one message | 0.1 to 3.2 s while mail is moving, up to 6.5 s after a quiet wait; measured. | 1 to 3 s, estimated; it has not run under a real token. |
+| Speed of one message | Half within 0.8 s, nine in ten within 2.9 s, the slowest 15 s; measured over three runs. | 1 to 3 s, estimated; it has not run under a real token. |
 | Limit | 500 artifacts a job (GitHub's). | The token's hourly API budget. |
 | What is left afterwards | Nothing: the artifacts are deleted. | A closed, empty issue for each run, and the notification emails GitHub sent for each comment. |
 | Interface | Internal to GitHub, not documented. See below. | GitHub's documented REST API. |
