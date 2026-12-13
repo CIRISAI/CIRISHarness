@@ -5,6 +5,36 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- Cycles on a platform leg: an app is sent to the background, brought back, and judged to have resumed and not
+  restarted (CIRISHarness#47). Asked by CIRISAgent, whose phone node sleeps 30 s after the app is backgrounded.
+  **Proven against fakes only: no host registers the part yet.**
+  - **The run spec gains `cycles`**: a list of `{name, kind: background, device, after, hold_s, resume_within_s,
+    expect}`, with `expect` any of `background_line`, `foreground_line`, `absent`, `same_process`, `session` and
+    `probes`. An unknown kind, a device the spec does not have, a regex that does not compile, an `expect` with
+    nothing in it and `cycles` in a `scene:` or `dial:` spec are refused by name.
+  - **The host may register `lifecycle`**, an object with `background(device, screen) -> bool`,
+    `foreground(device, screen) -> bool`, `process(device, screen) -> {"pid": int, "started": str}`,
+    `log(device, screen, since_s) -> Iterable[str]`, `session(device, screen) -> bool` and
+    `probe(device, screen) -> {name: bool}`. `since_s` is a wall-clock epoch (`time.time()` on the runner), read
+    before the engine called `background` or `foreground`. Without the part, or without a method a cycle needs,
+    the cycle is `unimplemented`, by name.
+  - A cycle runs inside the first run of a leg in mode `run`: after its step, or (`after: end`) once the first run
+    has passed. A host method that raises is an `error` naming it; a changed pid or start is a `fail`, "restarted:
+    pid A → B"; a line not seen in time, a probe not true in time, a line matching `absent` and a dead session are
+    each a `fail`; a session dead before the cycle is an `error`. A cycle after a failed first run is not attempted.
+  - The first run's record gains `cycles`, one row per cycle (`status`, `why`, `background_line_s`,
+    `foreground_line_s`, `probes_s`, `held_s`, `process_before`, `process_after`, `probes`, `background_at`,
+    `foreground_at`). The leg's record gains a `cycles` row whose verdict is the worst. The first run's exit code
+    does not change with a cycle.
+  - With `capture: stills`, each cycle adds the moments `<name>_before` and `<name>_after`, and a spec with cycles
+    and no `stills` is no longer refused for naming none. The cut list marks each cycle's two edges. `ab compare`
+    shows each arm's cycle rows.
+  - Resolve refuses cycles in a mode other than `run`, a cycle on a device no leg drives, and a leg whose cycles'
+    `hold_s` plus `resume_within_s`, with any pace holds, alone reach the mesh's minutes or the first run's 30
+    minutes. Its record gains `cycles`, and its summary states each cycle.
+  - The hold and the wait stop at the mesh deadline. For that the leg now passes `--spec`, `--device` and
+    `--clip-limit-s` to the first run of a spec with cycles also when nothing is captured, with `--capture none`.
+  - `examples/agent/sleep_resume.yaml` is the agent's spec. docs/platform-legs.md has the contract.
 - A clip that passes is watchable (CIRISHarness#38). CIRISClient's first filming run on five platforms passed a
   one-frame iOS clip, lost the reason three desktop recorders declined, and filmed 21 steps in 4.8 s.
   - **A clip is verified.** A probe reads each clip's own duration and frame count: `ffprobe` on the `PATH`, else

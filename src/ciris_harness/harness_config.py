@@ -83,6 +83,7 @@ ENGINE_MODULES = (
     "roll_leg",           # mode roll on a platform leg: the host runs the from-version, the consumer's upgrade replaces it
     "cards_bundle",       # the card inputs fetched from another repository's release, verified, cached
     "lanes",              # lanes (H13): a no-node suite run over several runners, the deal of its cases, completeness
+    "cycles",             # cycles: an app sent to the background and brought back, judged resumed and not restarted
 )
 #: The package the engine modules live in.
 ENGINE_PACKAGE = "ciris_harness"

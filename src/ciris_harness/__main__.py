@@ -33,6 +33,9 @@ OTHER TOOLS:
 THE CARD RUNNER. Anything that is not one of the tools above is the card runner's command line (`first_run.main`):
 
     ciris-harness plan new_id --mode node                      # plan, run, cover, chaos, dial, worker, replay, ...
+    ciris-harness run new_id --spec runs/sleep_resume.yaml     # a run spec's stills, its pace, and its `cycles`:
+                                                               # the app backgrounded and brought back, judged
+                                                               # resumed and not restarted (the host's `lifecycle`)
 
 Each tool and each card-runner command takes `--help`. `ciris-harness --help` prints this, then the card runner's.
 """

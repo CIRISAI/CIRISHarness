@@ -27,6 +27,10 @@ scenarios, its topologies and its build commands. The harness holds only the eng
 - **Photographs, films and compares.** Stills and clips of the real app on every platform, scripted scenes, and
   two clients run side by side on one page. A clip is checked for frames and length before it passes, and a filmed
   run can be paced so it can be watched. See [docs/capture-and-ab.md](docs/capture-and-ab.md).
+- **Checks that an app resumes.** A run spec's `cycles` send the app to the background, bring it back, and judge
+  that it resumed and did not restart: the same process, the same session, the lines it logged, the probes that
+  answer. Proven against fakes only. See
+  [docs/platform-legs.md](docs/platform-legs.md#cycles-an-app-sent-to-the-background-and-brought-back).
 - **Records every run.** The record names the engine version, every component's exact identity and the seed, so a
   run can be replayed and two runs can be compared.
 
@@ -276,6 +280,8 @@ Capture is taken on platform legs only: `capture` on a run with no legs, or in a
 `unimplemented`. A display name, a still or a clip needs the host's part for it; without the part it is
 `unimplemented`, by name. A clip is verified only where the runner has `ffprobe` or `ffmpeg` (or the host names one
 in `HARNESS_FFMPEG`); elsewhere it keeps its status and the manifest says `verified: false`.
+A cycle (`cycles` in a run spec) needs the host's `lifecycle` part; without it, or without a method the cycle needs,
+it is `unimplemented`, by name. Cycles run in mode `run` on platform legs only, and have run against fakes only.
 
 ## The harness and the status quo
 
@@ -334,7 +340,7 @@ peer counts, for CEWP's scaling figures, are tracked in
 |---|---|
 | [docs/own-build.md](docs/own-build.md) | Testing your own commit: the `build` section of the manifest. |
 | [docs/mesh-job.md](docs/mesh-job.md) | Suites, the built-in node provider, schedules and the upgrade rehearsal. |
-| [docs/platform-legs.md](docs/platform-legs.md) | Bringing an app up on each platform, and what your adapter supplies. |
+| [docs/platform-legs.md](docs/platform-legs.md) | Bringing an app up on each platform, what your adapter supplies, and cycles: an app sent to the background and brought back. |
 | [docs/roll.md](docs/roll.md) | Upgrading in place on a platform leg, while the old version runs, to the branch's own build. |
 | [docs/capture-and-ab.md](docs/capture-and-ab.md) | Stills, clips, scenes, the cut list and contact sheet, and A/B of two clients. |
 | [docs/cross-runner.md](docs/cross-runner.md) | Devices on runners of their own: the mailbox, values between them, NAT facts, joint checks. |

@@ -301,15 +301,18 @@ class Camera:
             if m.after == "end" and m.device in self.last:
                 self.take(m, self.last[m.device])
             else:
-                why = (f"step {m.after} never ran on device {m.device}" if m.after != "end"
-                       else f"device {m.device} ran no step")
-                self.taken.append({"name": m.name, "device": m.device, "step": None, "after": m.after,
-                                   "caption": m.caption, "path": None, "sha256": None, "status": "error", "why": why,
-                                   "mask": [dict(x) for x in m.mask],
-                                   **({"display_name": self.display_names[m.device]}
-                                      if m.device in self.display_names else {})})
-                self._done.add((m.name, m.device))
+                self.skip(m, f"step {m.after} never ran on device {m.device}" if m.after != "end"
+                          else f"device {m.device} ran no step")
         return self.taken
+
+    def skip(self, m: Moment, why: str) -> dict:
+        """A moment that was not taken and never will be: in the manifest as an `error`, saying why."""
+        entry = {"name": m.name, "device": m.device, "step": None, "after": m.after, "caption": m.caption,
+                 "path": None, "sha256": None, "status": "error", "why": why, "mask": [dict(x) for x in m.mask],
+                 **({"display_name": self.display_names[m.device]} if m.device in self.display_names else {})}
+        self.taken.append(entry)
+        self._done.add((m.name, m.device))
+        return entry
 
     def write_manifest(self, record_sha256: Optional[str] = None, run: Optional[str] = None) -> Path:
         self.out.mkdir(parents=True, exist_ok=True)

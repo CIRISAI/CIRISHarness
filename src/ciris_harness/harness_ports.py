@@ -114,6 +114,12 @@ class Host:
     #: True once the clip at path is complete, and its optional `notes` (a list of strings) is carried into the
     #: manifest (capture.Clips)
     record: Optional[Callable[[str, Any, str], Any]] = None
+    #: an object with `background(device, Screen) -> bool`, `foreground(device, Screen) -> bool`,
+    #: `process(device, Screen) -> {"pid": int, "started": str}`, `log(device, Screen, since_s) -> lines`
+    #: (`since_s` a wall-clock epoch, time.time()), `session(device, Screen) -> bool` and
+    #: `probe(device, Screen) -> {name: bool}`: how an app is sent to the background and brought back, and what
+    #: says it resumed (cycles.py). A method no cycle's `expect` needs may be left out.
+    lifecycle: Optional[Any] = None
 
 
 _HOST: Optional[Host] = None
@@ -124,7 +130,7 @@ def register(name: str, **parts) -> Host:
     """A host's adapters module calls this once. Unknown parts are refused by name."""
     global _HOST
     unknown = set(parts) - {"screen", "navigator", "failure", "node_reader", "still", "platform", "display_name",
-                            "record", "quiet"}
+                            "record", "quiet", "lifecycle"}
     if unknown:
         raise hc.HarnessError(f"harness_ports.register: unknown part(s) {sorted(unknown)}")
     _HOST = Host(name=name, **parts)

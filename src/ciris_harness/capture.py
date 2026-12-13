@@ -71,7 +71,7 @@ def leg_device(spec: Optional[dict], platform: str) -> tuple[Optional[str], str]
 def stills_problems(spec: Optional[dict], legs: list) -> list[str]:
     """Why the spec's stills cannot all be taken on these legs, each by name ([] when they can)."""
     spec = spec or {}
-    if not spec.get("stills"):
+    if not spec.get("stills") and not spec.get("cycles"):     # a cycle's before and after are stills (cycles.py)
         return ["capture asks for stills and the run spec names none (`stills:`)"]
     out, by_leg = [], {}
     for p in legs:
@@ -80,7 +80,7 @@ def stills_problems(spec: Optional[dict], legs: list) -> list[str]:
             out.append(f"leg {p}: {why}")
         by_leg[p] = d
     covered = {d for d in by_leg.values() if d}
-    for i, s in enumerate(spec["stills"]):
+    for i, s in enumerate(spec.get("stills") or []):
         if s["device"] not in covered:
             plat = ((spec.get("devices") or {}).get(s["device"]) or {}).get("platform")
             out.append(f"stills[{i}] ({s['name']}) is on device {s['device']}"
