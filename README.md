@@ -26,6 +26,9 @@ scenarios, its topologies and its build commands. The harness holds only the eng
 - **Rehearses upgrades.** It boots an old version's data with the new version and checks what survived.
 - **Photographs, films and compares.** Stills and clips of the real app on every platform, scripted scenes, and
   two clients run side by side on one page. See "Recording and comparing" below.
+- **Joins devices on separate runners.** An Android emulator and an iOS simulator cannot share a machine. Each
+  device runs on a runner of its own, and they pass values to each other through the run's own artifacts, with no
+  token for anyone to create or rotate. See [docs/cross-runner.md](docs/cross-runner.md).
 - **Records every run.** The record names the engine version, every component's exact identity and the seed, so a
   run can be replayed and two runs can be compared.
 
@@ -321,6 +324,7 @@ How most projects test an app with a network behind it, and what the harness doe
 | The result | A log on a CI page. | A record with versions, seed and hashes, which can be replayed and compared. |
 | A change to a screen | Reviewed from a screenshot someone took, or by a pixel diff that flags every blinking caret. | Two builds driven through the same steps on real devices, shown side by side, with each difference set against a measured noise floor. |
 | Demo footage | Recorded by hand, on one device, and out of date by the next release. | Filmed by the run that tests the release, on every platform, with the record that says which versions are on screen. |
+| Two devices that must meet | Both on one machine, or a relay and a secret someone made by hand. | Each device on its own runner. Values pass through the run's own artifacts, with the credential the run already holds. |
 | A recording that failed | An empty or one-frame file that nobody opens until it is needed. | Read back and counted. A clip that cannot be watched is an `error`. |
 | Per repository | Each repository keeps its own runner. | One engine and one workflow. A repository keeps only its definitions. |
 | Time on shared infrastructure | A job timeout. | A limit on the mesh itself, identities that expire, teardown that always runs. |
