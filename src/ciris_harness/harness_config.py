@@ -85,6 +85,7 @@ ENGINE_MODULES = (
     "cards_bundle",       # the card inputs fetched from another repository's release, verified, cached
     "lanes",              # lanes (H13): a no-node suite run over several runners, the deal of its cases, completeness
     "cycles",             # cycles: an app sent to the background and brought back, judged resumed and not restarted
+    "facts",              # a device's own facts, from the host, as answers under every explicit one; where each came from
 )
 #: The package the engine modules live in.
 ENGINE_PACKAGE = "ciris_harness"

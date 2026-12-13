@@ -134,7 +134,8 @@ def run_cmd(tmp_path, monkeypatch):
     """`ciris-harness run new_id ...` with the cards, the app and the drive faked: the drive calls `after_step` once
     per planned step, as card_drive does. Returns go(*argv) -> (rc, the record, the sleeps, the order of events)."""
     slept, order = [], []
-    trace = SimpleNamespace(exit="new_id", steps=STEPS, as_dict=lambda: {"exit": "new_id", "steps": len(STEPS)})
+    trace = SimpleNamespace(exit="new_id", steps=STEPS, answers={},
+                            as_dict=lambda: {"exit": "new_id", "steps": len(STEPS)})
     monkeypatch.setattr(fr.cp, "Journey", lambda: SimpleNamespace())
     monkeypatch.setattr(fr.cp, "plan", lambda *a, **k: trace)
     monkeypatch.setattr(fr, "observe", lambda j, drv: {"drawn": None, "says": "", "answers": {}})

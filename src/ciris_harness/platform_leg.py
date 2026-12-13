@@ -87,6 +87,13 @@ sent to the background and brought back through the host's `lifecycle` part, and
 The leg hands the first run the spec, its device and what is left on the mesh clock, and reads the first run's
 record back into a `cycles` row: every cycle's own row, and the worst status as the row's verdict.
 
+THE DEVICE'S ANSWERS AND FACTS (facts.py). In mode `run`, the run spec's `devices.<device>.answers` for this leg's
+device reach the first run (the leg hands it the spec and the device), and so does what the host's optional `facts`
+part says of the device, under them. The leg's record gains `facts` (what the host said, what was used, what an
+explicit answer overrode) and `answers` (each planned answer and where it came from), read from the record the
+first run, the scene or the dial wrote. A `facts` part that raised, or named an input the cards do not declare, is
+a `facts` row with the verdict `error`.
+
 THE LOG GATE (log_gate.py). When the consumer declares one with `legs:` logs, each of those that exists as the
 mesh clock starts is measured, and before teardown what was written after that is read for deny lines (the
 record's `log gate` row: a deny line `fail`, a log it could not read `error`). Its slots are the leg suites'.
@@ -500,6 +507,9 @@ class LegRun:
         self.mode: list[dict] = []
         #: a with-AI leg's `model` member (decide_model, _model_answered); None on a leg without one
         self.model_doc: Optional[dict] = None
+        #: what the host's `facts` part said of the device and where each planned answer came from (facts.py),
+        #: read from the record the first run, scene or dial wrote; None when that record has neither
+        self.facts_doc: Optional[dict] = None
         self.current = ""
         self._torn = threading.Lock()
         self._teardown: Optional[StepResult] = None
@@ -534,7 +544,7 @@ class LegRun:
                "info": self.leg.info, "limits_s": self.limits, "mesh": self.clock.as_record(),
                "capture": {"value": self.req.capture, "dir": str(self.capture_dir)} if self.req.capture != "none"
                else None, "model": self.model_doc, "roll": self.leg.roll or None,
-               "builds": self.leg.builds or None}
+               "builds": self.leg.builds or None, **(self.facts_doc or {})}
         comps = comp.from_env()
         if comps is not None:
             doc["components"] = comps
@@ -672,6 +682,30 @@ class LegRun:
         return any(s["device"] == self.req.device or not self.req.device
                    for s in (spec.get("stills") or []) + (spec.get("cycles") or []))
 
+    def _answers_here(self) -> bool:
+        """The run spec gives this leg's device answers of its own (`devices.<device>.answers`)."""
+        if not self.req.spec or not self.req.device:
+            return False
+        body = (self._spec_doc().get("devices") or {}).get(self.req.device)
+        return bool(isinstance(body, dict) and body.get("answers"))
+
+    def _read_facts(self, record: Path) -> None:
+        """The leg record's `facts` and `answers`, from the record the first run, the scene or the dial wrote. A
+        `facts` part that broke is this leg's `error`, by name (the run's own row only knows its exit code)."""
+        try:
+            doc = json.loads(Path(record).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        said = doc.get("facts") if isinstance(doc, dict) else None
+        if not isinstance(said, dict) or not said:
+            return
+        self.facts_doc = {"facts": said, **({"answers": doc["answers"]} if doc.get("answers") else {})}
+        # a `run` record's facts are one device's; a dial's or a scene's are a mapping of device to its facts
+        rows = [said] if doc.get("command") == "run" else [v for v in said.values() if isinstance(v, dict)]
+        bad = [str(v.get("why")) for v in rows if v.get("status") == "error"]
+        if bad:
+            self.mode.append({"name": "facts", "verdict": "error", "seconds": 0, "detail": "; ".join(bad)})
+
     def _cycles_here(self) -> list:
         """The run spec's cycles on this leg's device (cycles.py); [] with no spec, no device, or none."""
         from ciris_harness import cycles as cy  # noqa: PLC0415
@@ -739,14 +773,15 @@ class LegRun:
                 if r.device:
                     argv += ["--device", r.device]
             cycles_here = self._cycles_here()
-            if cycles_here and r.capture == "none":
-                # no capture, and the first run still needs the spec that names the cycles, which device this app
-                # is, and the mesh deadline its holds stop at
+            if (cycles_here or self._answers_here()) and r.capture == "none":
+                # no capture, and the first run still needs the spec that names the cycles and this device's own
+                # answers, which device this app is, and the mesh deadline a cycle's holds stop at
                 argv += ["--spec", r.spec, "--device", r.device, "--capture", "none",
                          "--clip-limit-s", f"{self._remaining(1e9):.0f}"]
             res = self._run(f"first run {r.target}", argv, self._remaining(FIRST_RUN_LIMIT_S),
                             self.leg.evidence / "first_run.log")
             self.mode.append(res)
+            self._read_facts(self.records / f"first_run-{self.leg.platform}.json")
             if ai:
                 self._model_answered()
             if cycles_here:
@@ -906,6 +941,8 @@ class LegRun:
                 argv, name = extra, "scene (worker)"
         res = self._run(name, argv, self._remaining(FIRST_RUN_LIMIT_S), self.leg.evidence / "scene.log")
         self.mode.append(res)
+        if not (r.cross and r.cross["role"] != "coordinator"):        # a worker plans nothing, so it asks nothing
+            self._read_facts(self.records / f"scene-{self.leg.platform}.json")
         self._capture_rows(res["verdict"])
         self.write()
 
@@ -1015,6 +1052,8 @@ class LegRun:
             argv, name = self._cross_argv(), "dial (worker)"
         res = self._run(name, argv, self._remaining(FIRST_RUN_LIMIT_S), self.leg.evidence / "dial.log")
         self.mode.append(res)
+        if x["role"] == "coordinator":
+            self._read_facts(self.records / f"dial-{self.leg.platform}.json")
         self.write()
         if res["verdict"] != "pass":
             for n in r.suites:
@@ -1324,8 +1363,10 @@ def cmd_run(args) -> int:
             device, why = capture.leg_device(spec, platform)
             if not device:
                 raise hc.HarnessError(f"capture {cap} / mode {chunk.get('mode')}: {why}")
-        elif chunk.get("mode", "run") == "run" and (spec or {}).get("cycles"):
-            # which device this leg's app is, for the spec's cycles; a leg none of them is on runs none
+        elif chunk.get("mode", "run") == "run" and ((spec or {}).get("cycles") or any(
+                isinstance(b, dict) and b.get("answers") for b in ((spec or {}).get("devices") or {}).values())):
+            # which device this leg's app is, for the spec's cycles and for that device's own answers; a leg no
+            # device of the spec is on has neither
             device = capture.leg_device(spec, platform)[0]
         req = Request(mode=chunk.get("mode", "run"), target=chunk.get("target", ""), strictness=args.strictness,
                       model=args.model, suites=platform_suites(spec, platform), capture=cap,

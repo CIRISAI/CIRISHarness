@@ -12,6 +12,9 @@ emulator on a Linux runner; `ios`: a simulator on a macOS runner). The consumer 
   with `boot`, `install`, `node`, `launch`, `health`, `entry` and `teardown`, each `(leg, timeout_s) -> str`.
   CIRISClient's is `testing/gate/platform_host.py`; `examples/agent/five-platform-modular-caller.yml` lists what
   CIRISAgent's would have to do, method by method.
+- **Optionally, what is true of the device**, registered with `harness_ports.register(facts=...)`: a callable
+  `facts(device, screen)` that returns the cards' inputs that are facts of the device and not choices of the
+  person. The engine uses them as answers before it plans. See [A device's own facts](#a-devices-own-facts).
 - **Optionally, a setup hook** at `.github/actions/harness-platform/action.yml` (a composite action, run only when
   present) for what only an Action can do on the runner: another checkout, a second Python, an apt install, an app
   built by the consumer's own action. It reads `HARNESS_PLATFORM` and `HARNESS_SERVER_VERSION` / `_PYPI` /
@@ -146,6 +149,120 @@ Mode `scene` runs the run spec's scene on the leg's device, its media fetched an
 `capture`, the leg also takes stills and clips and leaves a cut list and a contact sheet, uploaded as
 `harness-capture-<leg>` and `harness-clips-<leg>`. In an A/B run each platform has two legs, `<platform>-a` and
 `<platform>-b`, and every artifact is named by the leg. All of this is in [capture-and-ab.md](capture-and-ab.md).
+
+## A device's own facts
+
+A card can declare an input that is a fact of the device and not a choice of the person. CIRISClient's setup card
+has one, `device.on_device`: a phone offers a model on the device and a desktop does not, and the plan to
+`new_id_with_agent` differs by it. The app knows the fact. A plan made without it is a desktop's plan, and a phone
+leg driven by it fails at the provider step.
+
+**Facts have run against fakes only.** The tests use a fake host part, fake cards and a fake app. No host registers
+`facts` yet.
+
+### The host part
+
+Optional, registered like `still`:
+
+```python
+harness_ports.register(
+    "CIRISAgent",
+    ...,
+    facts=lambda device, screen: {"device.on_device": screen.state().get("onDeviceModel") is True},
+)
+```
+
+`facts(device, screen) -> dict[str, str | bool]`. `device` is the run spec's device name and `screen` is the
+`Screen` the engine drives. The keys are the cards' input names as `--answers` takes them. The engine calls the
+part once per device, after the app is up and before it plans, and uses what it returns as answers.
+
+Without the part nothing changes.
+
+### Where an answer comes from
+
+A later source wins:
+
+| source | what it is |
+|---|---|
+| `default` | the destination's own answers, in your overlay |
+| `fact` | the host's `facts` part |
+| `observed` | what the app drew before the plan (the overlay's `observe:` rows, as before) |
+| `spec` | the run spec's `devices.<device>.answers` |
+| `asked` | `--answers` on the command line |
+
+So a fact answers under every explicit answer. The spec's answer, or the command line's, wins, and the record says
+that the fact was overridden.
+
+### The run spec's own answers reach a leg
+
+A platform leg in mode `run` hands the first run the run spec's answers for its device. Before this they reached a
+dial or a scene only.
+
+```yaml
+devices:
+  phone: {platform: android, destination: new_id_with_agent, answers: {device.on_device: true}}
+  desk:  {platform: linux, destination: new_id_with_agent}
+```
+
+A device that names a platform is that leg's. A spec whose only device names no platform is that app on every leg.
+The answers are read as a dial reads them: `age`, `visible` and `steward` are the dial's words for the cards' own
+names, and `name`, `username` and `password` are texts the run types, unless the command line gives that text.
+
+### The record
+
+The run record gains two members, and the leg's record carries both:
+
+```json
+"facts": {"status": "read", "why": "",
+          "said": {"device.on_device": true, "provider": "local"},
+          "used": {"device.on_device": true},
+          "overridden": {"provider": {"fact": "local", "value": "openai", "by": "spec"}}},
+"answers": {"device.on_device": {"value": true, "from": "fact"},
+            "provider": {"value": "openai", "from": "spec"},
+            "visibility": {"value": "only_added", "from": "default"}}
+```
+
+`status` is `absent` (no part), `read`, `recorded` (a replay), `error`, or `not read` (below). `said` is what the
+host said, `used` the facts that answered the plan, and `overridden` each fact an explicit answer replaced.
+
+### What is refused
+
+Each of these is an `error` before any step, and the leg has a `facts` row that names it:
+
+- the part raised: "the host's `facts` part raised OSError for device phone: ...";
+- the part answered something that is not a mapping of input name to a string or true or false;
+- the part named an input the cards do not declare. The message lists the inputs there are: "the host's `facts`
+  part names ['device.onDevice'], which the cards do not declare; the inputs there are: age, claim,
+  device.on_device, ...".
+
+### A scene and a dial
+
+`scene run` and `dial run` ask the part for each device whose app this process drives, before the plan, and put
+what it said under that device's answers. Their record's `facts` is a mapping of device to the same members.
+
+A device driven by a worker on another runner is `not read`: the coordinator makes the plan and has no `Screen`
+for that device. The record says so, and the verdict does not change. Give that device's facts in the spec
+(`devices.<device>.answers`).
+
+### Resolve
+
+Resolve plans before any app exists. It plans with the spec's answers and the cards' defaults, and a paced run's
+holds are counted for the longest plan over the legs, each with its own device's answers.
+
+Resolve does not import your adapters module, so it cannot tell whether your host registers `facts`. When the
+manifest names an adapters module and the run plans on legs, the summary says: "the plan on a leg may differ by
+the device's facts, when the host registers `facts`". Every estimate in the summary is for the plan resolve made.
+
+### Replay
+
+The run record's request keeps the facts the host said and the spec's answers for the device.
+`ciris-harness replay <record>` plans from those. With `--test-url` it drives the app again without asking the host:
+the record's `facts.status` is then `recorded`. A replay does not depend on the device still saying the same.
+
+### Not built
+
+- A worker's facts reaching a coordinator's plan (a scene or dial across runners).
+- `first_run.establish` (the five-platform switch) does not ask the part.
 
 ## Cycles: an app sent to the background and brought back
 

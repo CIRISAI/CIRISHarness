@@ -348,15 +348,16 @@ def _camera(spec: dict | None, args, command: str, screens: dict, default: str |
     return stills.Camera(out, wanted, screens, default=default, display_names=names, **stills.floor_settings(spec))
 
 
-def planned_steps(cfg, target: str, modes: tuple = ("node", "agent")) -> int:
+def planned_steps(cfg, target: str, modes: tuple = ("node", "agent"), answers: dict | None = None) -> int:
     """How many steps the cards plan to `target`: the most over the card modes a leg may run in (the leg's mode is
-    its build's, known only on the leg). `resolve` counts a paced run's holds with it. Raises card_plan.PlanError
-    when no mode plans it."""
+    its build's, known only on the leg). `resolve` counts a paced run's holds with it, with the `answers` the run
+    spec gives a leg's device. Raises card_plan.PlanError when no mode plans it."""
     j = cp.Journey(cfg=cfg)
     counts, whys = [], []
     for mode in modes:
         try:
-            counts.append(len(cp.plan(j, target, texts=dict(DEFAULT_TEXTS), context={"mode": mode}).steps))
+            counts.append(len(cp.plan(j, target, answers=dict(answers) if answers else None,
+                                      texts=dict(DEFAULT_TEXTS), context={"mode": mode}).steps))
         except cp.PlanError as e:
             whys.append(f"mode {mode}: {e}")
     if not counts:
@@ -414,9 +415,32 @@ def _spec_record(rec: rr.Recorder, spec: dict | None, args) -> None:
     rec.doc["display_names"] = run_spec.display_names(spec)
 
 
-def _recorder(args, command: str) -> rr.Recorder:
+def _recorder(args, command: str, texts: dict | None = None) -> rr.Recorder:
+    """`texts`: the texts the run really types, when they are more than the command line's (a run spec's device
+    may give some), so the record's request replays them and its secrets are redacted."""
     req = _request(args, command)
+    if texts is not None:
+        req["texts"] = dict(texts)
     return rr.Recorder(command, req, secrets=rr.secret_texts(req.get("texts") or {}))
+
+
+def _given_texts(args) -> set:
+    """The texts the command line itself gives; a run spec's device does not replace them."""
+    given = {kv.partition("=")[0] for kv in (getattr(args, "text", None) or []) +
+             (getattr(args, "text_env", None) or [])}
+    return given | {k for k in ("username", "password") if getattr(args, k, None)}
+
+
+def _no_plan(args, texts: dict, facts_doc: dict, why: str) -> int:
+    """A run that cannot be planned because of the device's facts: recorded as an `error` (the host's part broke,
+    or named an input the cards do not have), before any step. The leg reads the record's `facts` into its own."""
+    rec = _recorder(args, "run", texts)
+    rec.doc["facts"] = facts_doc
+    rec.doc["verdict"] = "error"
+    rec.verdict(False, f"facts: {why}")
+    _write(rec, args, "run")
+    print(f"FAIL facts: {why}")
+    return 1
 
 
 # ─── commands ────────────────────────────────────────────────────────────────
@@ -456,7 +480,9 @@ def cmd_plan(args) -> int:
 def plan_run(j: cp.Journey, req: dict) -> cp.Trace:
     """The trace of a `run` request (as a record holds it)."""
     ctx = {"mode": req["mode"]} if req.get("mode") else None
-    return cp.plan(j, req["destination"], answers=cp.parse_answers(req.get("answers")), texts=dict(req["texts"]),
+    # the facts the host said then and the spec's answers, as the record holds them, under what was asked (facts.py)
+    answers = {**(req.get("facts") or {}), **(req.get("spec_answers") or {}), **cp.parse_answers(req.get("answers"))}
+    return cp.plan(j, req["destination"], answers=answers, texts=dict(req["texts"]),
                    origin=req.get("origin"), context=ctx)
 
 
@@ -478,18 +504,47 @@ def cmd_run(args) -> int:
     # node offer this platform's provider): establish() did this, the `run` command the platform leg calls did not,
     # and CIRISClient's first harness run planned "no provider" on an iOS simulator that drew Apple's button.
     # The request's own --answers win over what was observed.
-    observed = None
+    #
+    # AND ASK THE HOST WHAT IS TRUE OF THE DEVICE (facts.py). A card's input can be a fact of the device and not a
+    # choice (CIRISClient's `device.on_device`): the host's `facts` part says it, once, before the plan. It answers
+    # under what the app drew, the run spec's own answers for this device, and --answers, in that order.
+    from ciris_harness import facts as fx  # noqa: PLC0415
+    spec = _spec(args)
+    device = getattr(args, "device", None) or next(iter((spec or {}).get("devices") or {}), "app")
+    try:
+        # a replay hands over the spec's answers it recorded, and has no spec
+        from_spec, spec_texts = ((dict(args.spec_answers), {}) if getattr(args, "spec_answers", None) is not None
+                                 else fx.spec_answers(spec, device))
+        asked = cp.parse_answers(args.answers)
+    except cp.PlanError as e:
+        print(f"FAIL {e}")
+        return 1
+    given = _given_texts(args)
+    texts.update({k: v for k, v in spec_texts.items() if k not in given})
+    observed, said = None, fx.absent()
     if args.test_url and not args.dry:
-        observed = observe(j, _screen(args.test_url))
+        live = _screen(args.test_url)
+        # a replay uses the facts its record holds, so it does not depend on the device still saying the same
+        said = fx.recorded(args.facts) if getattr(args, "facts", None) is not None else fx.read(device, live)
+        if said["status"] == fx.ERROR:
+            return _no_plan(args, texts, fx.record(said, {}, {}), said["why"])
+        observed = observe(j, live)
         if observed["drawn"]:
             print(f"first run: the app drew {observed['drawn']}: {observed['says']}")
-    answers = {**((observed or {}).get("answers") or {}), **cp.parse_answers(args.answers)}
+    answers, sources = fx.layer(fact=said["said"], observed=(observed or {}).get("answers"), spec=from_spec,
+                                asked=asked)
     try:
+        why = fx.undeclared(said["said"], cp.answer_names(j, args.destination, args.origin)) if said["said"] else ""
+        if why:
+            return _no_plan(args, texts, fx.record({**said, "status": fx.ERROR, "why": why}, answers, sources), why)
         t = cp.plan(j, args.destination, answers=answers or None, texts=texts, origin=args.origin,
                     context=_ctx(args))
     except cp.PlanError as e:
         print(f"FAIL {e}")
         return 1
+    for name, over in fx.record(said, answers, sources)["overridden"].items():
+        print(f"first run: the device's fact {name}={over['fact']} is overridden by the {over['by']} answer "
+              f"{over['value']}")
     if args.dry:
         _print_trace(t, texts, False, True)
         for s in t.steps:
@@ -497,17 +552,19 @@ def cmd_run(args) -> int:
                 print(f"  after {s.n} the screen shows: " + ", ".join(
                     f"{i}" + (f"={s.states[i]['state']}" if i in s.states else "") for i in s.drawn))
         return 0
-    spec = _spec(args)
-    rec = _recorder(args, "run")
+    rec = _recorder(args, "run", texts)
     rec.provenance(j)
     rec.doc["plan"] = t.as_dict()
     rec.doc["observed"] = observed
+    rec.doc["facts"] = fx.record(said, answers, sources)
+    rec.doc["answers"] = fx.planned(t.answers, sources)
+    # what a replay plans from: the facts as the host said them, and the spec's answers for this device
+    rec.doc["request"].update(facts=dict(said["said"]), spec_answers=dict(from_spec))
     _spec_record(rec, spec, args)
     sink: dict = {}
     camera = clips = timeline = pace = cyc = None
     try:
         drv = _screen(args.test_url)
-        device = args.device or next(iter((spec or {}).get("devices") or {}), "app")
         camera = _camera(spec, args, "run", {device: drv}, device, only=args.device or None, cycles=True)
         from ciris_harness import capture as cap  # noqa: PLC0415
         if spec is not None:
@@ -660,6 +717,28 @@ def _rendezvous(args):
     return cc.DirRendezvous(Path(r))
 
 
+def device_facts(j, devices: dict, screens: dict, part=None) -> dict:
+    """The facts of a dial's or scene's devices (facts.for_devices): each device with a Screen here is asked once,
+    before the plan; a key its destination's cards do not declare is an `error`, by name. {} when the host
+    registers no `facts` part: nothing is asked and nothing changes. `j` is a Journey, or a callable that makes
+    one (made only when there is a part to ask)."""
+    from ciris_harness import card_dial as cd  # noqa: PLC0415
+    from ciris_harness import facts as fx  # noqa: PLC0415
+    if part is None:
+        try:
+            part = ports.host().facts
+        except Exception:  # noqa: BLE001 — an adapter that does not import is a part that is not there
+            part = None
+    if part is None:
+        return {}
+    j = j() if callable(j) else j
+
+    def names_of(d: str) -> list:
+        body = devices[d]
+        return cp.answer_names(j, body["destination"], cd._origin_ctx(j.ov, body["destination"], body.get("mode"))[0])
+    return fx.for_devices(devices, screens, names_of, part)
+
+
 def _dial_path(name: str) -> Path:
     """A dial file: the path as given, else a name in the configuration's `dials` directory."""
     p = Path(name)
@@ -674,10 +753,20 @@ def _dial_path(name: str) -> Path:
 
 def cmd_dial(args) -> int:
     from ciris_harness import card_dial as cd  # noqa: PLC0415
+    from ciris_harness import facts as fx  # noqa: PLC0415
     path = _dial_path(args.file)
+    devices, screens, said = {}, {}, {}
     try:
         dial = cd.load_dial(path)
         j = cp.Journey()
+        if args.action == "run":
+            # the apps are up: ask the host what is true of each device this process drives, before the plan
+            devices = json.loads(Path(args.devices).read_text(encoding="utf-8"))
+            screens = {d: _screen(dev["test_url"]) for d, dev in devices.items()
+                       if d in dial.devices and isinstance(dev, dict) and dev.get("test_url")
+                       and not dev.get("remote") and not dev.get("api")}
+            said = device_facts(j, dial.devices, screens)
+            dial.devices = fx.under(dial.devices, said)
         plan = cd.resolve(dial, j)
     except cp.PlanError as e:
         print(f"FAIL {e}")
@@ -691,12 +780,19 @@ def cmd_dial(args) -> int:
         return 0
     from ciris_harness import card_coordinator as cc  # noqa: PLC0415
     from ciris_harness import card_drive as dr  # noqa: PLC0415
-    devices = json.loads(Path(args.devices).read_text(encoding="utf-8"))
     spec = _spec(args)
     rec = _recorder(args, "dial run")
     rec.provenance(j, path)
     _spec_record(rec, spec, args)
     rec.doc["plan"] = plan.as_dict()
+    rec.doc["facts"] = said
+    if fx.problems(said):                  # a host's part that broke, or named an input the cards do not have
+        why = "facts: " + "; ".join(fx.problems(said))
+        rec.doc["verdict"] = "error"
+        rec.verdict(False, why)
+        _write(rec, args, "dial run")
+        print(f"FAIL {why}")
+        return 1
     if getattr(args, "capture", None) in ("clips", "marketing"):
         rec.doc["clips"] = {"status": "unimplemented", "why": "`dial run` records no clips; `scene run --devices` "
                             "does (a scene is a dial cut into beats)"}
@@ -719,7 +815,7 @@ def cmd_dial(args) -> int:
             from ciris_harness import api_device  # noqa: PLC0415
             ex[d] = api_device.from_spec(d, dev, plan.texts[d], run=args.run, base=Path(args.devices).parent)
         else:
-            ex[d] = cc.LocalExecutor(dr.DeviceDriver(_screen(dev["test_url"]), name=d,
+            ex[d] = cc.LocalExecutor(dr.DeviceDriver(screens.get(d) or _screen(dev["test_url"]), name=d,
                                                      strict=not args.lenient, texts=plan.texts[d],
                                                      navigate=_navigator(), run=args.run,
                                                      node_url=dev.get("node_url"), node=_node_reader()))
@@ -860,7 +956,11 @@ def cmd_replay(args) -> int:
         print("FAIL the record's secrets are redacted; give them again with --text name=value")
         return 1
     texts = {**req["texts"], **dict(kv.partition("=")[::2] for kv in (args.text or []))}
-    ns = argparse.Namespace(**{**{k: None for k in ("answers", "origin", "mode", "seed")}, **req, "text": [
+    # `facts` and `spec_answers` come from the record's request: the run is planned from what the device said then,
+    # and its host is not asked again. The rest are options a replay does not take.
+    ns = argparse.Namespace(**{**{k: None for k in ("answers", "origin", "mode", "seed", "device", "spec", "capture",
+                                                    "capture_dir", "stills_dir", "clip_limit_s", "text_env",
+                                                    "facts", "spec_answers")}, **req, "text": [
         f"{k}={v}" for k, v in texts.items()], "username": None, "password": None, "json": False, "dry": False,
         "test_url": args.test_url, "node_url": args.node_url, "agent_url": args.agent_url, "control": args.control,
         "lenient": args.lenient, "timeout": args.timeout, "record": args.record})
@@ -878,7 +978,9 @@ def main(argv: list[str] | None = None) -> int:
     def common(p, run=False):
         p.add_argument("--origin", help="the wizard card to start from (default: the destination's first)")
         p.add_argument("--mode", choices=("node", "agent"), help="the context `mode` the wizard runs in")
-        p.add_argument("--answers", help="name=value,... (a sequence: claim=failed+done)")
+        p.add_argument("--answers", help="name=value,... (a sequence: claim=failed+done); on a live app these win "
+                       "over the run spec's answers for the device, over what the app drew, and over what the "
+                       "host's `facts` part says of the device (facts.py)")
         p.add_argument("--text", action="append", help="a text the model does not hold, var=value (repeatable)")
         p.add_argument("--text-env", action="append", help="a secret text read from the environment, "
                        "var=ENV_NAME (repeatable): a provider key never goes on a command line")
@@ -918,7 +1020,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("destination")
     common(p, run=True)
     recorded(p)
-    p.add_argument("--spec", help="a run spec (run_spec.py): its `stills` are taken, its display names recorded, "
+    p.add_argument("--spec", help="a run spec (run_spec.py): its device's `answers` answer the plan (under "
+                   "--answers, over the host's `facts` part), its `stills` are taken, its display names recorded, "
                    "its `pace.step_s` held after each step when the run films (--capture clips), and its `cycles` "
                    "run: the app sent to the background and brought back through the host's `lifecycle` part, "
                    "judged resumed and not restarted (cycles.py)")

@@ -415,6 +415,31 @@ def _norm(v) -> str:
     return str(v).lower() if isinstance(v, bool) else str(v)
 
 
+def answer_names(j: "Journey", exit_name: str, origin: str | None = None) -> list[str]:
+    """Every name `--answers` takes on the way to `exit_name`: the locals a person sets, the reads and writes a
+    node answers, and the values a read carries (`device.on_device`), over the wizard, the chain it hands off to
+    and the section it embeds. What `split_wants` would take, listed. A PlanError for an exit or origin there is
+    not."""
+    if exit_name not in j.ov.destinations:
+        raise PlanError(f"no exit `{exit_name}`; the overlay names {sorted(j.ov.destinations)}")
+    ex = j.ov.destinations[exit_name]
+    origin = origin or next(iter(ex.origins))
+    if origin not in ex.origins:
+        raise PlanError(f"exit `{exit_name}` is reached from {sorted(ex.origins)}, not {origin}")
+    cards = [origin]
+    ho = j.handoff(origin)
+    if ho is not None:
+        cards.append(ho[0])
+    if ex.section is not None:
+        cards.append(ex.section["card"])
+    names: set = set()
+    for card in cards:
+        m = j.graph(card).m
+        names |= {n for n in m.locals if n not in m.takes} | set(m.reads) | set(m.writes)
+        names |= {n for n, kind in m.kind.items() if kind == "carry"}
+    return sorted(names)
+
+
 @dataclass
 class Wants:
     """What a run asks of one card: local values at the goal, and node answers in order."""

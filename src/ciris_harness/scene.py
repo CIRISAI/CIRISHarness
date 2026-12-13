@@ -439,9 +439,10 @@ class Director:
 
 def run(sp: ScenePlan, spec: dict, executors: dict, screens: dict, out: Path, record_path: Path,
         media_dir: Path, capture_value: str = "stills", fetch=None, sleep=time.sleep, deadline: Optional[float] = None,
-        recorder=None, only: Optional[str] = None) -> dict:
+        recorder=None, only: Optional[str] = None, facts: Optional[dict] = None) -> dict:
     """Drive the scene. `executors` are card_coordinator executors per device; `screens` the Screens this process
-    drives (stills, media, display names). Writes the record, the stills manifest and the cut list."""
+    drives (stills, media, display names). Writes the record, the stills manifest and the cut list. `facts` is
+    what the host said of each device before the plan (facts.for_devices); one that is an `error` drives nothing."""
     from ciris_harness import card_coordinator as cc  # noqa: PLC0415
     from ciris_harness import run_record as rr  # noqa: PLC0415
     from ciris_harness import run_spec  # noqa: PLC0415
@@ -453,7 +454,10 @@ def run(sp: ScenePlan, spec: dict, executors: dict, screens: dict, out: Path, re
     tl = cap.Timeline()
     rows = fetch_media(spec, media_dir, fetch)
     rec.doc["media"] = rows
+    rec.doc["facts"] = facts or {}
     bad = [r for r in rows if r["status"] != "pass"]
+    from ciris_harness import facts as fx  # noqa: PLC0415
+    fact_bad = fx.problems(facts or {})        # a host's `facts` part that broke: nothing is driven
     camera = None
     if "stills" in cap.parts(capture_value) and spec.get("stills"):
         names = {d: (b or {}).get("display_name") for d, b in (spec.get("devices") or {}).items()
@@ -465,8 +469,9 @@ def run(sp: ScenePlan, spec: dict, executors: dict, screens: dict, out: Path, re
                                                    recorder.after_step if recorder else None) if h],
                         sleep=sleep, deadline=deadline)
     failure = None
-    if bad:
-        failure = "media: " + "; ".join(f"{r['name']}: {r['why']}" for r in bad)
+    if bad or fact_bad:
+        failure = "; ".join((["media: " + "; ".join(f"{r['name']}: {r['why']}" for r in bad)] if bad else [])
+                            + [f"facts: {why}" for why in fact_bad])
         rec.doc["verdict"] = "error"
     else:
         rec.doc["display_names"] = cap.apply_display_names(spec, screens)
@@ -483,7 +488,7 @@ def run(sp: ScenePlan, spec: dict, executors: dict, screens: dict, out: Path, re
     if camera is not None:
         for t in camera.finish():
             tl.mark(t["name"], "still", t["device"], status=t["status"])
-    statuses = [("pass" if not failure else ("error" if bad else "fail"))]
+    statuses = [("pass" if not failure else ("error" if bad or fact_bad else "fail"))]
     statuses += [v["status"] for v in (rec.doc.get("display_names") or {}).values()]
     statuses += [m["status"] for m in rec.doc.get("media_handed") or []]
     if rec.doc.get("clips"):
@@ -527,11 +532,27 @@ def main(argv: Optional[list] = None) -> int:
     ap.add_argument("--token-env", help="the environment variable holding the mailbox's token")
     ap.add_argument("--hello-timeout", type=float, default=600.0)
     args = ap.parse_args(argv)
+    from ciris_harness import card_plan as cp  # noqa: PLC0415
+    from ciris_harness import facts as fx  # noqa: PLC0415
+    from ciris_harness import first_run as fr  # noqa: PLC0415
+    devices, screens, said = {}, {}, {}
     try:
         cfg = hc.current()
         spec = run_spec.load(run_spec.find(args.spec, cfg.runs, Path.cwd()))
-        sp = plan(spec)
-    except (run_spec.SpecError, SceneError, hc.HarnessError) as e:
+        planned = spec
+        if args.action == "run":
+            # The apps are up: ask the host what is true of each device this process drives, before the plan
+            # (facts.py). A device a worker drives on another runner is `not read`, and the record says so.
+            if args.devices:
+                devices = json.loads(Path(args.devices).read_text(encoding="utf-8"))
+            elif args.device and args.test_url:
+                devices = {args.device: {"test_url": args.test_url, "node_url": args.node_url}}
+            screens = {d: fr._screen(dv["test_url"]) for d, dv in devices.items()
+                       if d in (spec.get("devices") or {}) and isinstance(dv, dict) and dv.get("test_url")}
+            said = fr.device_facts(lambda: cp.Journey(cfg=cfg), dial_doc(spec)["devices"], screens)
+            planned = {**spec, "devices": fx.under(spec.get("devices") or {}, said)}
+        sp = plan(planned)
+    except (run_spec.SpecError, SceneError, hc.HarnessError, cp.PlanError) as e:
         print(f"FAIL {e}", file=sys.stderr)
         return 1
     if args.action == "plan":
@@ -541,12 +562,7 @@ def main(argv: Optional[list] = None) -> int:
         return 0
     from ciris_harness import card_coordinator as cc  # noqa: PLC0415
     from ciris_harness import card_drive as dr  # noqa: PLC0415
-    from ciris_harness import first_run as fr  # noqa: PLC0415
-    if args.devices:
-        devices = json.loads(Path(args.devices).read_text(encoding="utf-8"))
-    elif args.device and args.test_url:
-        devices = {args.device: {"test_url": args.test_url, "node_url": args.node_url}}
-    else:
+    if not devices:
         print("FAIL scene run needs --devices, or --device with --test-url", file=sys.stderr)
         return 1
     remote = [d for d in args.remote.split(",") if d]
@@ -558,12 +574,12 @@ def main(argv: Optional[list] = None) -> int:
         print(f"FAIL the beats drive {sorted(driven)} and this process is given {sorted(devices)}"
               + (f" and remote {remote}" if remote else ""), file=sys.stderr)
         return 1
-    ex, screens = {}, {}
+    ex, screens = {}, dict(screens)
     for d in sp.devices or devices:
         dv = devices.get(d) or {}
         if not dv.get("test_url"):
             continue
-        drv = fr._screen(dv["test_url"])
+        drv = screens.get(d) or fr._screen(dv["test_url"])
         screens[d] = drv
         ex[d] = cc.LocalExecutor(dr.DeviceDriver(drv, name=d, strict=not args.lenient, texts=sp.texts.get(d, {}),
                                                  navigate=fr._navigator(), run=args.run, node_url=dv.get("node_url"),
@@ -579,7 +595,7 @@ def main(argv: Optional[list] = None) -> int:
         recorder = cap.Clips(Path(args.capture_dir) / cap.CLIPS_DIR, screens, spec,
                              limit_s=args.deadline_s if args.deadline_s else 3600.0)
     doc = run(sp, spec, ex, screens, Path(args.capture_dir), Path(args.record), media, args.capture,
-              deadline=deadline, recorder=recorder, only=args.device)
+              deadline=deadline, recorder=recorder, only=args.device, facts=said)
     print(f"{doc['verdict'].upper()} scene {sp.scene}" + (f": {doc['failure']}" if doc.get("failure") else ""))
     return 0 if doc["verdict"] in ("pass", "unimplemented") else 1
 

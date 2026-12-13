@@ -120,6 +120,10 @@ class Host:
     #: `probe(device, Screen) -> {name: bool}`: how an app is sent to the background and brought back, and what
     #: says it resumed (cycles.py). A method no cycle's `expect` needs may be left out.
     lifecycle: Optional[Any] = None
+    #: (device, Screen) -> {input name: str | bool}: what is true of this device and not a choice of the person
+    #: (`device.on_device`), under the cards' input names as `--answers` takes them. Asked once per device, after the
+    #: app is up and before the plan, and used as answers under every explicit one (facts.py)
+    facts: Optional[Callable[[str, Any], dict]] = None
 
 
 _HOST: Optional[Host] = None
@@ -130,7 +134,7 @@ def register(name: str, **parts) -> Host:
     """A host's adapters module calls this once. Unknown parts are refused by name."""
     global _HOST
     unknown = set(parts) - {"screen", "navigator", "failure", "node_reader", "still", "platform", "display_name",
-                            "record", "quiet", "lifecycle"}
+                            "record", "quiet", "lifecycle", "facts"}
     if unknown:
         raise hc.HarnessError(f"harness_ports.register: unknown part(s) {sorted(unknown)}")
     _HOST = Host(name=name, **parts)

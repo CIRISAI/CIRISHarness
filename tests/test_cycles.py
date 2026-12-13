@@ -694,7 +694,8 @@ def run_cmd(tmp_path, monkeypatch):
     the clocks faked, and a fake app registered as the host's `lifecycle` part. go(app_kw, *argv, red=<a failure the
     drive raises after its first step>) -> (rc, the record, the app, the order of events)."""
     order: list = []
-    trace = SimpleNamespace(exit="new_id", steps=STEPS, as_dict=lambda: {"exit": "new_id", "steps": len(STEPS)})
+    trace = SimpleNamespace(exit="new_id", steps=STEPS, answers={},
+                            as_dict=lambda: {"exit": "new_id", "steps": len(STEPS)})
     monkeypatch.setattr(fr.cp, "Journey", lambda: SimpleNamespace())
     monkeypatch.setattr(fr.cp, "plan", lambda *a, **k: trace)
     monkeypatch.setattr(fr, "observe", lambda j, drv: {"drawn": None, "says": "", "answers": {}})
@@ -845,7 +846,7 @@ def test_dial_run_runs_no_cycles_and_says_so(tmp_path, monkeypatch):
     from ciris_harness import card_coordinator as cc
     from ciris_harness import card_dial as cd
     plan = SimpleNamespace(dial="five", order=[], steps=[], texts={}, as_dict=lambda: {}, lines=lambda: [])
-    monkeypatch.setattr(cd, "load_dial", lambda p: object())
+    monkeypatch.setattr(cd, "load_dial", lambda p: SimpleNamespace(devices={}))
     monkeypatch.setattr(cd, "resolve", lambda dial, j: plan)
     monkeypatch.setattr(fr.cp, "Journey", lambda: SimpleNamespace())
     monkeypatch.setattr(rr.Recorder, "provenance", lambda self, j, dial=None: None)
