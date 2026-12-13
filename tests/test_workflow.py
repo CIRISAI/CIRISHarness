@@ -77,6 +77,17 @@ def problems(wf: dict, text: str) -> list[str]:
         tear = [s for s in job.get("steps") or [] if "ciris-harness teardown" in str(s.get("run", ""))]
         if not tear or any(s.get("if") != "always()" for s in tear):
             out.append(f"job {jname} has no teardown under if: always()")
+    job = (wf.get("jobs") or {}).get("suite")
+    if job is not None:                                   # the lanes of a suite run that starts no node (H13)
+        if job.get("timeout-minutes") != capped.SUITE_JOB_TIMEOUT_MIN:
+            out.append(f"job suite timeout-minutes is {job.get('timeout-minutes')}, not capped.SUITE_JOB_TIMEOUT_MIN")
+        env = job.get("env") or {}
+        for k, src in ((capped.IDENTITY_TTL_ENV, "ttl_s"), (capped.DEADLINE_ENV, "minutes")):
+            if f"needs.resolve.outputs.{src}" not in str(env.get(k)):
+                out.append(f"job suite does not set {k} from resolve")
+        tear = [s for s in job.get("steps") or [] if "ciris-harness teardown" in str(s.get("run", ""))]
+        if not tear or any(s.get("if") != "always()" for s in tear):
+            out.append("job suite has no teardown under if: always()")
     conc = wf.get("concurrency") or {}
     if "github.repository" not in str(conc.get("group")) or conc.get("cancel-in-progress") is not False:
         out.append("no per-repository, queued concurrency group")
@@ -116,6 +127,15 @@ def test_each_rule_is_shown_red_once(wf):
     w["concurrency"]["cancel-in-progress"] = True
     plants.append((w, text, "no per-repository, queued concurrency group"))
     w = copy.deepcopy(wf)
+    w["jobs"]["suite"]["timeout-minutes"] = capped.JOB_TIMEOUT_MIN
+    plants.append((w, text, "job suite timeout-minutes is 120, not capped.SUITE_JOB_TIMEOUT_MIN"))
+    w = copy.deepcopy(wf)
+    del w["jobs"]["suite"]["env"][capped.DEADLINE_ENV]
+    plants.append((w, text, f"job suite does not set {capped.DEADLINE_ENV}"))
+    w = copy.deepcopy(wf)
+    next(s for s in w["jobs"]["suite"]["steps"] if "teardown" in str(s.get("run")))["if"] = "success()"
+    plants.append((w, text, "job suite has no teardown under if: always()"))
+    w = copy.deepcopy(wf)
     w["jobs"]["resolve"]["steps"][-1]["with"]["retention-days"] = 90
     plants.append((w, text, "keeps its records other than 14 days"))
     for w, t, want in plants:
@@ -136,9 +156,9 @@ def test_the_inputs_are_the_ones_resolve_reads_with_the_same_defaults(wf):
 
 
 def test_the_jobs_outputs_and_secrets(wf):
-    assert set(wf["jobs"]) == {"resolve", "gate", "build", "mesh", "platform", "verdict"}
+    assert set(wf["jobs"]) == {"resolve", "gate", "build", "mesh", "suite", "platform", "verdict"}
     assert wf["jobs"]["verdict"]["if"] == "always()"
-    assert set(wf["jobs"]["verdict"]["needs"]) == {"resolve", "gate", "build", "mesh", "platform"}
+    assert set(wf["jobs"]["verdict"]["needs"]) == {"resolve", "gate", "build", "mesh", "suite", "platform"}
     assert set(wf["on"]["workflow_call"]["outputs"]) == {"verdict", "record", "record_sha256", "known_red"}
     assert all(s == {"required": False} for s in wf["on"]["workflow_call"]["secrets"].values())
     assert wf["permissions"] == {"contents": "read"}
@@ -147,6 +167,9 @@ def test_the_jobs_outputs_and_secrets(wf):
 def test_the_job_literal_is_the_engines_and_bounds_bring_up_mesh_and_teardown(wf):
     assert capped.job_timeout_holds()
     assert all(wf["jobs"][j]["timeout-minutes"] == capped.JOB_TIMEOUT_MIN for j in MESH_JOBS)
+    # the lanes of a suite run that starts no node: their own literal, held to capped.SUITE_JOB_TIMEOUT_MIN
+    assert capped.suite_job_timeout_holds() and wf["jobs"]["suite"]["timeout-minutes"] == 360 == \
+        capped.SUITE_JOB_TIMEOUT_MIN
 
 
 def test_the_workflow_installs_the_engine_it_was_released_with(wf):
@@ -305,6 +328,98 @@ def test_each_mesh_job_rule_is_shown_red_once(wf):
     plant(lambda w: w["jobs"]["mesh"]["steps"].pop(0), "does not run in the consumer's checkout")
 
 
+def suite_problems(wf: dict) -> list[str]:
+    """The `suite` job runs one lane per runner from resolve's `lanes`, through `--kind suite`, in the consumer's
+    checkout, with the three model keys on that step alone; its records and its evidence are separate artifacts
+    named by lane; the mesh job does not run its plan; the verdict hears the job and its plan."""
+    out = []
+    job = wf["jobs"]["suite"]
+    steps = job.get("steps") or []
+    if "needs.resolve.outputs.lanes" not in str((job.get("strategy") or {}).get("matrix", {}).get("lane")):
+        out.append("the suite job's matrix is not resolve's lanes")
+    if "needs.resolve.outputs.lanes != '[]'" not in str(job.get("if")):
+        out.append("the suite job runs without a lane plan")
+    if job.get("runs-on") != "ubuntu-latest":
+        out.append("the suite job is not on ubuntu-latest")
+    if "needs.resolve.outputs.mesh != '[]'" not in str(wf["jobs"]["mesh"].get("if")):
+        out.append("the mesh job runs without its own plan (it would also run a lane plan)")
+    hold = [s for s in steps if "ciris-harness mesh --kind suite" in str(s.get("run", ""))]
+    if len(hold) != 1:
+        return out + ["the suite job has no single `ciris-harness mesh --kind suite` step"]
+    h = hold[0]
+    if "matrix.lane" not in str((h.get("env") or {}).get("LANE")):
+        out.append("the suite step is not given its lane")
+    if not any("actions/checkout" in str(s.get("uses", "")) for s in steps[:steps.index(h)]):
+        out.append("the suite step does not run in the consumer's checkout")
+    named = {k: v for k, v in (h.get("env") or {}).items() if "secrets." in str(v)}
+    for k in MODEL_KEYS:
+        if str(named.get(k)).replace(" ", "") != f"${{{{secrets.{k}}}}}":
+            out.append(f"the suite step does not receive {k} as its own named secret")
+    if sorted(set(named) - set(MODEL_KEYS)):
+        out.append(f"the suite step receives secrets other than the model keys: {sorted(set(named) - set(MODEL_KEYS))}")
+    if any("secrets." in json.dumps(s) for s in steps if s is not h) or "secrets." in json.dumps(job.get("env")):
+        out.append("a suite step other than the lane's carries a secret")
+    ups = {str((s.get("with") or {}).get("name")): s for s in steps if "upload-artifact" in str(s.get("uses", ""))}
+    rec = ups.get("harness-records-suite-${{ matrix.lane.lane }}")
+    if rec is None or str(rec["with"].get("path")) != "records/":
+        out.append("the suite job does not upload records/ as harness-records-suite-<lane>")
+    ev = ups.get("harness-evidence-suite-${{ matrix.lane.lane }}")
+    if ev is None:
+        out.append("the suite job does not upload harness-evidence-suite-<lane>")
+    else:
+        if ev["with"].get("if-no-files-found") != "warn":
+            out.append("the suite job's evidence upload does not warn when there is none")
+        if "/suites/*/evidence/" not in str(ev["with"].get("path")) or "records" in str(ev["with"].get("path")):
+            out.append("the suite job's evidence is not each suite's {work}/evidence/ (and only that and the logs)")
+    vstep = next(s for s in wf["jobs"]["verdict"]["steps"] if "ciris-harness verdict" in str(s.get("run", "")))
+    if '--job-result "suite=$' not in vstep["run"] or "needs.suite.result" not in str(vstep.get("env")):
+        out.append("the verdict does not hear the suite job's result")
+    if '--planned "suite=$' not in vstep["run"] or "needs.resolve.outputs.lanes" not in str(vstep.get("env")):
+        out.append("the verdict is not given the lane plan")
+    if "suite" not in (wf["jobs"]["verdict"].get("needs") or []):
+        out.append("the verdict job does not need the suite job")
+    if "steps.r.outputs.lanes" not in str((wf["jobs"]["resolve"].get("outputs") or {}).get("lanes")):
+        out.append("resolve does not output its lanes")
+    return out
+
+
+def test_the_suite_job_runs_one_lane_per_runner(wf):
+    assert suite_problems(wf) == []
+
+
+def test_each_suite_job_rule_is_shown_red_once(wf):
+    def plant(fn, want):
+        w = copy.deepcopy(wf)
+        fn(w)
+        got = suite_problems(w)
+        assert any(want in p for p in got), (want, got)
+
+    def step(w, text):
+        return next(s for s in w["jobs"]["suite"]["steps"] if text in str(s.get("run", "")))
+
+    def upload(w, name):
+        return next(s for s in w["jobs"]["suite"]["steps"] if name in str((s.get("with") or {}).get("name")))
+    plant(lambda w: w["jobs"]["suite"]["strategy"]["matrix"].update(lane="[1]"), "matrix is not resolve's lanes")
+    plant(lambda w: w["jobs"]["suite"].update({"if": "always()"}), "runs without a lane plan")
+    plant(lambda w: w["jobs"]["mesh"].update({"if": "always()"}), "the mesh job runs without its own plan")
+    plant(lambda w: step(w, "--kind suite")["env"].update(LANE="{}"), "not given its lane")
+    plant(lambda w: step(w, "--kind suite")["env"].pop("OPENROUTER_API_KEY"),
+          "does not receive OPENROUTER_API_KEY as its own named secret")
+    plant(lambda w: step(w, "--kind suite")["env"].update(MEDIA_TOKEN="${{ secrets.MEDIA_TOKEN }}"),
+          "receives secrets other than the model keys")
+    plant(lambda w: step(w, "teardown")["env"].update(K="${{ secrets.ANTHROPIC_API_KEY }}"),
+          "a suite step other than the lane's carries a secret")
+    plant(lambda w: upload(w, "harness-records-suite")["with"].update(name="harness-records-mesh-x"),
+          "does not upload records/ as harness-records-suite-<lane>")
+    plant(lambda w: upload(w, "harness-evidence-suite")["with"].update({"if-no-files-found": "ignore"}),
+          "evidence upload does not warn")
+    plant(lambda w: upload(w, "harness-evidence-suite")["with"].update(path="records/"),
+          "the suite job's evidence is not each suite's")
+    plant(lambda w: w["jobs"]["verdict"]["needs"].remove("suite"), "the verdict job does not need the suite job")
+    plant(lambda w: w["jobs"]["resolve"]["outputs"].pop("lanes"), "resolve does not output its lanes")
+    plant(lambda w: w["jobs"]["suite"]["steps"].pop(0), "does not run in the consumer's checkout")
+
+
 def test_the_server_and_agent_examples_are_suite_and_roll_callers_whose_specs_the_engine_reads():
     server = load(EXAMPLES / "server" / "harness-caller.yml")["jobs"]
     assert {j["with"]["mode"] for j in server.values()} == {"suite"}
@@ -332,4 +447,23 @@ def test_a_run_that_holds_no_mesh_does_not_queue_behind_the_repository_s_mesh(wf
     assert set(json.loads(m.group(1))) == set(r.MODES) - set(r.MESH_MODES) == {"gate", "plan"}
     assert "format('harness-mesh-{0}', github.repository)" in group and group.rstrip("} ").endswith(
         "format('harness-mesh-{0}', github.repository)")
-    assert "github.run_id" in group.split("||")[0] and "github.run_id" not in group.split("||")[1]
+    own, _, mesh = group.rpartition("||")
+    assert "github.run_id" in own and "github.run_attempt" in own and "github.run_id" not in mesh
+
+
+NO_NODE_CLAUSE = "(inputs.mode == 'suite' && inputs.server == 'none' && inputs.topology == '')"
+
+
+def test_a_suite_run_that_starts_no_node_takes_a_group_of_its_own_run_from_the_inputs_alone(wf):
+    """H13: mode suite, server none and no topology, as INPUTS, take the per-run group (GitHub keeps one pending run
+    per group and cancels the queued ones, CIRISHarness#23); resolve.no_node_inputs is the same condition."""
+    group = str(wf["concurrency"]["group"])
+    cond, _, rest = group.partition("&& format('harness-nomesh-")
+    assert NO_NODE_CLAUSE in cond and "github.run_id" in rest.split("||")[0]
+    i = lambda **k: r.inputs_from(json.dumps(k))                           # noqa: E731
+    assert r.no_node_inputs(i(mode="suite", server="none", topology=""))
+    for k in ({"mode": "run", "server": "none"}, {"mode": "suite", "server": "pin"},
+              {"mode": "suite", "server": "none", "topology": "pair"}):
+        assert not r.no_node_inputs(i(**k)), k
+    # the spec cannot reach the group: no `spec`, no step output, only inputs
+    assert "spec" not in cond and "steps." not in cond and "needs." not in cond

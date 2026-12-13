@@ -109,8 +109,10 @@ def test_the_command_line_reads_results_and_plans(tmp_path):
 def test_the_workflow_passes_every_job_and_every_plan():
     wf = yaml.safe_load((ROOT / ".github" / "workflows" / "harness.yml").read_text(encoding="utf-8"))
     step = next(s for s in wf["jobs"]["verdict"]["steps"] if "ciris-harness verdict" in str(s.get("run", "")))
-    for job in ("resolve", "gate", "build", "mesh", "platform"):
+    for job in ("resolve", "gate", "build", "mesh", "suite", "platform"):
         assert f'--job-result "{job}=$' in step["run"] and f"needs.{job}.result" in str(step["env"])
+    assert '--planned "suite=$PLAN_SUITE"' in step["run"] and step["env"]["PLAN_SUITE"] == \
+        "${{ needs.resolve.outputs.lanes }}"
     for job in ("build", "mesh", "platform"):
         assert f'--planned "{job}=$' in step["run"] and f"needs.resolve.outputs.{job}" in str(step["env"])
     assert '--planned "gate=true"' in step["run"]
