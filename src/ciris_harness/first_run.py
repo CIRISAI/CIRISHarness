@@ -344,6 +344,36 @@ def _camera(spec: dict | None, args, command: str, screens: dict, default: str |
     return stills.Camera(out, wanted, screens, default=default, display_names=names, **stills.floor_settings(spec))
 
 
+def planned_steps(cfg, target: str, modes: tuple = ("node", "agent")) -> int:
+    """How many steps the cards plan to `target`: the most over the card modes a leg may run in (the leg's mode is
+    its build's, known only on the leg). `resolve` counts a paced run's holds with it. Raises card_plan.PlanError
+    when no mode plans it."""
+    j = cp.Journey(cfg=cfg)
+    counts, whys = [], []
+    for mode in modes:
+        try:
+            counts.append(len(cp.plan(j, target, texts=dict(DEFAULT_TEXTS), context={"mode": mode}).steps))
+        except cp.PlanError as e:
+            whys.append(f"mode {mode}: {e}")
+    if not counts:
+        raise cp.PlanError("; ".join(whys))
+    return max(counts)
+
+
+def _pace(spec: dict | None, args, sleep=None, now=None):
+    """(the hold after each step, what the record says of it) for a run: `capture.Pace` when the spec sets
+    `pace.step_s` and the run films, cut short at the mesh deadline (`--clip-limit-s` from now: the leg passes what
+    is left on the mesh clock). (None, None) with no pace; (None, why) when the run does not film."""
+    from ciris_harness import capture as cap  # noqa: PLC0415
+    said = cap.run_pace(spec, getattr(args, "capture", None))
+    if said is None or not said["held"]:
+        return None, said
+    now = now or time.monotonic
+    limit = getattr(args, "clip_limit_s", None)
+    pace = cap.Pace(said["step_s"], deadline=now() + float(limit) if limit else None, sleep=sleep, now=now)
+    return pace, pace.as_dict()
+
+
 def _spec_record(rec: rr.Recorder, spec: dict | None, args) -> None:
     if spec is None:
         return
@@ -442,7 +472,7 @@ def cmd_run(args) -> int:
     rec.doc["observed"] = observed
     _spec_record(rec, spec, args)
     sink: dict = {}
-    camera = clips = timeline = None
+    camera = clips = timeline = pace = None
     try:
         drv = _screen(args.test_url)
         device = args.device or next(iter((spec or {}).get("devices") or {}), "app")
@@ -457,7 +487,12 @@ def cmd_run(args) -> int:
             clips = cap.Clips(Path(args.capture_dir or "capture") / cap.CLIPS_DIR, {device: drv}, spec,
                               limit_s=args.clip_limit_s)
             clips.start(timeline)
-        hooks = [h for h in (camera.after_step if camera else None, clips.after_step if clips else None) if h]
+        # the hold comes last: the still and the cut are taken at the step's end, then the screen is left to be seen
+        pace, said = _pace(spec, args)
+        if said is not None:
+            rec.doc["pace"] = said
+        hooks = [h for h in (camera.after_step if camera else None, clips.after_step if clips else None,
+                             pace.after_step if pace else None) if h]
         rep = drive_trace(t, drv, texts, args.node_url, args.agent_url, args.control, strict=not args.lenient, j=j,
                           timeout=args.timeout, sink=sink,
                           after_step=(lambda st: [h(st) for h in hooks]) if hooks else None)
@@ -471,9 +506,12 @@ def cmd_run(args) -> int:
         raise
     finally:
         _fill(rec, sink)
+        if pace is not None:
+            rec.doc["pace"] = pace.as_dict()
         if clips is not None:
             m = clips.stop()
-            rec.doc["clips"] = {"dir": str(clips.out), "status": m["status"], "clips": len(m["clips"])}
+            rec.doc["clips"] = {"dir": str(clips.out), "status": m["status"], "clips": len(m["clips"]),
+                                "verified": sum(1 for c in m["clips"] if c.get("verified") is True)}
         if timeline is not None and getattr(args, "capture_dir", None):
             if camera is not None:
                 for s_ in camera.finish():
@@ -803,7 +841,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--stills-dir", help="where the stills and their manifest go (default: beside the record)")
         p.add_argument("--capture-dir", help="stills/, clips/ and the cut list (cuts.json) go here")
         p.add_argument("--clip-limit-s", type=float, default=3600.0,
-                       help="no clip runs longer than this (a platform leg passes what is left on the mesh clock)")
+                       help="no clip runs longer than this, and no pace is held past it (a platform leg passes what "
+                            "is left on the mesh clock)")
 
     def recorded(p):
         p.add_argument("--record", help="where the run record goes (default: harness-records/<command>-<time>.json)")
@@ -820,7 +859,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("destination")
     common(p, run=True)
     recorded(p)
-    p.add_argument("--spec", help="a run spec (run_spec.py): its `stills` are taken, its display names recorded")
+    p.add_argument("--spec", help="a run spec (run_spec.py): its `stills` are taken, its display names recorded, "
+                   "and its `pace.step_s` held after each step when the run films (--capture clips)")
     p.add_argument("--device", help="the run spec's device this app is (a platform leg's); only its moments are taken")
     capture_args(p)
     p = sub.add_parser("cover")

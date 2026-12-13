@@ -110,7 +110,9 @@ class Host:
     platform: Optional[Callable[[str], Any]] = None
     #: (device, Screen, name) -> bool: the app shows `name` for this device (test mode); capture.apply_display_names
     display_name: Optional[Callable[[str, Any, str], bool]] = None
-    #: (device, Screen, path) -> a recording whose `stop()` returns True once it wrote the clip at path (capture.Clips)
+    #: (device, Screen, path) -> a recording, returned once the device is really recording; its `stop()` returns
+    #: True once the clip at path is complete, and its optional `notes` (a list of strings) is carried into the
+    #: manifest (capture.Clips)
     record: Optional[Callable[[str, Any, str], Any]] = None
 
 

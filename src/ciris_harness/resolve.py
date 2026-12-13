@@ -47,6 +47,9 @@ The platform list is the `platforms` input; nothing else here reads the adapters
 REACH. The record's `reach` is the reach something reads. A run with no platform legs starts its nodes itself, so
 it is the input's, else the spec's, else `local`. A platform leg's node is started by the host's bring-up, which
 the engine hands no reach: with legs, `reach` is what was asked (or empty), and `reach_why` says no leg reads it.
+
+A PACED RUN (mode `run`, capture `clips`, `pace: {step_s}` in the spec) is planned here from the cards, to count
+its holds: one whose holds alone reach the mesh's minutes, or the first run's own limit on a leg, is refused by name.
 """
 
 from __future__ import annotations
@@ -59,7 +62,7 @@ import secrets
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from ciris_harness import ab
 from ciris_harness import capped
@@ -312,7 +315,7 @@ def pins_needed(specs: dict, used: list) -> list:
 
 
 def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optional[comp.Reads] = None,
-            pins: Optional[dict] = None, scene_planner=None, dial_planner=None) -> dict:
+            pins: Optional[dict] = None, scene_planner=None, dial_planner=None, run_steps=None) -> dict:
     """Everything the later jobs read. Raises ResolveFailure (or a HarnessError / SpecError / CapError /
     ResolveError, each naming what it refuses)."""
     env = os.environ if env is None else env
@@ -348,6 +351,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     legs = platforms_of(inputs["platforms"])
     inputs = {**inputs, "capture": pick(inputs, spec, "capture", spec.get("capture"))}
     shots = capture_checks(inputs, spec, legs)
+    pace = pace_checks(inputs, spec, legs, cap.minutes, run_steps or card_run_steps(cfg))
     scene_out, scene_later = scene_checks(inputs, spec, legs, cap.minutes, scene_planner or sc.card_planner(cfg),
                                           env)
     dial_out, dial_later = dial_checks(inputs, spec, legs, dial_planner or xd.card_planner(cfg), env)
@@ -424,6 +428,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     return {
         "host": cfg.host, "manifest_version": cfg.version, "cards_bundle": hc.bundle_named(cfg), "mode": mode, "target": inputs["target"],
         "spec": str(spec_path.relative_to(root)) if spec_path else "", "reach": reach, "reach_why": reach_why,
+        "pace": pace,
         "cap": cap.as_dict(), "minutes": cap.minutes, "ttl_s": cap.ttl_s,
         "components": comp.identities(resolved), "mesh": mesh, "platform": platform, "build": build,
         "no_node": no_node, "network": network, "nodes_at_once": spec.get("nodes_at_once"),
@@ -456,6 +461,46 @@ def reach_of(inputs: dict, spec: dict, platform: list) -> tuple[str, str]:
     if not platform:
         return asked or "local", ""
     return asked, REACH_ON_LEGS + (f"; {asked!r} is recorded as asked, and no leg reads it" if asked else "")
+
+
+def card_run_steps(cfg) -> Callable[[str], int]:
+    """The default count of a run's planned steps: the consumer's cards, through first_run.planned_steps. Looked up
+    only when a paced run asks."""
+    def count(target: str) -> int:
+        from ciris_harness import first_run  # noqa: PLC0415
+        return first_run.planned_steps(cfg, target)
+    return count
+
+
+def pace_checks(inputs: dict, spec: dict, legs: list, minutes: int, run_steps) -> Optional[dict]:
+    """A `run:` spec's `pace` in mode `run` (capture.run_pace): {step_s, held, why}, and when it is held (the run
+    films, on platform legs) the planned `steps` and the `holds_s` they add up to. None with no pace. A paced run
+    whose holds alone reach the mesh's minutes, or the first run's own limit on a leg, is refused by name, as a
+    scene's are; so is one the cards cannot plan, because its holds cannot be counted."""
+    if inputs["mode"] != "run" or spec.get("scene"):
+        return None
+    said = cap.run_pace(spec, inputs["capture"])
+    if said is None:
+        return None
+    if said["held"] and not legs:
+        said = {**said, "held": False, "why": "a run is filmed on platform legs, and this run has no `platforms`"}
+    if not said["held"] or not inputs["target"]:      # a leg with no target says so itself (platform_leg)
+        return said
+    from ciris_harness import card_plan as cp  # noqa: PLC0415
+    from ciris_harness import platform_leg as pl  # noqa: PLC0415
+    target, step_s = inputs["target"], said["step_s"]
+    try:
+        n = int(run_steps(target))
+    except cp.PlanError as e:
+        raise ResolveFailure(f"pace: a paced run's holds are counted from its plan, and the cards cannot plan "
+                             f"{target!r}: {e}") from None
+    holds = round(n * step_s, 3)
+    for limit, name in ((minutes * 60, f"the mesh's {minutes} min"),
+                        (pl.FIRST_RUN_LIMIT_S, f"the first run's limit on a leg ({pl.FIRST_RUN_LIMIT_S // 60} min)")):
+        if holds >= limit:
+            raise ResolveFailure(f"pace: the run to {target} plans {n} steps, and {step_s:g} s held after each is "
+                                 f"{holds:.0f} s of holds alone, not less than {name}")
+    return {**said, "steps": n, "holds_s": holds}
 
 
 def build_oses(platform: list, mesh: bool) -> list:
@@ -757,6 +802,15 @@ def summary(out: dict) -> str:
         sc_ = out["scene"]
         lines.append(f"- scene `{sc_['scene']}`: {sc_['steps']} steps, holds {sc_['holds_s']} s; "
                      + "; ".join(sc_["beats"]))
+    p = out.get("pace")
+    if p and p["held"]:
+        lines.append(f"- pace: {p['step_s']:g} s held after each step"
+                     + (f"; {p['steps']} planned steps hold {p['holds_s']:.0f} s" if "steps" in p else ""))
+    elif p:
+        lines.append(f"- pace: not held ({p['why']})")
+    elif out["mode"] == "run" and "clips" in cap.parts(out["capture"]) and out["platform"]:
+        lines.append("- clips: this run is not paced (the spec sets no `pace: {step_s}`), so each clip is a record "
+                     "of the run at machine speed, not footage")
     if out.get("case"):
         c = out["case"]
         lines.append(f"- case `{c['name']}`: {c['churn']} peers, {c['churn_wave']} at a time, about "
