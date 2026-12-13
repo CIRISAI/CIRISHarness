@@ -56,6 +56,11 @@ CERTIFY" (the log was unreadable) is error, and a failed gate is fail. junit: te
 <error> error, <skipped> unimplemented. json: {"verdict": ...} and/or {"tests": [{"name", "status"}]}. A report
 with nothing in it is `error`: a parser that finds nothing where a report should be fails loudly.
 
+EVIDENCE. A suite may leave files in `{work}/evidence/` (its own work directory's): in a lane of a no-node suite run
+the workflow uploads them as the lane's evidence artifact, `harness-evidence-suite-<lane>` (lanes.py), never into
+its records. After the suite ends, every secret-named environment value is replaced in those files, byte for byte
+(nothing else is changed: they are the consumer's raw logs); the suite's record member `evidence` counts them.
+
 REDACTION. Everything ingested goes through run_record.scrub: by KEY (token, secret, password, authorization, api
 key, ... and the suite's own `redact:` names) and by VALUE (every string found under such a key, and the value of
 every secret-named environment variable, wherever else it appears). CIRISServer#977 is why: a report.json carried
@@ -77,6 +82,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from ciris_harness import lanes as ln
 from ciris_harness import run_record as rr
 from ciris_harness import teardown as td
 
@@ -449,20 +455,30 @@ def _stop_group(proc: subprocess.Popen, grace: float = 10.0) -> None:
 
 def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[dict] = None,
         strictness: str = "strict", secrets=(), state_work: Optional[Path] = None,
-        on_start: Optional[Callable[[], None]] = None, docker: Optional[Callable] = None) -> dict:
+        on_start: Optional[Callable[[], None]] = None, docker: Optional[Callable] = None,
+        slice_names: Optional[list] = None) -> dict:
     """Run one suite and return its record member (already redacted). `values` fill the slots (`work` is set
     here); `clock` is the mesh clock (started when the command starts, unless already running); `state_work` is
-    where teardown's state lives."""
+    where teardown's state lives; `slice_names` is this lane's share of the suite's cases, written to
+    `{work}/slice.json` for the `{slice}` slot (lanes.py)."""
     sw = Path(work) / "suites" / s.name
     if sw.exists():
         import shutil  # noqa: PLC0415
         shutil.rmtree(sw)
     sw.mkdir(parents=True)
     vals = {**values, "work": str(sw)}
+    slice_rec = None
+    if slice_names is not None:
+        data = ln.slice_bytes(slice_names)
+        (sw / ln.SLICE_FILE).write_bytes(data)
+        vals["slice"] = str(sw / ln.SLICE_FILE)
+        slice_rec = {"path": vals["slice"], "count": len(slice_names), "sha256": ln.slice_sha256(slice_names)}
     base_env = dict(os.environ if env is None else env)
     secrets = tuple(secrets) + rr.env_secrets(base_env)
     rec: dict = {"suite": s.name, "format": s.format, "cmd": s.cmd, "started": None, "seconds": None,
                  "exit": None, "ports": list(s.port_range) if s.port_range else None}
+    if slice_rec:
+        rec["slice"] = slice_rec
 
     registered: list = []
 
@@ -539,6 +555,9 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
             timed_out = True
             _stop_group(proc)
         rec["seconds"], rec["exit"] = round(time.monotonic() - t0, 1), proc.returncode
+    ev = scrub_evidence(sw / ln.EVIDENCE_DIR, secrets)
+    if ev is not None:
+        rec["evidence"] = ev
     stdout = log.read_text(encoding="utf-8", errors="replace")
     tail = _tail(log, secrets)
     if timed_out and own:
@@ -554,6 +573,29 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
         v = worst([v, "error"])
         why = "; ".join(x for x in (why, f"declared home(s) {missing} do not exist after the suite") if x)
     return done(v, why, log_tail=tail, **got)
+
+
+def scrub_evidence(d: Path, secrets=()) -> Optional[dict]:
+    """Every secret value replaced, byte for byte, in each file under a suite's `{work}/evidence/`; None when the
+    suite left none. The files are otherwise the suite's own, unchanged and unparsed."""
+    if not Path(d).is_dir():
+        return None
+    needles = [x.encode("utf-8") for x in dict.fromkeys(secrets) if isinstance(x, str) and len(x) >= 6]
+    files = size = hits = 0
+    for p in sorted(Path(d).rglob("*")):
+        if not p.is_file() or p.is_symlink():
+            continue
+        files += 1
+        data = p.read_bytes()
+        size += len(data)
+        new = data
+        for n in needles:
+            if n in new:
+                hits += new.count(n)
+                new = new.replace(n, rr.REDACTED.encode("utf-8"))
+        if new is not data:
+            p.write_bytes(new)
+    return {"dir": str(d), "files": files, "bytes": size, "secrets_replaced": hits}
 
 
 def _tail(log: Path, secrets=()) -> list:

@@ -16,6 +16,10 @@ Either way, a consumer's OWN gate runs too: a `consumer_gate(cfg, target)` in it
 
   mode suite    the run spec's suites (suite.py, H4), each against the components install.py put on this runner;
                 the suite starts its own nodes (CIRISServer's harness/native does), so the harness starts none
+  kind suite    one LANE of a suite run that starts no node (lanes.py, H13): the same suites, under the no-node cap
+                (capped.SUITE_CAP_MINUTES), with `{lane}`, `{lanes}` and each suite's `{slice}`; the record's
+                command is `suite` and its `lane` member names the lane, the lane count and the slices. The suites'
+                `{work}/evidence/` is the lane's evidence artifact, and nothing of it is copied beside the record.
   mode roll     the long jump (roll.py, H5): the spec's `roll:`
   run, dial ... a topology booted by the native provider (native.py, H7), the `schedule:` run on it (H19 minimal),
                 a dial's `platform: api` devices driven on its nodes (api_device), then the suites, with `{nodes}`
@@ -54,6 +58,7 @@ from ciris_harness import components as comp
 from ciris_harness import fixture as fxm
 from ciris_harness import harness_config as hc
 from ciris_harness import install as inst
+from ciris_harness import lanes as ln
 from ciris_harness import log_gate as lg
 from ciris_harness import native
 from ciris_harness import peer_churn as pc
@@ -307,8 +312,14 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
               "known_red_flag": "--include-known-red" if chunk.get("include_known_red") else "",
               "seed": str(chunk.get("seed") or ""), "port_lo": "", "port_hi": "",
               "model": str(chunk.get("model") or env.get("HARNESS_MODEL") or "mock"),
+              "lane": str(chunk.get("lane") or 1), "lanes": str(chunk.get("lanes") or 1),
               "nodes": su.Unavailable("the native provider started no nodes in this run")}
     out: dict = {"installed": {k: v.as_dict() for k, v in installed.items()}, "suites": [], "unimplemented": []}
+    slices = chunk.get("slices") if isinstance(chunk.get("slices"), dict) else {}
+    if chunk.get("lane"):
+        out["lane"] = {"lane": chunk["lane"], "lanes": chunk.get("lanes"),
+                       "slices": {k: {"names": v.get("names"), "sha256": v.get("sha256"), "cases": v.get("cases"),
+                                      "cases_sha256": v.get("cases_sha256")} for k, v in slices.items()}}
     verdicts: list = []
     mesh = sched = None
     secrets: list = []
@@ -355,8 +366,14 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
                 continue
             if s.port_range:
                 values["port_lo"], values["port_hi"] = str(s.port_range[0]), str(s.port_range[1])
+            sl = slices.get(s.name)
+            bad = ln.check_slice(root, s.name, sl) if sl is not None else ""
+            if bad:
+                out["suites"].append({"suite": s.name, "verdict": "error", "why": f"not run: {bad}"})
+                verdicts.append("error")
+                continue
             r = su.run(s, values, clock, work, root, env=env, strictness=strictness, state_work=work,
-                       secrets=secrets, on_start=arm)
+                       secrets=secrets, on_start=arm, slice_names=sl.get("names") if sl is not None else None)
             out["suites"].append(r)
             verdicts.append(r["verdict"])
             if r["verdict"] == "pass":
@@ -498,10 +515,15 @@ def run_case(case: dict, spec: dict, chunk: dict, clock: capped.MeshClock, work:
 
 
 def _evidence(work: Path, dirs: list, secrets) -> None:
-    """Every .log under `dirs`, redacted (the node tokens by value, any bearer by pattern), into <work>/evidence."""
+    """Every .log under `dirs`, redacted (the node tokens by value, any bearer by pattern), into <work>/evidence. A
+    suite's own `{work}/evidence/` (suites/<name>/evidence) is not: it is the lane's evidence artifact, never a log
+    copied beside the record."""
     ev = work / EVIDENCE
     for d in dirs:
         for p in sorted(Path(d).rglob("*.log")) if Path(d).is_dir() else []:
+            parts = p.relative_to(work).parts
+            if len(parts) > 3 and parts[0] == "suites" and parts[2] == ln.EVIDENCE_DIR:
+                continue
             rel = p.relative_to(work).as_posix().replace("/", "__")
             ev.mkdir(parents=True, exist_ok=True)
             text = p.read_text(encoding="utf-8", errors="replace")
@@ -509,12 +531,17 @@ def _evidence(work: Path, dirs: list, secrets) -> None:
 
 
 #: The providers this engine has of its own; a registered one (PROVIDERS) takes precedence.
-BUILTIN: dict[str, Callable] = {"mesh": native_provider}
+BUILTIN: dict[str, Callable] = {"mesh": native_provider, "suite": native_provider}
 
 
 def hold(kind: str, chunk: dict, clock: capped.MeshClock, work: Path) -> dict:
     """One mesh-holding job. A provider does the work; with none, `unimplemented` by name."""
     fn = PROVIDERS.get(kind) or BUILTIN.get(kind)
+    if kind == "suite" and (chunk.get("mode") != "suite" or not chunk.get("no_node") or not chunk.get("lane")):
+        clock.end("not a lane")
+        return _record(kind, "error", "a `suite` job runs one lane of a suite run that starts no node (resolve's "
+                                      "`lanes` output: mode suite, no_node, lane); this chunk is not one",
+                       {"chunk": chunk, "mesh": clock.as_record()})
     if fn is None:
         clock.end("no provider")
         return _record(kind, "unimplemented", UNIMPLEMENTED.get(kind, f"no provider is registered for a {kind} job"),
@@ -535,7 +562,7 @@ def hold(kind: str, chunk: dict, clock: capped.MeshClock, work: Path) -> dict:
 
 def main(argv: Optional[list] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--kind", choices=("gate", "mesh"), required=True)
+    ap.add_argument("--kind", choices=("gate", "mesh", "suite"), required=True)
     ap.add_argument("--chunk", default="{}")
     ap.add_argument("--target", default="")
     ap.add_argument("--records", default="records")
@@ -555,7 +582,7 @@ def main(argv: Optional[list] = None) -> int:
         name, line = "gate.json", f"gate: {doc['verdict']}" + (f" ({doc['failure']})" if doc["failure"] else "")
     else:
         chunk = json.loads(args.chunk or "{}")
-        clock = capped.MeshClock.from_env()
+        clock = capped.MeshClock.from_env(no_node=args.kind == "suite")
         doc = hold(args.kind, chunk, clock, Path(args.work))
         tag = ("roll" if chunk.get("mode") == "roll" else chunk.get("chunk")) or "all"
         tag = re.sub(r"[^A-Za-z0-9._-]+", "_", str(tag))[:60]      # an artifact path takes no `:` or `/`
@@ -563,7 +590,7 @@ def main(argv: Optional[list] = None) -> int:
         line = f"{args.kind} {tag}: {doc['verdict']}" + (f" ({doc['failure']})" if doc["failure"] else "") \
             + f"; {clock.summary()}"
         ev = Path(args.work) / EVIDENCE
-        if ev.is_dir():
+        if ev.is_dir() and args.kind != "suite":      # a lane's logs go in its evidence artifact, not its records
             shutil.copytree(ev, out / f"{args.kind}-{tag}-logs", dirs_exist_ok=True)
     (out / name).write_text(json.dumps(doc, indent=1, sort_keys=True, default=str) + "\n", encoding="utf-8")
     print(line)
