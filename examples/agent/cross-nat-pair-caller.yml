@@ -5,10 +5,10 @@
 #                                    -> workflow_dispatch with `server` (a tag, or wheel:<url>#sha256=<hex>)
 #   two jobs, one runner each, each its own NAT
 #                                    -> mode dial, no topology: two mesh chunks, node-a and node-b, a runner each
-#   contacts swapped through run artifacts (actions: read)
-#                                    -> the mailbox issue, with the named secret HARNESS_RENDEZVOUS_TOKEN below
-#                                       (Issues read and write on this repository only); contents: read is all the
-#                                       workflow asks for
+#   contacts swapped through run artifacts, uploaded by a step
+#                                    -> the harness's mailbox, which is also the run's own artifacts, written and
+#                                       read by the running process with the job's own credential. No secret, no
+#                                       token, and contents: read is all the workflow asks for
 #   nat_peer.py halves, the direct link within 300 s, the 2 s round trip, calls
 #                                    -> the agent's nat_peer as the suites `announce` and `meet`, one per node
 #   check_direct_links.py over both nodes' logs
@@ -28,5 +28,3 @@ jobs:
       spec: cross_nat_pair
       mode: dial
       server: ${{ inputs.server }}
-    secrets:
-      HARNESS_RENDEZVOUS_TOKEN: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN }}

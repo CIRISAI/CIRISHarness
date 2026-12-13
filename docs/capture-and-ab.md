@@ -410,10 +410,10 @@ device from one process instead.
 
 ### A scene across runners
 
-A scene whose beats drive two devices on two runners uses the mailbox, the barrier and the secret
-`HARNESS_RENDEZVOUS_TOKEN`, as a dial across runners does. The device of the first beat coordinates; each other
-device's leg is a worker that takes its own stills and clip. All of it, including why the token is a named secret
-and not `issues: write`, is in [cross-runner.md](cross-runner.md).
+A scene whose beats drive two devices on two runners uses the mailbox and the barrier, as a dial across runners
+does. It needs no secret: the mailbox is the run's own artifacts. The device of the first beat coordinates; each
+other device's leg is a worker that takes its own stills and clip. All of it is in
+[cross-runner.md](cross-runner.md).
 
 ## Clips
 
@@ -626,8 +626,18 @@ v0.5.1 (`capture: clips`, mode `run`):
 - **iOS:** a clip of one frame, 0.07 seconds, for a 74 second recording. The manifest said `pass`. The recorder
   returned before the simulator was recording. The consumer now waits for `simctl`'s "Recording started".
 
-Verification, the recorder's notes and the pace were built from that run (CIRISHarness#38). None of the three has
-run on a real runner yet:
+**The consumer's fixes held on a second run**, still at harness v0.5.1, the same day:
+<https://github.com/CIRISAI/CIRISClient/actions/runs/49136763004>. All five legs passed and all five left a clip:
+
+- **iOS:** 267 frames over 11.2 seconds, where the first run left one frame;
+- **Android:** the clip now opens on the first screen, before anything is answered;
+- **Linux, macOS, Windows:** an H.264 clip each, about 64 seconds and 320 frames, from a hash-pinned `ffmpeg` the
+  consumer installs on a filming leg.
+
+None of those runs was paced, so every clip is still a record of a run that is over in seconds.
+
+Verification, the recorder's notes and the pace were built from the first run (CIRISHarness#38). None of the three
+has run on a real runner yet:
 
 - the probe on a device's clip. Both sets of arguments were run by hand once, on a Mac, with `ffmpeg` 9.0 and
   `ffprobe` 9.1, over a test pattern `ffmpeg` generated, a two-frame clip and a file that is not a video. What

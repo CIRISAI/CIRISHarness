@@ -46,6 +46,11 @@ plant one; follow that pattern.
 
 - Do not rename or remove an input, an output or a job without a version bump and a changelog line.
 - Pin every third-party action to a full commit SHA with `# vX.Y.Z` after it.
+- This repository's own action, `.github/actions/runtime-env`, is taken by commit too
+  (`CIRISAI/CIRISHarness/.github/actions/runtime-env@<commit> # runtime-env`), because a called workflow cannot use
+  a `./` action of ours. To change it, commit the change, then in a second commit move the pin in every workflow
+  and the digest in `tests/test_artifact_mailbox.py`. A pinned commit must stay in `main`'s history: merge such a
+  pull request with a merge commit, never a squash or a rebase.
 - Never put `${{ }}` inside a `run:` block. Pass the value through `env:`.
 - Name every secret. Never `secrets: inherit`.
 

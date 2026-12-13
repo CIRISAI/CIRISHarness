@@ -356,11 +356,19 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     legs = platforms_of(inputs["platforms"])
     inputs = {**inputs, "capture": pick(inputs, spec, "capture", spec.get("capture"))}
     shots = capture_checks(inputs, spec, legs)
+    chosen: dict = {}
+
+    def mailbox() -> tuple:
+        """The run's mailbox, chosen once and only when the run goes across runners (crossrun.choose)."""
+        if not chosen:
+            kind, why = xr.choose(dict(env))
+            chosen.update(kind=kind, why=why)
+        return chosen["kind"], chosen["why"]
     pace = pace_checks(inputs, spec, legs, cap.minutes, run_steps or card_run_steps(cfg))
     cycles = cycle_checks(inputs, spec, legs, cap.minutes, pace)
     scene_out, scene_later = scene_checks(inputs, spec, legs, cap.minutes, scene_planner or sc.card_planner(cfg),
-                                          env)
-    dial_out, dial_later = dial_checks(inputs, spec, legs, dial_planner or xd.card_planner(cfg), env)
+                                          env, mailbox)
+    dial_out, dial_later = dial_checks(inputs, spec, legs, dial_planner or xd.card_planner(cfg), env, mailbox)
     spec_comps = spec.get("components") or {}
     specs = {n: pick(inputs, spec, n, spec_comps.get(n)) for n in comp.COMPONENTS}
     used = [] if mode not in MESH_MODES else [n for n in comp.COMPONENTS if n != "client" or legs]
@@ -443,6 +451,8 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         "unused_spec_keys": run_spec.unused(spec), "display_names": run_spec.display_names(spec),
         "strictness": inputs["strictness"], "capture": inputs["capture"], "evidence": inputs["evidence"],
         "roll_from": roll_from, "case": case, "ab": ab_plan, "scene": scene_out, "dial": dial_out,
+        # a run across runners: which mailbox it uses and why (crossrun.choose); None for every other run
+        "mailbox": dict(chosen) or None,
         "joint": jt.names(spec) if holds_mesh else [],
         "log_gate": gate.as_dict() if gate else None,
         "unimplemented": not_yet(inputs, no_node) + shots + scene_later + dial_later
@@ -657,8 +667,12 @@ def capture_checks(inputs: dict, spec: dict, legs: list) -> list[str]:
     return []
 
 
+def _mailbox_of(env: Optional[dict]):
+    return lambda: xr.choose(dict(env or {}))
+
+
 def scene_checks(inputs: dict, spec: dict, legs: list, minutes: int, planner,
-                 env: Optional[dict] = None) -> tuple[Optional[dict], list]:
+                 env: Optional[dict] = None, mailbox=None) -> tuple[Optional[dict], list]:
     """Mode `scene` (scene.py): planned from the cards here, so a beat they cannot give is refused before any node
     starts; its holds checked against the cap; and where it can run said: a leg drives one app, so a scene whose
     beats drive more than one device is `unimplemented` on legs (lanes across runners), and a scene with no leg has
@@ -681,11 +695,12 @@ def scene_checks(inputs: dict, spec: dict, legs: list, minutes: int, planner,
                      "`ciris-harness scene run --devices`)")
     elif len(driven) > 1:
         # across runners (crossrun.py): a coordinator leg and a worker leg per other device, through a mailbox
-        if str((env or {}).get(xr.SET_ENV, "")).lower() != "true":
-            later.append(f"mode scene across runners (its beats drive {driven}): unimplemented: {xr.NO_SECRET}")
+        kind, why = (mailbox or _mailbox_of(env))()
+        if kind is None:
+            later.append(f"mode scene across runners (its beats drive {driven}): unimplemented: {why}")
         else:
             try:
-                cross = xr.plan(spec, legs, driven, xr.run_id(env or {}))
+                cross = {**xr.plan(spec, legs, driven, xr.run_id(env or {})), "mailbox": kind}
             except xr.CrossError as e:
                 raise ResolveFailure(f"mode scene across runners: {e}") from None
             return ({"scene": sp.scene, "steps": len(sp.steps), "holds_s": sp.holds_s(), "beats": sp.lines(),
@@ -700,7 +715,7 @@ def scene_checks(inputs: dict, spec: dict, legs: list, minutes: int, planner,
             "devices": driven}, later
 
 
-def dial_checks(inputs: dict, spec: dict, legs: list, planner, env: Optional[dict] = None) -> tuple:
+def dial_checks(inputs: dict, spec: dict, legs: list, planner, env: Optional[dict] = None, mailbox=None) -> tuple:
     """Mode `dial` with no `topology` is a dial across runners (crossdial.py): every device on a runner of its own,
     apps on their legs and `platform: api` nodes on mesh chunks of their own, through the mailbox. Planned from the
     cards here when its devices name destinations, so a dial the cards cannot give is refused before anything
@@ -716,10 +731,11 @@ def dial_checks(inputs: dict, spec: dict, legs: list, planner, env: Optional[dic
         raise ResolveFailure(f"mode dial across runners: {e}") from None
     except cp.PlanError as e:
         raise ResolveFailure(f"mode dial across runners: the cards cannot plan it: {e}") from None
-    if str((env or {}).get(xr.SET_ENV, "")).lower() != "true":
-        return None, [f"mode dial across runners (devices {places}): unimplemented: {xr.NO_SECRET}"]
+    kind, why = (mailbox or _mailbox_of(env))()
+    if kind is None:
+        return None, [f"mode dial across runners (devices {places}): unimplemented: {why}"]
     try:
-        cross = xd.plan(spec, legs, env or {})
+        cross = {**xd.plan(spec, legs, env or {}), "mailbox": kind}
     except xd.DialAcross as e:
         raise ResolveFailure(f"mode dial across runners: {e}") from None
     return {"cross": cross, "devices": places, "plan": cross["plan"]}, []
@@ -793,6 +809,8 @@ def write_outputs(path: Path, out: dict) -> None:
         fh.write(f"joint={json.dumps(out['joint'], separators=(',', ':')) if out.get('joint') else ''}\n")
         cross = (out.get("scene") or {}).get("cross") or (out.get("dial") or {}).get("cross")
         fh.write(f"cross={json.dumps(cross, separators=(',', ':'), sort_keys=True) if cross else ''}\n")
+        # which mailbox a run across runners uses (`artifacts` or `issue`); empty for every other run
+        fh.write(f"mailbox={(cross or {}).get('mailbox') or ''}\n")
 
 
 def summary(out: dict) -> str:
@@ -852,6 +870,9 @@ def summary(out: dict) -> str:
         x = out["dial"]["cross"]
         lines.append(f"- dial across runners: {x['devices']} (coordinator {x['coordinator']}; "
                      + ("the cards plan it" if x["plan"] else "no destinations: the suites do the work") + ")")
+    if out.get("mailbox"):
+        m = out["mailbox"]
+        lines.append(f"- mailbox: {m['kind']}: {m['why']}" if m["kind"] else "- mailbox: none")
     if out.get("scene"):
         sc_ = out["scene"]
         lines.append(f"- scene `{sc_['scene']}`: {sc_['steps']} steps, holds {sc_['holds_s']} s; "

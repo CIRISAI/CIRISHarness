@@ -35,6 +35,34 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   - The hold and the wait stop at the mesh deadline. For that the leg now passes `--spec`, `--device` and
     `--clip-limit-s` to the first run of a spec with cycles also when nothing is captured, with `--capture none`.
   - `examples/agent/sleep_resume.yaml` is the agent's spec. docs/platform-legs.md has the contract.
+- A run across runners needs no token. The mailbox of a dial or scene across runners is now the
+  run's own artifacts, written and read by the running process with the credential every job already holds for
+  them (the one actions/upload-artifact uses). No secret, nothing a person creates or rotates, and a caller grants
+  nothing more than `contents: read`. docs/cross-runner.md has the whole of it.
+  - New module `artifact_mailbox` and command `ciris-harness mailbox` (`probe`, `place`, `sweep`). It calls GitHub's
+    results service as @actions/artifact does, with the standard library only. A message is one artifact,
+    `harness-mail-<box>.<place>.<number>.<key hash>`, kept one day and deleted by the verdict job.
+  - New action `.github/actions/runtime-env` (no dependencies): it returns the job's runtime credential as step
+    outputs, because the runner gives it to actions and not to `run:` steps. `harness.yml` takes it by commit and
+    hands the credential to four steps only: the probe in `resolve`, a node chunk's hold step, a leg's run step and
+    the sweep in `verdict`. They run only in a dial or a scene and cannot fail a job.
+  - `resolve` no longer answers `unimplemented` for a missing secret. A probe step asks whether the artifacts
+    answer; resolve takes them when they do, takes the issue mailbox when they do not and the caller passed
+    `HARNESS_RENDEZVOUS_TOKEN`, and otherwise says `unimplemented`, with why the artifacts did not answer. The
+    choice is in the resolve record (`resolved.mailbox`), its summary, a new output `mailbox`, and each place's
+    record (`cross.mailbox`).
+  - `HARNESS_RENDEZVOUS_TOKEN` stays as an optional fallback. A caller that passes it needs to change nothing, and
+    may stop passing it. The example callers no longer pass it.
+  - A mailbox says whether its writes are `durable`. On a durable one the barrier, the coordinator and the worker
+    say a thing once (GitHub allows a job 500 artifacts; the mailbox stops at 450, by name). On the others they
+    repeat a write as before.
+  - A mailbox that cannot be written or read is an `error` naming the call and the HTTP status, on a leg, on a node
+    chunk and from the `dial`, `worker` and `scene` commands (exit 75).
+  - The interface is internal to GitHub. `.github/workflows/mailbox-selftest.yml` runs it on real runners on every
+    push and every day: three operating systems, directly and through a called workflow, with `contents: read` and
+    no secret.
+  - Neither mailbox encrypts what travels, and the issue mailbox reads a comment whoever wrote it; the docs now say
+    both. The artifact mailbox takes writes only from the run's own jobs.
 - A clip that passes is watchable (CIRISHarness#38). CIRISClient's first filming run on five platforms passed a
   one-frame iOS clip, lost the reason three desktop recorders declined, and filmed 21 steps in 4.8 s.
   - **A clip is verified.** A probe reads each clip's own duration and frame count: `ffprobe` on the `PATH`, else
