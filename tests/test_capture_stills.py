@@ -112,6 +112,20 @@ def test_a_still_no_leg_can_take_is_refused_by_name(consumer, doc, platforms, wa
         go(consumer, spec=name, platforms=platforms, capture="stills", client="v0.5.9")
 
 
+def test_resolve_refuses_a_malformed_mask_or_floor_by_name_before_anything_runs(consumer):
+    bad = [{**SPEC["stills"][0], "mask": [{"x": 0.9, "y": 0, "w": 0.2, "h": 0.1, "why": "the clock"}]}]
+    name = spec_file(consumer, "masked", {**SPEC, "run": "masked", "stills": bad})
+    with pytest.raises(run_spec.SpecError, match=r"masked.yaml: stills\[0\] \(welcome\): mask\[0\] reaches past "
+                                                 r"the image \(x \+ w is 1.1, more than 1\)"):
+        go(consumer, spec=name, platforms="linux", capture="stills", client="v0.5.9")
+    name = spec_file(consumer, "floored", {**SPEC, "run": "floored", "stills_floor": {"frames": 9}})
+    with pytest.raises(run_spec.SpecError, match="stills_floor.frames is a whole number from 1"):
+        go(consumer, spec=name, platforms="linux", capture="stills", client="v0.5.9")
+    good = [{**SPEC["stills"][0], "mask": [{"x": 0, "y": 0, "w": 1, "h": 0.04, "why": "the clock"}]}]
+    name = spec_file(consumer, "ok", {**SPEC, "run": "ok", "stills": good, "stills_floor": {"frames": 3}})
+    assert not go(consumer, spec=name, platforms="linux", capture="stills", client="v0.5.9")["unimplemented"]
+
+
 def test_stills_with_no_leg_or_no_card_steps_are_unimplemented_by_name(consumer):
     out = go(consumer, spec="ux", capture="stills")
     assert any("capture='stills': unimplemented (stills and clips are taken on platform legs" in u for u in out["unimplemented"])
@@ -198,6 +212,10 @@ def test_the_first_run_s_camera_takes_only_the_leg_s_device_into_the_stills_dir(
     args = SimpleNamespace(record=str(tmp_path / "r.json"), stills_dir=str(tmp_path / "s"), capture="stills")
     cam = fr._camera(spec, args, "run", {"app": object()}, "app", only="app")
     assert cam.out == tmp_path / "s" and {m.device for m in cam.wanted} == {"app"}
+    assert (cam.frames, cam.interval_s) == (2, 0.4), "a spec that says nothing takes two frames 0.4 s apart"
+    quick = fr._camera({**spec, "stills_floor": {"frames": 1, "interval_s": 0}}, args, "run", {"app": object()},
+                       "app", only="app")
+    assert (quick.frames, quick.interval_s) == (1, 0.0)
     assert fr._camera(spec, args, "run", {}, "app", only="nobody") is None
     assert fr._camera(spec, SimpleNamespace(record=None, stills_dir=None, capture="none"), "run", {}, "app") is None
 

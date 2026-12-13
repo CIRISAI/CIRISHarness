@@ -9,12 +9,14 @@
       a: {platform: api, destination: new_id, display_name: "Maya"}
     stills:
       - {name: add_code_shown, device: a, after: 7}     # after step 7, or `end`
+      - {name: done, device: a, mask: [{x: 0, y: 0, w: 1, h: 0.04, why: "the status bar's clock"}]}
+    stills_floor: {frames: 2, interval_s: 0.4}          # the frames of each still (stills.py); frames: 1 is one
     schedule: []
 
 Validated strictly, like the manifest: an unknown key, a key of the wrong shape, or a still naming a device the spec
 does not have fails by name. Only what this engine USES is checked in depth (components, duration, schedule,
-devices, stills, capture, ab, the scene's beats/pace/content/media (scene.py), peer_churn.py's `scenario` and
-`known_red`, and `log_gate` (log_gate.py)); the rest of the schema (§2.3 and §7-8 of the requirements: faults,
+devices, stills, stills_floor, capture, ab, the scene's beats/pace/content/media (scene.py), peer_churn.py's
+`scenario` and `known_red`, and `log_gate` (log_gate.py)); the rest of the schema (§2.3 and §7-8 of the requirements: faults,
 model, budget, nodes,
 repeat, seed, outputs) is admitted by name so a spec written for a later engine is refused only for what is wrong,
 and a key this engine does not act on is listed in `unused()`.
@@ -44,11 +46,14 @@ KEYS = {
     "duration_minutes": "check",
     "schedule": "check", "repeat": "admit", "seed": "admit", "content": "check", "media": "check",
     "pace": "check", "beats": "check", "capture": "check", "ab": "check", "outputs": "admit", "stills": "check",
+    "stills_floor": "check",
     "fixture_out": "check", "nat": "check", "joint": "check", "nodes_at_once": "check",
 }
 DEVICE_KEYS = {"platform", "destination", "answers", "of", "mode", "texts", "bindings", "media", "window", "person",
                "display_name", "api"}
-STILL_KEYS = {"name", "device", "after", "caption"}
+STILL_KEYS = {"name", "device", "after", "caption", "mask"}
+#: A mask's `why` is shown on the comparison page: one line.
+MASK_WHY_MAX = 200
 COMPONENT_NAMES = ("server", "agent", "client", "edge")
 #: The `capture` values (capture.VALUES; the input's, which the spec may set when the input is left at none).
 CAPTURE_VALUES = ("none", "stills", "clips", "marketing")
@@ -132,6 +137,7 @@ def validate(doc, where: str = "run spec") -> dict:
         if "display_name" in body:
             _display_name(where, d, body["display_name"])
     _stills(where, doc.get("stills"), devices)
+    _stills_floor(where, doc)
     from ciris_harness import scene  # noqa: PLC0415
     try:
         scene.validate(doc, where)
@@ -244,6 +250,61 @@ def _stills(where: str, stills, devices: dict) -> None:
         if not (after == "end" or (isinstance(after, int) and not isinstance(after, bool) and after >= 1)):
             raise SpecError(f"{where}: stills[{i}] ({name}): `after` is a step number (1 or more) or `end`, "
                             f"not {after!r}")
+        if "mask" in s:
+            _mask(f"{where}: stills[{i}] ({name})", s["mask"])
+
+
+def _number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) != float("inf")
+
+
+def _mask(where: str, mask) -> None:
+    """A still's `mask`: at most MASK_MAX rectangles {x, y, w, h, why}, in fractions of the image, each with an
+    area, inside the image, and saying why it is not compared."""
+    from ciris_harness import stills as st  # noqa: PLC0415
+    if not isinstance(mask, list):
+        raise SpecError(f"{where}: `mask` is a list of {{x, y, w, h, why}}, not {mask!r}")
+    if len(mask) > st.MASK_MAX:
+        raise SpecError(f"{where}: `mask` has {len(mask)} rectangles; at most {st.MASK_MAX}")
+    for j, m in enumerate(mask):
+        if not isinstance(m, dict):
+            raise SpecError(f"{where}: mask[{j}] is a mapping {{x, y, w, h, why}}, not {m!r}")
+        bad = sorted(set(m) - set(st.MASK_KEYS))
+        if bad:
+            raise SpecError(f"{where}: mask[{j}]: unknown member(s) {bad}; a mask has {list(st.MASK_KEYS)}")
+        for k in ("x", "y", "w", "h"):
+            if not _number(m.get(k)) or not 0 <= m[k] <= 1:
+                raise SpecError(f"{where}: mask[{j}]: `{k}` is a fraction of the image from 0 to 1, not "
+                                f"{m.get(k)!r}")
+        if m["w"] == 0 or m["h"] == 0:
+            raise SpecError(f"{where}: mask[{j}] has no area (w {m['w']!r}, h {m['h']!r})")
+        for k, size in (("x", "w"), ("y", "h")):
+            if m[k] + m[size] > 1 + 1e-9:
+                raise SpecError(f"{where}: mask[{j}] reaches past the image ({k} + {size} is "
+                                f"{round(m[k] + m[size], 6)!r}, more than 1)")
+        why = m.get("why")
+        if not isinstance(why, str) or not why.strip():
+            raise SpecError(f"{where}: mask[{j}]: `why` says what is masked (a non-empty string), not {why!r}")
+        if len(why) > MASK_WHY_MAX or any(ord(ch) < 32 or ord(ch) == 127 for ch in why):
+            raise SpecError(f"{where}: mask[{j}]: `why` is one line of at most {MASK_WHY_MAX} characters")
+
+
+def _stills_floor(where: str, doc: dict) -> None:
+    """`stills_floor: {frames, interval_s}`: how many frames each still takes and the seconds between them."""
+    from ciris_harness import stills as st  # noqa: PLC0415
+    if "stills_floor" not in doc:
+        return
+    v = doc["stills_floor"]
+    if not isinstance(v, dict) or set(v) - set(st.FLOOR_DEFAULT):
+        raise SpecError(f"{where}: `stills_floor` is {{frames, interval_s}}, not {v!r}")
+    n = v.get("frames", st.FLOOR_DEFAULT["frames"])
+    if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= st.FLOOR_FRAMES_MAX:
+        raise SpecError(f"{where}: stills_floor.frames is a whole number from 1 (no noise floor) to "
+                        f"{st.FLOOR_FRAMES_MAX}, not {n!r}")
+    t = v.get("interval_s", st.FLOOR_DEFAULT["interval_s"])
+    if not _number(t) or not 0 <= t <= st.FLOOR_INTERVAL_MAX_S:
+        raise SpecError(f"{where}: stills_floor.interval_s is seconds from 0 to {st.FLOOR_INTERVAL_MAX_S:g}, not "
+                        f"{t!r}")
 
 
 def unused(doc: dict) -> list[str]:

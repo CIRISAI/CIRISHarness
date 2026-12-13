@@ -1,14 +1,18 @@
 """A/B: the same run spec run twice per platform, arm A (the `client` input) and arm B, against the same server and
 the same seed; each arm's record kept; one comparison record and one static page with the arms side by side.
 
-    ab: sha:1a2b3c4d                                    # arm B's client: any form `client` takes
+    ab: sha:1a2b3c4d                                    # arm B's client: any form `client` takes, or `aa`
     ab_variant: CIRIS_VARIANT_LAYOUT=cards CIRIS_VARIANT_ONBOARDING=short   # and/or arm B's variant
     ciris-harness ab compare --records records --capture capture --out ab --into records
 
 THE ARMS. Arm A is the run as asked. Arm B is the same spec, mode, target, server, agent and seed, with the client
 `ab` names (resolved like `client`: pin, vX.Y.Z, preview-<tag>, sha:<commit>) and the environment `ab_variant`
 names. Either may be left out, not both; an arm B that resolves to arm A (the same client and no variant) is
-refused, because a comparison of a thing with itself says nothing. The run spec may set both, as
+refused, because a comparison of a thing with itself says nothing, unless it is asked for by name: `ab: aa` is
+arm A's client twice with no variant (an A/A run). Its record and page are labelled A/A, and every difference in it
+is noise between two runs of the same thing. An `ab: aa` input over a spec that names a variant sets the spec's
+variant aside and says so (the plan's `variant_set_aside`); `aa` with a variant beside it is refused. The run spec
+may set both, as
 `ab: {client: <spec>, variant: "CIRIS_VARIANT_X=y ..."}`, for an input left empty.
 
 HOW ARM B'S CLIENT GETS BUILT. Each arm is its own platform leg, a matrix entry of its own (`android-a`,
@@ -32,13 +36,22 @@ planning). Per moment of the run spec's stills: both stills' sha256, whether the
 that differ when an image library (Pillow) can be imported, `null` otherwise, saying why. A still missing from an arm
 is named: which arm, and the manifest's reason.
 
+NOISE AND CHANGE (CIRISHarness#28; stills.py takes the frames). Each arm's still has a noise floor: the share of
+pixels by which a second frame of the same arm, taken a moment later, differs from it. The moment's `floor` is the
+larger of the two arms' floors, and `beyond_noise` is true when `pixel_diff` is more than NOISE_MARGIN times the
+floor, false when it is not (or when no compared pixel differs), and null when the figure or either arm's floor is
+unknown. A manifest from before there were frames has `floor: null`, `floor_why: no second frame`, and compares as
+it did. The moment's masks (the spec's `mask` on the still) are left out of every figure and are in the record and
+on the page.
+
 THE VERDICT is the worse of the two arms. An arm that failed does not hide the other: both are in the record and on
 the page. An arm with no record, or no stills manifest when stills were asked for, is an `error` by name. That the
 arms look different is never a failure: telling them apart is what the comparison is for.
 
 THE PAGE (`index.html`): one self-contained file. No external assets (the stills are embedded up to EMBED_MAX_BYTES;
 past that they are linked beside it, and the page says so). Readable on a phone. Light and dark follow the reader's
-setting.
+setting. A moment reads "identical", "differs: 18.30% of pixels (noise floor 0.20%)", or "4.43% of pixels, within
+the noise floor (4.60%)"; its masks are drawn on both stills and listed with their reasons.
 """
 
 from __future__ import annotations
@@ -48,7 +61,6 @@ import base64
 import difflib
 import hashlib
 import html
-import importlib
 import json
 import re
 import sys
@@ -58,6 +70,7 @@ from typing import Optional
 
 from ciris_harness import capped
 from ciris_harness import capture as cap
+from ciris_harness import stills as st
 
 ARMS = ("a", "b")
 #: CIRIS_VARIANT_<NAME>=<value>: an upper-case name, a value of safe characters (it reaches a job's environment).
@@ -70,6 +83,13 @@ EMBED_MAX_BYTES = 40 * 1024 * 1024
 #: The hash-pinned requirements file the verdict job installs Pillow from (`ab pillow-requirements` prints it).
 PILLOW_REQUIREMENTS = Path(__file__).with_name("pillow-requirements.txt")
 RECORD = "ab-comparison.json"
+#: The `ab` value that asks for an A/A run: arm B is arm A's client, with no variant.
+AA = "aa"
+#: `beyond_noise` is true when a moment's pixel_diff is more than this many times its noise floor.
+NOISE_MARGIN = 1.5
+NOISE_RULE = (f"beyond_noise is true when pixel_diff is more than {NOISE_MARGIN:g} times the floor (the larger of "
+              "the two arms' within-arm floors), false when it is not or when no compared pixel differs, and null "
+              "when pixel_diff or either arm's floor is unknown")
 PAGE = "index.html"
 WORST = ("error", "fail", "unimplemented", "pass")
 
@@ -140,17 +160,27 @@ def arms(inputs: dict, spec: dict, legs: list, minutes: int, client_a: dict, res
     variant = parse_variant(inputs.get("ab_variant")) if inputs.get("ab_variant") else spec_variant
     if not client_spec and not variant:
         raise AbError("ab: arm B needs `ab` (a client) or `ab_variant` (CIRIS_VARIANT_<NAME>=<value> pairs)")
+    aa, set_aside = client_spec == AA, {}
+    if aa and variant:
+        # a variant given where `aa` was (both inputs, or both in the spec) contradicts it; an `ab: aa` input over
+        # a spec that names a variant is the same spec run as A/A, and the plan says what it set aside
+        if inputs.get("ab_variant") or not inputs.get("ab"):
+            raise AbError(f"ab: `{AA}` is arm A twice, to measure the noise between two runs; it takes no variant "
+                          f"({' '.join(f'{k}={v}' for k, v in variant.items())})")
+        set_aside, variant = variant, {}
     if not legs:
         raise AbError("ab: the arms are clients, run on platform legs; this run has no `platforms`")
     if inputs["mode"] not in AB_MODES:
         raise AbError(f"ab compares card runs (modes {list(AB_MODES)}), not mode {inputs['mode']}")
     if minutes > capped.CAP_MINUTES:           # resolve clamps first; this holds the plan to the per-mesh cap
         raise AbError(f"ab: an arm holds its mesh {minutes} min, more than the {capped.CAP_MINUTES}-minute cap")
-    client_b = resolve_b(client_spec) if client_spec else dict(client_a)
-    if same_client(client_a, client_b) and not variant:
+    client_b = resolve_b(client_spec) if client_spec and not aa else dict(client_a)
+    if same_client(client_a, client_b) and not variant and not aa:
         raise AbError(f"ab: arm B is arm A (client {client_b.get('spec')!r} resolves to the same "
-                      f"{client_b.get('version') or client_b.get('commit')}, and no variant); nothing to compare")
-    return {"seed": seed, "minutes_per_arm": minutes, "mesh_minutes": 2 * minutes * len(legs),
+                      f"{client_b.get('version') or client_b.get('commit')}, and no variant); nothing to compare "
+                      f"(`ab: {AA}` asks for that on purpose, to measure the noise between two runs)")
+    return {"seed": seed, "minutes_per_arm": minutes, "mesh_minutes": 2 * minutes * len(legs), "aa": aa,
+            **({"variant_set_aside": set_aside} if aa else {}),
             "arms": {"a": {"client": client_a, "variant": {}}, "b": {"client": client_b, "variant": variant}}}
 
 
@@ -245,31 +275,28 @@ def _manifest(arm: dict) -> Optional[dict]:
     return _load(cap / "stills" / "manifest.json") if cap else None
 
 
-def _image_lib():
-    """Pillow, when it can be imported (optional; never a dependency of this package)."""
-    try:
-        img, chops = importlib.import_module("PIL.Image"), importlib.import_module("PIL.ImageChops")
-        return img, chops, f"Pillow {getattr(importlib.import_module('PIL'), '__version__', '?')}"
-    except Exception:  # noqa: BLE001 — absent or broken, either way there is no figure
+#: The pixel figures are stills.py's, so the camera, the contact sheet and this comparison compute them one way.
+pixel_difference = st.pixel_difference
+
+
+def _masks(rows) -> list:
+    """The masks either arm's manifest names for a moment, each once: what one arm was told not to compare is
+    not compared."""
+    out: list = []
+    for s in rows:
+        for m in (s or {}).get("mask") or []:
+            if m not in out:
+                out.append(m)
+    return out
+
+
+def beyond_noise(pixel_diff: Optional[float], floor: Optional[float]) -> Optional[bool]:
+    """NOISE_RULE."""
+    if pixel_diff == 0:
+        return False
+    if pixel_diff is None or floor is None:
         return None
-
-
-def pixel_difference(a: Path, b: Path, lib=None) -> tuple[Optional[float], str]:
-    """(share of pixels that differ in any channel, 0..1, or None; why None)."""
-    lib = lib if lib is not None else _image_lib()
-    if not lib:
-        return None, "no image library (Pillow) could be imported where the comparison ran"
-    img, chops, _ = lib
-    try:
-        ia, ib = img.open(a).convert("RGBA"), img.open(b).convert("RGBA")
-    except Exception as e:  # noqa: BLE001
-        return None, f"a still could not be decoded ({type(e).__name__}: {e})"
-    if ia.size != ib.size:
-        return None, f"the stills are different sizes ({ia.size[0]}x{ia.size[1]} and {ib.size[0]}x{ib.size[1]})"
-    diff = chops.difference(ia, ib).convert("L")
-    hist = diff.histogram()
-    total = ia.size[0] * ia.size[1]
-    return (round((total - hist[0]) / total, 6) if total else 0.0), ""
+    return pixel_diff > NOISE_MARGIN * floor
 
 
 def compare_platform(platform: str, by_arm: dict, stills_wanted: bool, lib=None) -> dict:
@@ -294,26 +321,40 @@ def compare_platform(platform: str, by_arm: dict, stills_wanted: bool, lib=None)
     for name, device in keys:
         row = {"name": name, "device": device}
         missing = []
-        for arm, rows in (("a", ma), ("b", mb)):
-            s = next((x for x in rows if (x["name"], x["device"]) == (name, device)), None)
+        found = {arm: next((x for x in rows if (x["name"], x["device"]) == (name, device)), None)
+                 for arm, rows in (("a", ma), ("b", mb))}
+        row["mask"] = _masks(found.values())
+        for arm in ARMS:
+            s = found[arm]
             ok = s is not None and s.get("status") == "pass" and s.get("path")
             row[arm] = {"sha256": s.get("sha256") if s else None, "status": s.get("status") if s else "missing",
                         "why": (s.get("why") if s else f"arm {arm}'s manifest has no such moment"),
                         "caption": (s or {}).get("caption", ""), "step": (s or {}).get("step"),
-                        "file": str(by_arm[arm]["capture"] / "stills" / s["path"]) if ok else None}
+                        "file": str(by_arm[arm]["capture"] / "stills" / s["path"]) if ok else None,
+                        "frames": 1 + len(s.get("frames") or []) if ok else 0,
+                        "quiet": (s or {}).get("quiet"), "quiet_why": (s or {}).get("quiet_why", "")}
+            # the floor is computed here, where the image library is, over the moment's masks from both arms
+            row[arm]["floor"], row[arm]["floor_why"] = (
+                st.floor_of({**s, "mask": row["mask"]}, by_arm[arm]["capture"] / "stills", lib) if ok
+                else (None, "the still is missing"))
             if not ok:
                 missing.append(arm)
+        unknown = [x for x in ARMS if row[x]["floor"] is None]
+        row["floor"] = None if unknown else max(row[x]["floor"] for x in ARMS)
+        row["floor_why"] = "; ".join(f"arm {x}: {row[x]['floor_why']}" for x in unknown)
         if missing:
-            row.update(differ=None, pixel_diff=None,
+            row.update(differ=None, pixel_diff=None, beyond_noise=None,
                        why="missing in arm " + " and ".join(missing) + ": " + "; ".join(
                            f"{x}: {row[x]['status']} ({row[x]['why']})" for x in missing))
         else:
             row["differ"] = row["a"]["sha256"] != row["b"]["sha256"]
             if row["differ"]:
-                row["pixel_diff"], why = pixel_difference(Path(row["a"]["file"]), Path(row["b"]["file"]), lib)
+                row["pixel_diff"], why = pixel_difference(Path(row["a"]["file"]), Path(row["b"]["file"]), lib,
+                                                          row["mask"])
             else:
                 row["pixel_diff"], why = 0.0, ""
             row["why"] = why
+            row["beyond_noise"] = beyond_noise(row["pixel_diff"], row["floor"])
         moments.append(row)
     verdict = worst([arms_out[x]["verdict"] for x in ARMS] + (["error"] if problems else []))
     return {"platform": platform, "verdict": verdict, "problems": problems, "arms": arms_out,
@@ -322,7 +363,7 @@ def compare_platform(platform: str, by_arm: dict, stills_wanted: bool, lib=None)
 
 def compare(found: dict, stills_wanted: bool = True, plan: Optional[dict] = None, lib=None) -> dict:
     """The comparison record over `discover()`'s result. `plan` is resolve's `ab` (the arms as asked)."""
-    lib = lib if lib is not None else _image_lib()
+    lib = lib if lib is not None else st.image_lib()
     plats = {p: compare_platform(p, found[p], stills_wanted, lib) for p in sorted(found)}
     if not plats:
         verdict, why = "error", "no arm of the A/B run left a platform record"
@@ -333,10 +374,24 @@ def compare(found: dict, stills_wanted: bool = True, plan: Optional[dict] = None
                                                                if v["arms"][a]["verdict"] != "pass"])
                         for p, v in plats.items() if v["verdict"] != "pass") or None
     return {"command": "ab", "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "verdict": verdict,
-            "ok": verdict == "pass", "failure": why, "plan": plan,
+            "ok": verdict == "pass", "failure": why, "plan": plan, "aa": bool((plan or {}).get("aa")),
             "pixel_diff": {"library": lib[2] if lib else None,
                            "why": "" if lib else "no image library (Pillow) could be imported; each figure is null"},
+            "noise": {"margin": NOISE_MARGIN, "rule": NOISE_RULE},
             "platforms": plats}
+
+
+def noise_counts(doc: dict) -> dict:
+    """How many moments both arms reached fall on each side of the noise floor: {identical, within, beyond,
+    unknown}. `unknown` is a moment that differs and has no figure or no floor to read it against."""
+    out = {"identical": 0, "within": 0, "beyond": 0, "unknown": 0}
+    for v in doc["platforms"].values():
+        for m in v["moments"]:
+            if m["differ"] is None:
+                continue
+            out["identical" if not m["differ"] else "unknown" if m["beyond_noise"] is None
+                else "beyond" if m["beyond_noise"] else "within"] += 1
+    return out
 
 
 # ─── the page ────────────────────────────────────────────────────────────────
@@ -358,6 +413,8 @@ border-radius:8px;padding:6px;min-width:0}.cell img{width:100%;height:auto;displ
 .miss{display:flex;align-items:center;justify-content:center;min-height:120px;color:var(--err);text-align:center;
 font-size:.85rem;padding:8px}.meta{font-size:.78rem;color:var(--muted);word-break:break-all;margin-top:4px}
 .moment{margin:1rem 0 1.4rem}.tag{font-size:.82rem}.same{color:var(--same)}.differ{color:var(--diff)}
+.shot{position:relative}.mask{position:absolute;border:2px dashed var(--diff);background:repeating-linear-gradient(
+45deg,transparent 0 6px,var(--diff) 6px 7px);opacity:.75}
 pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px;overflow-x:auto;font-size:.8rem}
 .scroll{overflow-x:auto}
 """
@@ -371,18 +428,59 @@ def _badge(v: str) -> str:
     return f'<span class="badge {_e(v)}">{_e(str(v).upper())}</span>'
 
 
-def _img(file: Optional[str], out_dir: Path, budget: list) -> str:
+def _pct(share: float) -> str:
+    return _e(st.percent(share))
+
+
+def mask_overlay(mask) -> str:
+    """The masks drawn over a still: one box each, placed by the same fractions the figures leave out."""
+    return "".join(f'<span class="mask" title="{_e(m.get("why"))}" style="left:{float(m["x"]) * 100:.4g}%;'
+                   f'top:{float(m["y"]) * 100:.4g}%;width:{float(m["w"]) * 100:.4g}%;'
+                   f'height:{float(m["h"]) * 100:.4g}%"></span>' for m in mask or [])
+
+
+def mask_list(mask) -> str:
+    """The masks in words, so a reader knows what was not compared and why."""
+    if not mask:
+        return ""
+    return (f"Not compared ({len(mask)} masked region{'s' if len(mask) != 1 else ''}): " + "; ".join(
+        f"{_e(m.get('why'))} (x {m['x']:g}, y {m['y']:g}, w {m['w']:g}, h {m['h']:g})" for m in mask) + ".")
+
+
+def moment_tag(m: dict) -> str:
+    """What a moment's heading says: identical, a difference read against the noise floor, or why there is none."""
+    if m["differ"] is None:
+        return f'<span class="error">{_e(m["why"])}</span>'
+    if not m["differ"]:
+        return '<span class="same">identical</span>'
+    if m["pixel_diff"] is None:
+        return f'<span class="differ">differs: {_e(m["why"])}</span>'
+    fig = f"{_pct(m['pixel_diff'])} of pixels"
+    if m["pixel_diff"] == 0:
+        return ('<span class="same">the files differ, and no compared pixel does'
+                + (" (the difference is under a mask)" if m.get("mask") else "") + "</span>")
+    if m.get("floor") is None:
+        return (f'<span class="differ">differs: {fig} (noise floor unknown: '
+                f'{_e(m.get("floor_why") or st.NO_SECOND_FRAME)})</span>')
+    if m.get("beyond_noise"):
+        return f'<span class="differ">differs: {fig} (noise floor {_pct(m["floor"])})</span>'
+    return f'<span class="same">{fig}, within the noise floor ({_pct(m["floor"])})</span>'
+
+
+def _img(file: Optional[str], out_dir: Path, budget: list, mask=()) -> str:
     if not file or not Path(file).is_file():
         return ""
     data = Path(file).read_bytes()
     if budget[0] + len(data) <= EMBED_MAX_BYTES:
         budget[0] += len(data)
-        return f'<img alt="" src="data:image/png;base64,{base64.b64encode(data).decode("ascii")}">'
-    rel = Path("stills") / hashlib.sha256(data).hexdigest()[:16] / Path(file).name
-    (out_dir / rel).parent.mkdir(parents=True, exist_ok=True)
-    (out_dir / rel).write_bytes(data)
-    budget[1] += 1
-    return f'<img alt="" src="{_e(rel.as_posix())}">'
+        src = f"data:image/png;base64,{base64.b64encode(data).decode('ascii')}"
+    else:
+        rel = Path("stills") / hashlib.sha256(data).hexdigest()[:16] / Path(file).name
+        (out_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+        (out_dir / rel).write_bytes(data)
+        budget[1] += 1
+        src = _e(rel.as_posix())
+    return f'<div class="shot"><img alt="" src="{src}">{mask_overlay(mask)}</div>'
 
 
 def _client(c: Optional[dict]) -> str:
@@ -394,10 +492,14 @@ def page(doc: dict, out_dir: Path) -> str:
     budget = [0, 0]
     plan = doc.get("plan") or {}
     arms = plan.get("arms") or {}
+    kind = "A/A" if doc.get("aa") else "A/B"
     parts = ["<!doctype html><html lang=en><head><meta charset=utf-8>",
              '<meta name=viewport content="width=device-width,initial-scale=1">',
-             f"<title>A/B comparison</title><style>{CSS}</style></head><body><main>",
-             f"<h1>A/B comparison {_badge(doc['verdict'])}</h1>"]
+             f"<title>{kind} comparison</title><style>{CSS}</style></head><body><main>",
+             f"<h1>{kind} comparison {_badge(doc['verdict'])}</h1>"]
+    if doc.get("aa"):
+        parts.append("<p>An A/A run: both arms are the same client with no variant. Every difference on this page "
+                     "is noise between two runs of the same thing.</p>")
     if doc.get("failure"):
         parts.append(f"<p>{_e(doc['failure'])}</p>")
     parts.append("<table><tr><th>arm</th><th>client</th><th>variant</th></tr>")
@@ -408,6 +510,11 @@ def page(doc: dict, out_dir: Path) -> str:
     parts.append("</table>")
     parts.append(f"<p>Seed {_e(plan.get('seed'))}; {_e(plan.get('minutes_per_arm'))} min of mesh per arm. Pixel "
                  f"difference: {_e(doc['pixel_diff']['library'] or doc['pixel_diff']['why'])}.</p>")
+    parts.append("<p>Each still's noise floor is the share of pixels by which a second frame of the same arm, taken "
+                 "a moment later, differs from it; a moment's floor is the larger of its two arms'. A difference "
+                 f"counts as beyond noise when it is more than {NOISE_MARGIN:g} times the floor. The floor catches "
+                 "a blinking caret or a running animation. It does not catch a slow fade or a difference in the "
+                 "data the two arms drew.</p>")
     for p, v in doc["platforms"].items():
         parts.append(f"<h2>{_e(p)} {_badge(v['verdict'])}</h2>")
         for prob in v["problems"]:
@@ -432,22 +539,19 @@ def page(doc: dict, out_dir: Path) -> str:
         if v["moments"]:
             parts.append("<h3>Moments</h3>")
         for m in v["moments"]:
-            if m["differ"] is None:
-                tag = f'<span class="error">{_e(m["why"])}</span>'
-            elif m["differ"]:
-                fig = f"{m['pixel_diff'] * 100:.2f}% of pixels" if m["pixel_diff"] is not None else _e(m["why"])
-                tag = f'<span class="differ">differs: {fig}</span>'
-            else:
-                tag = '<span class="same">identical</span>'
             cap = m["a"].get("caption") or m["b"].get("caption")
-            parts.append(f'<div class="moment"><h3>{_e(m["name"])} <span class="tag">({_e(m["device"])}) {tag}'
-                         f"</span></h3>" + (f"<p>{_e(cap)}</p>" if cap else "") + '<div class="pair">')
+            parts.append(f'<div class="moment"><h3>{_e(m["name"])} <span class="tag">({_e(m["device"])}) '
+                         f"{moment_tag(m)}</span></h3>" + (f"<p>{_e(cap)}</p>" if cap else "")
+                         + (f"<p>{mask_list(m.get('mask'))}</p>" if m.get("mask") else "") + '<div class="pair">')
             for a in ARMS:
                 s = m[a]
-                body = _img(s.get("file"), out_dir, budget) or (
+                body = _img(s.get("file"), out_dir, budget, m.get("mask")) or (
                     f'<div class="miss">arm {a.upper()}: {_e(s["status"])}<br>{_e(s["why"])}</div>')
+                floor = ("" if not s.get("file") else f" · noise floor {_pct(s['floor'])}"
+                         if s.get("floor") is not None else f" · no noise floor ({_e(s.get('floor_why'))})")
+                quiet = f" · quiet: error ({_e(s.get('quiet_why'))})" if s.get("quiet") == "error" else ""
                 parts.append(f'<div class="cell"><strong>{a.upper()}</strong>{body}<div class="meta">step '
-                             f"{_e(s.get('step'))} · {_e((s.get('sha256') or '-')[:16])}</div></div>")
+                             f"{_e(s.get('step'))} · {_e((s.get('sha256') or '-')[:16])}{floor}{quiet}</div></div>")
             parts.append("</div></div>")
     if budget[1]:
         parts.append(f"<p>{budget[1]} still(s) past the page's {EMBED_MAX_BYTES // (1024 * 1024)} MB embedding "
@@ -491,10 +595,13 @@ def main(argv: Optional[list] = None) -> int:
     stills_wanted = not args.no_stills and "stills" in cap.parts(resolved.get("capture") or "none")
     doc = compare(discover(Path(args.records), Path(args.capture)), stills_wanted, resolved.get("ab"))
     rec, pg = write(doc, Path(args.out), Path(args.into) if args.into else None)
-    line = f"A/B: {doc['verdict']}" + (f" ({doc['failure']})" if doc["failure"] else "") + f"; page {pg}"
+    kind, n = "A/A" if doc["aa"] else "A/B", noise_counts(doc)
+    line = (f"{kind}: {doc['verdict']}" + (f" ({doc['failure']})" if doc["failure"] else "")
+            + f"; moments: {n['identical']} identical, {n['within']} within the noise floor, {n['beyond']} beyond "
+            f"it, {n['unknown']} that differ with no floor to read them against; page {pg}")
     if args.summary:
         with Path(args.summary).open("a", encoding="utf-8") as fh:
-            fh.write("## harness: A/B\n\n" + line + "\n")
+            fh.write(f"## harness: {kind}\n\n" + line + "\n")
     print(line, file=sys.stderr if doc["verdict"] != "pass" else sys.stdout)
     return 0
 

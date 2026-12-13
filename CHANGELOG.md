@@ -5,6 +5,32 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- A noise floor, masks and a quiet hook, so a pixel difference can be told from a change (CIRISHarness#28). The
+  first real A/B run compared two arms that draw the same thing and reported 4.43% of pixels differing at one moment.
+  - **Each still now takes a second frame by default, 0.4 s after the first.** This is the one change for a spec
+    that sets nothing new: every still holds the run 0.4 s longer and leaves `<moment>/<device>.frame2.png` beside
+    it in the capture artifact. `stills_floor: {frames: 1}` in the run spec turns it off. `stills_floor` is
+    `{frames: 1 to 4, interval_s: 0 to 2}`, default `{frames: 2, interval_s: 0.4}`; anything else is refused by name.
+  - The stills manifest gains, per still: `frames` (the later frames, each `{path, sha256}`), `floor` (the largest
+    share of pixels by which a later frame differs from the still; `null` with `floor_why` when it cannot be
+    computed, as when the frames differ and Pillow is not installed on the leg), `mask`, `quiet` and `quiet_why`. A
+    later frame that cannot be taken leaves the still as it is.
+  - `ab compare` computes each arm's floor from its frames and gives, per moment, `floor` (the larger of the two
+    arms'), `floor_why` and `beyond_noise`: true when `pixel_diff` is more than 1.5 times the floor, false when it
+    is not or when no compared pixel differs, null when either is unknown. The record's `noise` member states the
+    margin and the rule. The page says "differs: 18.30% of pixels (noise floor 0.20%)" or "4.43% of pixels, within
+    the noise floor (4.60%)", and the step summary counts the moments on each side. A capture from before there
+    were frames compares as it did, with `floor: null` and `floor_why` "no second frame" for each arm. The floor
+    catches a caret or a running animation, not a slow fade or a difference in data; docs/capture-and-ab.md says so.
+  - A still may name `mask: [{x, y, w, h, why}]`, up to 8 rectangles in fractions of the image, left out of every
+    pixel figure and drawn and listed on the A/B page and the contact sheet. A malformed mask is refused by name.
+  - A host may register `quiet(device, screen) -> restore`, called before a still's frames and undone after them.
+    Without it the manifest says `quiet: "absent"`. If it raises, the still is taken and the manifest has the text.
+  - `ab: aa` runs arm A's client in both arms with no variant, to measure the noise between two runs. The plan, the
+    record (`aa`) and the page are labelled A/A. As an input over a spec that names a variant it sets that variant
+    aside and says so. `ab: pin` and the like are still refused as "arm B is arm A".
+  - `capture sheet` shows each still's floor, masks and a quiet hook that broke.
+  - examples/client/ux_refactor_ab.yaml shows a mask and the floor setting.
 - The scrub marker is `harness-scrubbed.json`, no longer a hidden file, so upload-artifact (which leaves hidden files out by default) ships it with the evidence and a reader can see that the evidence was scrubbed and what the scrub did (RATCHET run 49062083107).
 
 ## 0.7.2 (2026-12-12)

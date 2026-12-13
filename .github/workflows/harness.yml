@@ -129,7 +129,7 @@ on:
         type: choice
         default: none
         options: [none, stills, clips, marketing]
-      ab:                {type: string,  default: "", description: "A/B arm B for the client"}
+      ab:                {type: string,  default: "", description: "A/B arm B for the client, or aa: arm A twice"}
       ab_variant:        {type: string,  default: "", description: "CIRIS_VARIANT_<NAME>=<value> pairs for arm B"}
 
 permissions:

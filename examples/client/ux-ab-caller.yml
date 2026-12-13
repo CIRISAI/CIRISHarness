@@ -4,7 +4,7 @@ name: ux-refactor-ab (harness)
 on:
   workflow_dispatch:
     inputs:
-      arm_b:     {type: string, required: true, description: "arm B's client: sha:<commit>, preview-<tag> or vX.Y.Z"}
+      arm_b:     {type: string, required: true, description: "arm B's client: sha:<commit>, preview-<tag>, vX.Y.Z, or aa (arm A twice, to measure noise)"}
       platforms: {type: string, default: "android ios linux", description: "the legs; each runs twice"}
 jobs:
   ab:
