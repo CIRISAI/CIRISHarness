@@ -3,24 +3,8 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## 0.6.0 (2026-12-12)
+## 0.6.1 (2026-12-12)
 
-- Manifest member `cards_bundle: {repo, version, pin_from}` (harness 2): a consumer's card members (`cards`,
-  `registry`, `card_model`, `overlays`, `destinations`, `cases`, `dials`) fetched from another repository's release
-  asset `<name>-<version>-cards.zip` (CIRISClient#431) instead of committed in its checkout. `version: pin` reads the
-  version from a file of the consumer (`pin_from: "<path>:<regex>"`, e.g. its `ciris-client==X.Y.Z` requirement).
-  Fetched over HTTPS without a token, with a timeout; every file verified against the bundle's `manifest.json`, a
-  `client_version` other than the one asked for refused, extracted with the fixtures' safe extraction (its caps
-  now per caller), cached per runner under the work directory by version and sha256. A member given both locally
-  and by the bundle is refused by name; a fetch failure is `error` by name, never a local fall back. Resolved in
-  `HarnessConfig.resolve`, so resolve, gate, mesh, platform legs, `first_run` and `card_plan` all take it; the
-  resolve, gate, mesh and platform records name the bundle (version, commit, zip sha256) and plan records write
-  card paths as `cards_bundle:<path>`. examples/agent/ciris-harness.json uses it. Bytecode the card model writes
-  into the cached tree is removed before the cache is verified again (never taken from it).
-- The `gate` job on bundled cards records the bundle's provenance (`gated_by: producer`: gated by the producer at
-  the bundle's commit) instead of running the producer's gate, which needs its whole tree; `pass` only when the
-  bundle verified. A consumer's own gate, `consumer_gate(cfg, target)` in its adapters module, runs beside it (and
-  beside a local card gate), its verdict joined.
 - An agent build may be a wheel (CIRISAgent#1452): `build.agent` takes `kind: wheel` with `output` a glob ending in
   `.whl` (`dist/*.whl`). The glob must match exactly one file, whose name parses as a wheel's and whose METADATA
   names the same version, or the build fails by name; `--version` is not asked. The record names the wheel's file,
@@ -39,6 +23,24 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   alone. Without `pins`, nothing changes. examples/agent/ciris-harness.json declares it.
 - docs/reference.md: a caller not yet on the default branch cannot be dispatched (404); its first runs need a
   `pull_request` trigger, with the defaults a PR run gets.
+## 0.6.0 (2026-12-12)
+
+- Manifest member `cards_bundle: {repo, version, pin_from}` (harness 2): a consumer's card members (`cards`,
+  `registry`, `card_model`, `overlays`, `destinations`, `cases`, `dials`) fetched from another repository's release
+  asset `<name>-<version>-cards.zip` (CIRISClient#431) instead of committed in its checkout. `version: pin` reads the
+  version from a file of the consumer (`pin_from: "<path>:<regex>"`, e.g. its `ciris-client==X.Y.Z` requirement).
+  Fetched over HTTPS without a token, with a timeout; every file verified against the bundle's `manifest.json`, a
+  `client_version` other than the one asked for refused, extracted with the fixtures' safe extraction (its caps
+  now per caller), cached per runner under the work directory by version and sha256. A member given both locally
+  and by the bundle is refused by name; a fetch failure is `error` by name, never a local fall back. Resolved in
+  `HarnessConfig.resolve`, so resolve, gate, mesh, platform legs, `first_run` and `card_plan` all take it; the
+  resolve, gate, mesh and platform records name the bundle (version, commit, zip sha256) and plan records write
+  card paths as `cards_bundle:<path>`. examples/agent/ciris-harness.json uses it. Bytecode the card model writes
+  into the cached tree is removed before the cache is verified again (never taken from it).
+- The `gate` job on bundled cards records the bundle's provenance (`gated_by: producer`: gated by the producer at
+  the bundle's commit) instead of running the producer's gate, which needs its whole tree; `pass` only when the
+  bundle verified. A consumer's own gate, `consumer_gate(cfg, target)` in its adapters module, runs beside it (and
+  beside a local card gate), its verdict joined.
 - A test fetches CIRISClient's real 0.6.8 bundle and plans `new_id` (28 steps) and `new_id_with_agent` (35);
   marked `network`, skipped offline, never skipped in CI.
 
