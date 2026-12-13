@@ -383,9 +383,9 @@ jobs:
           DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
         run: ciris-harness mesh --kind suite --chunk "$LANE" --records records --work "$HARNESS_WORK"
       # TEARDOWN HAS THE SAME THREE KEYS, named one by one, for one thing: to replace them in the suites' evidence
-      # before the upload below, which runs whatever happened. A lane cancelled, or a harness that died, mid-suite
-      # never got to scrub; teardown stops the suites' processes and then scrubs (teardown.py). It runs only the
-      # harness's own code. Evidence it cannot scrub is removed, never uploaded.
+      # before the upload below. A lane cancelled, or a harness that died, mid-suite never got to scrub; teardown
+      # stops the suites' processes and then scrubs (teardown.py). It runs only the harness's own code. Evidence it
+      # cannot scrub is removed, never uploaded, and on any exception teardown deletes the evidence.
       - name: Teardown (and scrub the evidence)
         if: always()
         env:
@@ -393,13 +393,23 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
-        run: ciris-harness teardown --work "$HARNESS_WORK"
+        run: ciris-harness teardown --work "$HARNESS_WORK" --evidence "$HARNESS_WORK/evidence"
+      # ONLY SCRUBBED EVIDENCE SHIPS: a successful scrub leaves `.harness-scrubbed` (its summary and a hash of the
+      # files) in each evidence directory; this deletes every directory without one that still matches its files, and
+      # the upload runs only on ship == 'true'. A run cancelled before teardown, or a teardown that died, uploads none
+      # (RATCHET run 49057347349 uploaded 45 MB of unscrubbed evidence after the scrub and teardown both raised).
+      - id: evgate
+        name: Ship only scrubbed evidence (what has no scrub marker is deleted)
+        if: always()
+        timeout-minutes: 10
+        env: {HARNESS_WORK: "${{ runner.temp }}/harness"}
+        run: ciris-harness teardown --gate "$HARNESS_WORK/suites/*/evidence" --gate "$HARNESS_WORK/evidence" --github-output "$GITHUB_OUTPUT"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: {name: "harness-records-suite-${{ matrix.lane.lane }}", path: records/, retention-days: 14, if-no-files-found: ignore}
       # THE LANE'S EVIDENCE: each suite's `{work}/evidence/` (secret values replaced) and the harness's redacted logs
       # of the suites, their own artifact, never under records/ (the verdict merges harness-records-* only).
-      - if: always()
+      - if: always() && steps.evgate.outputs.ship == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         timeout-minutes: 15
         with:
@@ -520,15 +530,30 @@ jobs:
       - name: Teardown
         if: always()
         timeout-minutes: 10
-        run: |
-          ciris-harness platform teardown --leg "$HARNESS_LEG" --records records --evidence evidence --work "$HARNESS_WORK" || true
-          ciris-harness teardown --work "$HARNESS_WORK"
+        run: ciris-harness platform teardown --leg "$HARNESS_LEG" --records records --evidence evidence --work "$HARNESS_WORK" || true
+      # THE ENGINE'S TEARDOWN SCRUBS THE LEG'S EVIDENCE (the suites' and the first run's logs, which the leg step wrote
+      # with the model keys in its environment), so it has those three keys for that alone, as the suite job's
+      # teardown does. It runs only the harness's own code; on any exception it deletes the evidence.
+      - name: Teardown (and scrub the leg's evidence)
+        if: always()
+        timeout-minutes: 10
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
+        run: ciris-harness teardown --work "$HARNESS_WORK" --evidence evidence
+      # ONLY SCRUBBED EVIDENCE SHIPS, as in the suite job: no matching `.harness-scrubbed`, no upload.
+      - id: evgate
+        name: Ship only scrubbed evidence (what has no scrub marker is deleted)
+        if: always()
+        timeout-minutes: 10
+        run: ciris-harness teardown --gate evidence --github-output "$GITHUB_OUTPUT"
       # A leg's name is its platform, or <platform>-<arm> in an A/B run, so two arms never share an artifact.
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         timeout-minutes: 10
         with: {name: "harness-records-platform-${{ matrix.leg.name }}", path: records/, retention-days: 14, if-no-files-found: ignore}
-      - if: always()
+      - if: always() && steps.evgate.outputs.ship == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         timeout-minutes: 15
         with: {name: "harness-evidence-platform-${{ matrix.leg.name }}", path: evidence/, retention-days: 14, if-no-files-found: ignore}

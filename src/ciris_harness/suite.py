@@ -563,10 +563,24 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
             timed_out = True
             _stop_group(proc)
         rec["seconds"], rec["exit"] = round(time.monotonic() - t0, 1), proc.returncode
-    ev = td.scrub_evidence(sw / ln.EVIDENCE_DIR, secrets)
+    # The scrub never raises for one file (it removes and names what it cannot scrub); anything else it raises, or a
+    # scrub that left something it could not scrub, deletes the evidence: never left raw for the upload. Only a scrub
+    # that succeeded is marked, so teardown removes evidence it then lacks the secrets for.
+    try:
+        ev = td.scrub_evidence(sw / ln.EVIDENCE_DIR, secrets)
+    except Exception as e:  # noqa: BLE001 — whatever broke, the evidence goes
+        why = td._remove(sw / ln.EVIDENCE_DIR)
+        ev = {"dir": str(sw / ln.EVIDENCE_DIR), "ok": False,
+              "result": f"removed: the scrub raised ({td._why(e)})" + ("" if why is None else
+                                                                      f"; could not remove ({why})")}
+    if ev is not None and not ev.get("ok") and "result" not in ev:
+        why = td._remove(sw / ln.EVIDENCE_DIR)
+        ev["result"] = "removed: the scrub left what it could not scrub" + ("" if why is None else
+                                                                           f"; could not remove ({why})")
     if ev is not None:
         rec["evidence"] = ev
-    td.mark_evidence_scrubbed(state_work or Path(work), sw / ln.EVIDENCE_DIR)
+    if ev is not None and ev.get("ok"):
+        td.mark_evidence_scrubbed(state_work or Path(work), sw / ln.EVIDENCE_DIR)
     stdout = log.read_text(encoding="utf-8", errors="replace")
     tail = _tail(log, secrets)
     if timed_out and own:

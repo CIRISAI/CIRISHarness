@@ -62,14 +62,15 @@ def problems(job: dict, text: str) -> list[str]:
         if "${{" in str(s.get("run", "")):
             out.append(f"step {i} ({name}) splices an expression into a shell line")
         if "upload-artifact" in str(s.get("uses", "")):
-            if s.get("if") != "always()":
+            gated = "harness-evidence" in str((s.get("with") or {}).get("name"))
+            if s.get("if") != ("always() && steps.evgate.outputs.ship == 'true'" if gated else "always()"):
                 out.append(f"step {i} ({name}) uploads only on success")
             if (s.get("with") or {}).get("retention-days") != RETENTION_DAYS:
                 out.append(f"step {i} ({name}) keeps its artifact other than {RETENTION_DAYS} days")
     tear = [s for s in steps if "ciris-harness platform teardown" in str(s.get("run", ""))]
     if not tear or any(s.get("if") != "always()" for s in tear):
         out.append("the host's teardown is not under if: always()")
-    if not any("ciris-harness teardown" in str(s.get("run", "")) and s.get("if") == "always()" for s in steps):
+    if not any("ciris-harness teardown --work" in str(s.get("run", "")) and s.get("if") == "always()" for s in steps):
         out.append("the engine's teardown is not under if: always()")
     uploads = [str((s.get("with") or {}).get("path")) for s in steps if "upload-artifact" in str(s.get("uses", ""))]
     for want in ("records/", "evidence/"):
@@ -91,15 +92,22 @@ def problems(job: dict, text: str) -> list[str]:
         out.append("no build step (the consumer's declared command, through retry-on-fetch)")
     if (job.get("strategy") or {}).get("fail-fast") is not False:
         out.append("fail-fast is on: one red leg would cancel the other four")
-    # THE MODEL KEYS reach only the step that runs the leg, each its own named secret (with_ai.py).
+    # THE MODEL KEYS reach only the step that runs the leg, each its own named secret (with_ai.py), and the engine's
+    # teardown, which replaces them in the leg's evidence before the upload (and runs only the harness's own code).
     if any("secrets." in str(v) for v in (job.get("env") or {}).values()):
         out.append("the platform job carries a secret at job level")
+    scrub = [s for s in steps if str(s.get("run", "")).startswith("ciris-harness teardown --work")]
+    if len(scrub) != 1 or "--evidence evidence" not in str(scrub[0]["run"]):
+        out.append("the engine's teardown does not scrub the leg's evidence/")
     for s in steps:
         names = {k for k, v in (s.get("env") or {}).items() if "secrets." in str(v)}
-        if s in leg:
+        if s in leg or s in scrub:
             for k in MODEL_KEYS:
                 if str((s.get("env") or {}).get(k)).replace(" ", "") != f"${{{{secrets.{k}}}}}":
-                    out.append(f"the leg step does not receive {k} as its own named secret")
+                    out.append(f"the {'leg' if s in leg else 'teardown'} step does not receive {k} as its own "
+                               "named secret")
+            if names - set(MODEL_KEYS) - ({"HARNESS_RENDEZVOUS_TOKEN"} if s in leg else set()):
+                out.append(f"a step carries a secret other than the model keys: {s.get('name')}")
         elif names - {"HARNESS_RENDEZVOUS_TOKEN"} or ("secrets." in str(s.get("with") or {})):
             out.append(f"a step other than the leg's carries a model secret: {s.get('name') or s.get('uses')}")
     return out
@@ -123,8 +131,7 @@ def test_each_rule_is_shown_red_once(job, text):
     plant(lambda j: step(j, "platform run").update({"timeout-minutes": 120}), "no shorter than the job's")
     plant(lambda j: step(j, "platform run").update({"timeout-minutes": 60}), "under the slowest bring-up")
     plant(lambda j: step(j, "platform teardown").update({"if": "success()"}), "host's teardown is not under")
-    plant(lambda j: step(j, "platform teardown").update({"run": "ciris-harness platform teardown --leg x"}),
-          "engine's teardown is not under")
+    plant(lambda j: step(j, "teardown --work").update({"if": "success()"}), "engine's teardown is not under")
     plant(lambda j: step(j, "platform run").update({"run": "ciris-harness platform run --leg '${{ toJSON(matrix.leg) }}'"}),
           "splices an expression into a shell line")
     plant(lambda j: step(j, "platform build").update({"run": "ciris-harness platform build --platform ${{ inputs.platforms }}"}),
@@ -144,6 +151,14 @@ def test_each_rule_is_shown_red_once(job, text):
           "does not receive ANTHROPIC_API_KEY as its own named secret")
     plant(lambda j: step(j, "platform build").setdefault("env", {}).update(K="${{ secrets.DEEPINFRA_API_KEY }}"),
           "a step other than the leg's carries a model secret")
+    plant(lambda j: step(j, "teardown --work")["env"].pop("DEEPINFRA_API_KEY"),
+          "the teardown step does not receive DEEPINFRA_API_KEY")
+    plant(lambda j: step(j, "teardown --work")["env"].update(T="${{ secrets.MEDIA_TOKEN }}"),
+          "a step carries a secret other than the model keys")
+    plant(lambda j: step(j, "teardown --work").update(run="ciris-harness teardown --work \"$HARNESS_WORK\""),
+          "the engine's teardown does not scrub the leg's evidence/")
+    plant(lambda j: [s for s in j["steps"] if "harness-evidence" in str((s.get("with") or {}).get("name"))][0].update(
+        {"if": "always()"}), "uploads only on success")
 
 
 def test_the_leg_reads_its_inputs_and_the_cap_from_the_environment(job):

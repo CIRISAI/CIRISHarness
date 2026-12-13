@@ -21,6 +21,27 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   `name`; the workflow names artifacts by `name || component`). A `py*-none-any` wheel needs no map.
   examples/agent/ciris-harness.json builds its wheel per platform.
 
+### Security
+
+- Evidence is uploaded only after a successful scrub, and evidence the harness cannot scrub is deleted, never
+  uploaded (SECURITY.md). In RATCHET run 49057347349 a suite's root containers wrote evidence with mode 600. The scrub
+  raised PermissionError in the suite step, teardown crashed the same way, and the `always()` upload sent
+  `harness-evidence-suite-1/-2` (45 MB each) up unscrubbed. It was a mock run, so no key leaked. Three defences:
+  - `teardown.scrub_evidence` never raises for one file. It chmods what the runner user owns. What it still cannot
+    open, read or rewrite it removes and names under `could_not_scrub` as `removed: could not scrub (<reason>)`.
+    What it cannot even remove it names under `left`, and then it writes no marker. The suite step deletes the
+    evidence when the scrub raises or leaves something behind, and marks it scrubbed only on success.
+  - `teardown` deletes every evidence directory it knows of on any exception, at the scrub or before it, and writes
+    the deletion to `teardown.json`. A scrub that raises or leaves something removes that directory.
+  - A successful scrub writes `<evidence>/.harness-scrubbed`: its summary and a sha256 of the files it left. The new
+    `ciris-harness teardown --gate <glob> --github-output` deletes every evidence directory whose marker is missing or
+    does not match, and answers `ship`. Both evidence uploads (`harness-evidence-suite-<lane>`,
+    `harness-evidence-platform-<leg>`) now run only on `steps.evgate.outputs.ship == 'true'`. A run cancelled before
+    teardown uploads no evidence.
+  - The platform leg's `evidence/` is now scrubbed too (`ciris-harness teardown --evidence evidence`). Until now it
+    was uploaded as the leg wrote it. That teardown step is split from the host's teardown and receives the three
+    model keys for this alone.
+
 ## 0.7.1 (2026-12-12)
 
 - A network no-node suite (H13 case c): mode `suite`, `server: none`, no topology and `reach: canonical`, as inputs.
