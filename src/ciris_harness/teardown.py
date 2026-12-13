@@ -8,7 +8,12 @@ Whatever started something registered it in `<work>/harness-state.json` (`regist
      harness/native/mesh.py does);
   3. stops and removes the registered docker containers (`docker rm -f`), by name, or every container carrying a
      label (`label=<key>[=<value>]`); with no `docker` on the runner each is named as an error;
-  4. deletes the registered homes, and only those under the work directory or $RUNNER_TEMP (a home anywhere else
+  4. replaces every secret value it has (rr.env_secrets of its own environment) in each registered evidence
+     directory (a lane's suites' `{work}/evidence/`, lanes.py), after the processes are stopped and before the
+     job's upload: so a cancelled job, or a harness that died mid-suite, never uploads a key the suite wrote there.
+     An evidence directory the suite did not scrub itself, whose secret names (registered by the suite, never their
+     values) teardown does not have, is removed instead and said so: unscrubbed evidence is never left to upload;
+  5. deletes the registered homes, and only those under the work directory or $RUNNER_TEMP (a home anywhere else
      is named and left alone: teardown never deletes outside the run's own space).
 A cancelled job still runs `always()` steps; a lost runner takes its processes with it. Either way the network side
 is left to the identity TTL (capped.py). Every action and its outcome goes in `<work>/teardown.json`.
@@ -29,6 +34,8 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, Optional
 
+from ciris_harness import run_record as rr
+
 STATE = "harness-state.json"
 GRACE_S = 30.0
 #: The registry is read, changed and written; nodes may register from several threads (peer_churn).
@@ -38,10 +45,10 @@ _LOCK = threading.RLock()
 def _state(work: Path) -> dict:
     p = Path(work) / STATE
     if not p.is_file():
-        return {"pgids": [], "homes": [], "sessions": [], "containers": []}
+        return {"pgids": [], "homes": [], "sessions": [], "containers": [], "evidence": []}
     doc = json.loads(p.read_text(encoding="utf-8"))
     return {"pgids": doc.get("pgids") or [], "homes": doc.get("homes") or [], "sessions": doc.get("sessions") or [],
-            "containers": doc.get("containers") or []}
+            "containers": doc.get("containers") or [], "evidence": doc.get("evidence") or []}
 
 
 def _save(work: Path, doc: dict) -> None:
@@ -82,6 +89,71 @@ def register_containers(work: Path, selectors) -> None:
         doc = _state(work)
         doc["containers"] += [str(s) for s in selectors if str(s) not in doc["containers"]]
         _save(work, doc)
+
+
+def register_evidence(work: Path, d: Path, secret_names) -> None:
+    """An evidence directory a suite may write to, and the names of the secrets in its environment (never their
+    values): teardown scrubs it, or removes it when it cannot."""
+    d = str(Path(d).resolve())
+    with _LOCK:
+        doc = _state(work)
+        doc["evidence"] = [e for e in doc["evidence"] if e.get("dir") != d] + [
+            {"dir": d, "names": sorted(set(secret_names)), "scrubbed": False}]
+        _save(work, doc)
+
+
+def mark_evidence_scrubbed(work: Path, d: Path) -> None:
+    d = str(Path(d).resolve())
+    with _LOCK:
+        doc = _state(work)
+        for e in doc["evidence"]:
+            if e.get("dir") == d:
+                e["scrubbed"] = True
+        _save(work, doc)
+
+
+def scrub_evidence(d: Path, secrets=()) -> Optional[dict]:
+    """Every secret value replaced by `[redacted]` in each file under an evidence directory; None when there is
+    none. The files are otherwise the suite's own, unparsed."""
+    if not Path(d).is_dir():
+        return None
+    needles = [x.encode("utf-8") for x in dict.fromkeys(secrets) if isinstance(x, str) and len(x) >= 6]
+    files = size = hits = 0
+    for p in sorted(Path(d).rglob("*")):
+        if not p.is_file() or p.is_symlink():
+            continue
+        files += 1
+        data = p.read_bytes()
+        size += len(data)
+        new = data
+        for n in needles:
+            if n in new:
+                hits += new.count(n)
+                new = new.replace(n, rr.REDACTED.encode("utf-8"))
+        if new is not data:
+            p.write_bytes(new)
+    return {"dir": str(d), "files": files, "bytes": size, "secrets_replaced": hits}
+
+
+def _evidence(doc: dict, env: dict, roots: list) -> list:
+    """Each registered evidence directory scrubbed with the secrets teardown has, or removed when it was never
+    scrubbed and teardown lacks one of the secrets the suite had."""
+    secrets, have, out = rr.env_secrets(env), set(rr.env_secret_names(env)), []
+    for e in doc["evidence"]:
+        d = Path(e["dir"])
+        if not d.exists():
+            continue
+        missing = [n for n in e.get("names") or [] if n not in have]
+        if missing and not e.get("scrubbed"):
+            if not any(r in d.resolve().parents for r in roots):
+                out.append({"dir": str(d), "result": "left alone: not under the work directory or $RUNNER_TEMP"})
+                continue
+            shutil.rmtree(d, ignore_errors=True)
+            out.append({"dir": str(d), "result": f"removed: never scrubbed, and teardown does not have {missing} "
+                                                 "to replace (unscrubbed evidence is never left to upload)"})
+            continue
+        out.append({"dir": str(d), "result": "scrubbed", **(scrub_evidence(d, secrets) or {})})
+    return out
 
 
 def _docker(args: list, timeout: float = 60) -> subprocess.CompletedProcess:
@@ -216,12 +288,12 @@ def _alive(pgid: int) -> bool:
 
 def teardown(work: Path, grace: float = GRACE_S, logout: Callable[[str, str], str] = _logout,
              roots: Optional[list] = None, sleep: Callable[[float], None] = time.sleep,
-             docker: Optional[Callable] = None) -> dict:
+             docker: Optional[Callable] = None, env: Optional[dict] = None) -> dict:
     work = Path(work)
     doc = _state(work)
     roots = [Path(r).resolve() for r in (roots if roots is not None else
                                          [work, *([os.environ["RUNNER_TEMP"]] if os.environ.get("RUNNER_TEMP") else [])])]
-    out: dict = {"sessions": [], "processes": [], "containers": [], "homes": []}
+    out: dict = {"sessions": [], "processes": [], "containers": [], "evidence": [], "homes": []}
     for s in doc["sessions"]:
         out["sessions"].append({"node_url": s["node_url"], "result": logout(s["node_url"], s["token"])})
     if doc["pgids"] and not hasattr(os, "killpg"):
@@ -251,6 +323,7 @@ def teardown(work: Path, grace: float = GRACE_S, logout: Callable[[str, str], st
                 except PermissionError as e:
                     x["result"] += f", SIGKILL refused ({e})"
     out["containers"] = remove_containers(doc["containers"], docker)
+    out["evidence"] = _evidence(doc, dict(os.environ if env is None else env), roots)
     for h in doc["homes"]:
         hp = Path(h).resolve()
         if not any(r in hp.parents for r in roots):          # strictly inside the run's own space
@@ -271,7 +344,11 @@ def main(argv: Optional[list] = None) -> int:
     out = teardown(Path(args.work), args.grace)
     print(f"teardown: {len(out['sessions'])} session(s) signed out, {len(out['processes'])} process group(s) "
           f"stopped, {len(out['containers'])} container selector(s) removed, "
+          f"{sum(1 for e in out['evidence'] if e['result'] == 'scrubbed')} evidence dir(s) scrubbed, "
           f"{sum(1 for h in out['homes'] if h['result'] == 'deleted')} home(s) deleted")
+    for e in out["evidence"]:
+        if e["result"] != "scrubbed":
+            print(f"teardown: evidence {e['dir']}: {e['result']}")
     for c in out["containers"]:
         if c["result"].startswith("error"):
             print(f"teardown: container {c['container']}: {c['result']}")

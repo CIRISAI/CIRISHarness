@@ -34,10 +34,13 @@ means the engine code that runs is whatever that commit contains.
 
 **Secrets.** The workflow never uses `secrets: inherit`. It declares four optional secrets by name
 (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPINFRA_API_KEY`, `MEDIA_TOKEN`) and receives only the ones your
-caller passes. The model provider keys are set in the environment of two steps only: the `platform` job's step
+caller passes. The model provider keys are set in the environment of these steps only: the `platform` job's step
 that runs the leg (for your app, your node, the with-AI first run's key check and its `api_key` text, which is
-read from the environment and never put on a command line), and the `mesh` step that runs your suites (a suite's
-`{model}` names the provider). No other step has them, and a test holds the workflow to that. The with-AI key
+read from the environment and never put on a command line), the `mesh` step that runs your suites (a suite's
+`{model}` names the provider), and, in a lane of a suite run that starts no node, the step that runs the lane's
+suites and the lane's teardown. Teardown runs only the harness's own code and has the keys for one thing: to
+replace them in the suites' evidence before the upload, which runs even when the lane was cancelled mid-suite. No
+other step has them, and a test holds the workflow to that. The with-AI key
 check sends the key only to its own provider's key endpoint (OpenRouter, Anthropic).
 
 **Fixtures are not redacted.** A fixture a run makes (`fixture_out`) is the node's home: its keys, its owner's

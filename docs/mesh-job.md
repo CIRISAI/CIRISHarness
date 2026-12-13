@@ -67,7 +67,8 @@ repository's mesh group, pass `server: none` (and no topology) as workflow INPUT
 - **Its own cap.** Nothing holds a mesh, so `duration_minutes` is clamped to **330** (`capped.SUITE_CAP_MINUTES`), not
   60, and each lane's job has `timeout-minutes: 360` (bring-up 15 + 330 + teardown 15, `capped.SUITE_JOB_TIMEOUT_MIN`,
   held by a test). The watchdog still ends the suites at the deadline, and teardown always runs. In mode `suite`, a
-  `server: none` is not used, and neither is `edge` (it is the server's own pin): both are recorded unused.
+  `server: none` is not used, and neither is `edge` (it is the server's own pin): both are recorded unused. With
+  platform legs, `server: none` is refused by name (a leg brings its app up against the run's server).
 - **Lanes.** `lanes: <n>`, 1 to 32 (more is refused by name). The `suite` job runs one lane per runner, on
   `ubuntu-latest`, with the same checkout, install and build steps as `mesh` and the three model keys on its run
   step only; the `mesh` job does not run. A lane is `ciris-harness mesh --kind suite --chunk <lane>`, and its record
@@ -92,8 +93,12 @@ repository's mesh group, pass `server: none` (and no topology) as workflow INPUT
   battery, scored after the run) to `{work}/evidence/`, its own work directory's. Each lane uploads every suite's
   `{work}/evidence/`, with the harness's redacted logs of the suites, as `harness-evidence-suite-<n>` (14 days;
   a warning, not a failure, when there is none). The files are the suite's own; the one change the harness makes is
-  to replace every secret-named environment value in them, byte for byte, and the record counts the files. Nothing
-  of it goes into the records, and the verdict merges `harness-records-*` only.
+  to replace every secret-named environment value in them with `[redacted]`, and the record counts the files. The
+  directory is registered for teardown before the suite starts, with the names of the secrets in its environment;
+  teardown (which has the lane's three model keys) stops the suites' processes and scrubs it again, so a lane
+  cancelled or a harness that died mid-suite uploads no key. Evidence that was never scrubbed, when teardown lacks
+  one of those secrets, is removed rather than uploaded. Nothing of it goes into the records, and the verdict merges
+  `harness-records-*` only.
 - **Not built.** `lanes: pool:<n>` (a claim pool, which needs a write token) is H13b, `unimplemented` everywhere;
   `lanes` other than 1 on any run that starts a node is `unimplemented`.
 

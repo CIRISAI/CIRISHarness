@@ -235,7 +235,7 @@ A mesh started in CI reaches real networks, so every mesh has a time limit:
 - The reusable workflow asks for `contents: read` and nothing more.
 - Secrets are passed one by one, by name: three optional model API keys and one media token. It never uses
   `secrets: inherit`. The model keys reach only the step that runs a platform leg, the one mesh step that runs
-  the suites, and the step that runs a lane's suites.
+  the suites, and a lane's suite step and its teardown (which replaces them in the lane's evidence before upload).
 - A fixture a run makes (`fixture_out`) is a node's home and is not redacted: make it only from a throwaway
   identity.
 - Nothing a person types into an input is pasted into a shell line.

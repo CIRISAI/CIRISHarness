@@ -73,7 +73,7 @@ def test_each_lane_runs_its_slice_and_the_lanes_together_are_complete(consumer):
         assert (sw / ln.SLICE_FILE).read_bytes() == ln.slice_bytes(e["slices"]["m4"]["names"])
         assert out["lane"]["lane"] == e["lane"] and out["lane"]["lanes"] == 3
         assert out["lane"]["slices"]["m4"]["cases_sha256"] == e["slices"]["m4"]["cases_sha256"]
-        # the evidence: the suite's own files, secrets replaced byte for byte, counted in the record
+        # the evidence: the suite's own files, secrets replaced by [redacted], counted in the record
         logs = sorted((sw / "evidence" / "ep").iterdir())
         assert len(logs) == len(e["slices"]["m4"]["names"])
         assert all(SECRET not in p.read_text(encoding="utf-8") and "[redacted]" in p.read_text(encoding="utf-8")
@@ -132,3 +132,67 @@ def test_the_suite_kind_runs_only_a_lane_and_writes_a_suite_record_with_no_logs_
                       "--records", str(rec), "--work", str(consumer / "w" / "y")]) == 1
     bad = json.loads((rec / "suite-all.json").read_text(encoding="utf-8"))
     assert bad["verdict"] == "error" and "runs one lane of a suite run that starts no node" in bad["failure"]
+
+
+# ── a lane cancelled or killed mid-suite: teardown scrubs its evidence before the upload ──────────────────────
+
+SLOW = """
+import os, sys, time
+d = os.path.join(sys.argv[1], "evidence")
+os.makedirs(d, exist_ok=True)
+with open(os.path.join(d, "ep.log"), "w", encoding="utf-8") as fh:
+    fh.write("started key=" + os.environ.get("OPENROUTER_API_KEY", "") + "\\n")
+open(os.path.join(sys.argv[1], "ready"), "w").close()
+time.sleep(600)
+"""
+
+
+def killed_mid_suite(consumer):
+    """`ciris-harness mesh --kind suite` started for real, its suite writing a key into its evidence, then the
+    harness SIGKILLed while the suite still runs (a runner's step cancelled, a harness that died)."""
+    import os
+    import signal
+    import subprocess
+    import time
+    (consumer / "slow.py").write_text(SLOW, encoding="utf-8")
+    (consumer / "runs" / "slow.yaml").write_text(
+        "harness_run: 1\nrun: slow\ncomponents: {server: none, client: none}\nsuites:\n  m4:\n"
+        f"    cmd: \"{sys.executable} slow.py {{work}}\"\n    report: \"{{work}}/report.json\"\n    format: json\n",
+        encoding="utf-8")
+    (e,) = r.resolve(r.inputs_from(json.dumps({"spec": "slow", "mode": "suite", "server": "none", "agent": "none"})),
+                     consumer, env={}, pins={})["lanes"]
+    work = consumer / "w"
+    env = {"PATH": os.environ["PATH"], "OPENROUTER_API_KEY": SECRET, capped.DEADLINE_ENV: "5",
+           "PYTHONPATH": os.pathsep.join(sys.path)}
+    p = subprocess.Popen([sys.executable, "-m", "ciris_harness", "mesh", "--kind", "suite", "--chunk", json.dumps(e),
+                          "--records", str(consumer / "records"), "--work", str(work)], cwd=consumer, env=env,
+                         start_new_session=True)
+    ready = work / "suites" / "m4" / "ready"
+    deadline = time.monotonic() + 60
+    while not ready.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert ready.exists(), "the suite never started"
+    os.kill(p.pid, signal.SIGKILL)                       # the harness only; the suite's own group keeps running
+    p.wait(10)
+    ev = work / "suites" / "m4" / "evidence" / "ep.log"
+    assert SECRET in ev.read_text(encoding="utf-8")      # planted: what an upload right now would carry
+    return work, ev
+
+
+def test_a_harness_killed_mid_suite_leaves_teardown_to_scrub_the_evidence(consumer):
+    from ciris_harness import teardown as td
+    work, ev = killed_mid_suite(consumer)
+    out = td.teardown(work, grace=5, roots=[consumer], env={"OPENROUTER_API_KEY": SECRET})
+    assert out["processes"] and out["processes"][0]["result"].startswith("SIGTERM")
+    (row,) = out["evidence"]
+    assert row["result"] == "scrubbed" and row["secrets_replaced"] == 1
+    assert SECRET not in ev.read_text(encoding="utf-8") and "[redacted]" in ev.read_text(encoding="utf-8")
+
+
+def test_teardown_without_the_suite_s_secrets_removes_unscrubbed_evidence(consumer):
+    from ciris_harness import teardown as td
+    work, ev = killed_mid_suite(consumer)
+    out = td.teardown(work, grace=5, roots=[consumer], env={})
+    (row,) = out["evidence"]
+    assert row["result"].startswith("removed: never scrubbed, and teardown does not have ['OPENROUTER_API_KEY']")
+    assert not ev.parent.exists()

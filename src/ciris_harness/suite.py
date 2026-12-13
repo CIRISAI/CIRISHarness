@@ -58,8 +58,10 @@ with nothing in it is `error`: a parser that finds nothing where a report should
 
 EVIDENCE. A suite may leave files in `{work}/evidence/` (its own work directory's): in a lane of a no-node suite run
 the workflow uploads them as the lane's evidence artifact, `harness-evidence-suite-<lane>` (lanes.py), never into
-its records. After the suite ends, every secret-named environment value is replaced in those files, byte for byte
-(nothing else is changed: they are the consumer's raw logs); the suite's record member `evidence` counts them.
+its records. After the suite ends, every secret-named environment value in those files is replaced by `[redacted]`
+(nothing else is changed: they are the consumer's raw logs); the suite's record member `evidence` counts them. The
+directory is registered for teardown first, with the names of the secrets in the suite's environment, so a lane
+cancelled or a harness killed mid-suite is scrubbed by teardown before the upload (teardown.py).
 
 REDACTION. Everything ingested goes through run_record.scrub: by KEY (token, secret, password, authorization, api
 key, ... and the suite's own `redact:` names) and by VALUE (every string found under such a key, and the value of
@@ -513,6 +515,7 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
                                  "this runner")
         td.register_containers(state_work or Path(work), s.containers)
         registered.extend(s.containers)
+    td.register_evidence(state_work or Path(work), sw / ln.EVIDENCE_DIR, rr.env_secret_names(base_env))
     cwd = (Path(root) / s.cwd).resolve()
     log = sw.parent / f"{s.name}.log"
     out_env = {**base_env, **cenv, "HARNESS_SUITE": s.name, "HARNESS_SUITE_WORK": str(sw)}
@@ -555,9 +558,10 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
             timed_out = True
             _stop_group(proc)
         rec["seconds"], rec["exit"] = round(time.monotonic() - t0, 1), proc.returncode
-    ev = scrub_evidence(sw / ln.EVIDENCE_DIR, secrets)
+    ev = td.scrub_evidence(sw / ln.EVIDENCE_DIR, secrets)
     if ev is not None:
         rec["evidence"] = ev
+    td.mark_evidence_scrubbed(state_work or Path(work), sw / ln.EVIDENCE_DIR)
     stdout = log.read_text(encoding="utf-8", errors="replace")
     tail = _tail(log, secrets)
     if timed_out and own:
@@ -573,29 +577,6 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
         v = worst([v, "error"])
         why = "; ".join(x for x in (why, f"declared home(s) {missing} do not exist after the suite") if x)
     return done(v, why, log_tail=tail, **got)
-
-
-def scrub_evidence(d: Path, secrets=()) -> Optional[dict]:
-    """Every secret value replaced, byte for byte, in each file under a suite's `{work}/evidence/`; None when the
-    suite left none. The files are otherwise the suite's own, unchanged and unparsed."""
-    if not Path(d).is_dir():
-        return None
-    needles = [x.encode("utf-8") for x in dict.fromkeys(secrets) if isinstance(x, str) and len(x) >= 6]
-    files = size = hits = 0
-    for p in sorted(Path(d).rglob("*")):
-        if not p.is_file() or p.is_symlink():
-            continue
-        files += 1
-        data = p.read_bytes()
-        size += len(data)
-        new = data
-        for n in needles:
-            if n in new:
-                hits += new.count(n)
-                new = new.replace(n, rr.REDACTED.encode("utf-8"))
-        if new is not data:
-            p.write_bytes(new)
-    return {"dir": str(d), "files": files, "bytes": size, "secrets_replaced": hits}
 
 
 def _tail(log: Path, secrets=()) -> list:

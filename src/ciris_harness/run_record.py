@@ -228,6 +228,14 @@ def scrub_text(text: str, secrets=()) -> str:
     return scrub(text, secrets)  # type: ignore[return-value]
 
 
+def env_secret_names(env) -> tuple:
+    """The names of the variables env_secrets takes values from (a name whose value is too short to redact is not
+    one): what a later step must have to redact what this one may have written."""
+    return tuple(sorted(k for k, v in (env or {}).items()
+                        if (SECRET_KEY_RE.search(k) or ENV_SECRET_SUFFIX_RE.search(k)) and isinstance(v, str)
+                        and len(v) >= 6))
+
+
 def env_secrets(env) -> tuple:
     """The values of the environment's secret-named variables (OPENROUTER_API_KEY, GH_TOKEN, ...): redacted by value
     wherever a suite's report or a log repeats one."""

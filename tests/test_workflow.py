@@ -357,8 +357,24 @@ def suite_problems(wf: dict) -> list[str]:
             out.append(f"the suite step does not receive {k} as its own named secret")
     if sorted(set(named) - set(MODEL_KEYS)):
         out.append(f"the suite step receives secrets other than the model keys: {sorted(set(named) - set(MODEL_KEYS))}")
-    if any("secrets." in json.dumps(s) for s in steps if s is not h) or "secrets." in json.dumps(job.get("env")):
-        out.append("a suite step other than the lane's carries a secret")
+    tear = [s for s in steps if "ciris-harness teardown" in str(s.get("run", ""))]
+    if len(tear) != 1 or steps.index(tear[0]) < steps.index(h):
+        return out + ["the suite job has no single teardown after its lane step"]
+    t = tear[0]
+    tnamed = {k: v for k, v in (t.get("env") or {}).items() if "secrets." in str(v)}
+    # teardown scrubs the evidence before the always() upload, so it has the lane's three keys, and no other secret
+    for k in MODEL_KEYS:
+        if str(tnamed.get(k)).replace(" ", "") != f"${{{{secrets.{k}}}}}":
+            out.append(f"the suite job's teardown cannot scrub the evidence: it does not receive {k}")
+    if sorted(set(tnamed) - set(MODEL_KEYS)):
+        out.append(f"the suite job's teardown receives secrets other than the model keys: "
+                   f"{sorted(set(tnamed) - set(MODEL_KEYS))}")
+    ev_up = [s for s in steps if "harness-evidence-suite" in str((s.get("with") or {}).get("name"))]
+    if ev_up and steps.index(ev_up[0]) < steps.index(t):
+        out.append("the suite job uploads its evidence before teardown scrubs it")
+    if any("secrets." in json.dumps(s) for s in steps if s is not h and s is not t) or \
+            "secrets." in json.dumps(job.get("env")):
+        out.append("a suite step other than the lane's and teardown carries a secret")
     ups = {str((s.get("with") or {}).get("name")): s for s in steps if "upload-artifact" in str(s.get("uses", ""))}
     rec = ups.get("harness-records-suite-${{ matrix.lane.lane }}")
     if rec is None or str(rec["with"].get("path")) != "records/":
@@ -407,8 +423,19 @@ def test_each_suite_job_rule_is_shown_red_once(wf):
           "does not receive OPENROUTER_API_KEY as its own named secret")
     plant(lambda w: step(w, "--kind suite")["env"].update(MEDIA_TOKEN="${{ secrets.MEDIA_TOKEN }}"),
           "receives secrets other than the model keys")
-    plant(lambda w: step(w, "teardown")["env"].update(K="${{ secrets.ANTHROPIC_API_KEY }}"),
-          "a suite step other than the lane's carries a secret")
+    plant(lambda w: step(w, "teardown")["env"].update(K="${{ secrets.MEDIA_TOKEN }}"),
+          "the suite job's teardown receives secrets other than the model keys: ['K']")
+    plant(lambda w: step(w, "teardown")["env"].pop("DEEPINFRA_API_KEY"),
+          "the suite job's teardown cannot scrub the evidence: it does not receive DEEPINFRA_API_KEY")
+    plant(lambda w: w["jobs"]["suite"]["steps"][2].update(env={"K": "${{ secrets.MEDIA_TOKEN }}"}),
+          "a suite step other than the lane's and teardown carries a secret")
+
+    def evidence_first(w):
+        st = w["jobs"]["suite"]["steps"]
+        ev = next(s for s in st if "harness-evidence-suite" in str((s.get("with") or {}).get("name")))
+        st.remove(ev)
+        st.insert(next(i for i, s in enumerate(st) if "teardown" in str(s.get("run", ""))), ev)
+    plant(evidence_first, "uploads its evidence before teardown scrubs it")
     plant(lambda w: upload(w, "harness-records-suite")["with"].update(name="harness-records-mesh-x"),
           "does not upload records/ as harness-records-suite-<lane>")
     plant(lambda w: upload(w, "harness-evidence-suite")["with"].update({"if-no-files-found": "ignore"}),

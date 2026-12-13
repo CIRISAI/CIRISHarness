@@ -370,9 +370,17 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
         run: ciris-harness mesh --kind suite --chunk "$LANE" --records records --work "$HARNESS_WORK"
-      - name: Teardown
+      # TEARDOWN HAS THE SAME THREE KEYS, named one by one, for one thing: to replace them in the suites' evidence
+      # before the upload below, which runs whatever happened. A lane cancelled, or a harness that died, mid-suite
+      # never got to scrub; teardown stops the suites' processes and then scrubs (teardown.py). It runs only the
+      # harness's own code. Evidence it cannot scrub is removed, never uploaded.
+      - name: Teardown (and scrub the evidence)
         if: always()
-        env: {HARNESS_WORK: "${{ runner.temp }}/harness"}
+        env:
+          HARNESS_WORK: ${{ runner.temp }}/harness
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
         run: ciris-harness teardown --work "$HARNESS_WORK"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
