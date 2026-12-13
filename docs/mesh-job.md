@@ -93,7 +93,9 @@ repository's mesh group, pass `server: none` (and no topology) as workflow INPUT
   battery, scored after the run) to `{work}/evidence/`, its own work directory's. Each lane uploads every suite's
   `{work}/evidence/`, with the harness's redacted logs of the suites, as `harness-evidence-suite-<n>` (14 days;
   a warning, not a failure, when there is none). The files are the suite's own; the one change the harness makes is
-  to replace every secret-named environment value in them with `[redacted]`, and the record counts the files. The
+  to remove symlinks and anything that is not a plain file or directory (the upload would follow a link out of the
+  directory), and to replace every secret-named environment value in them with `[redacted]`, and the record counts
+  the files. A compressed or encoded copy of a key, or a value under six characters, is not caught (SECURITY.md). The
   directory is registered for teardown before the suite starts, with the names of the secrets in its environment;
   teardown (which has the lane's three model keys) stops the suites' processes and scrubs it again, so a lane
   cancelled or a harness that died mid-suite uploads no key. Evidence that was never scrubbed, when teardown lacks

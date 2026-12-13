@@ -68,4 +68,15 @@ cookies, passwords in URLs). Redaction is a safety net, not a guarantee. These g
 
 Do not print secrets, do not key a record by one, and give numeric secrets a string form your suite never logs.
 
+**A lane's evidence** (a suite's `{work}/evidence/` in a suite run that starts no node, uploaded as
+`harness-evidence-suite-<lane>`) is the suite's own files, not parsed. The harness removes symlinks and anything that
+is not a plain file or directory from it, and replaces each secret-named environment value it finds with
+`[redacted]`, after the suite and again in teardown. That catches a value written as it is, and nothing else:
+
+- A value under six characters is not replaced.
+- A compressed, encoded or encrypted copy (a `.gz`, base64, URL-encoding, hex, an archive) is not caught.
+- A secret that is not in the environment of a secret-named variable is not known to the harness.
+
+Write no secret to your evidence.
+
 **Third-party actions.** Every action the workflow uses is pinned to a full commit SHA.

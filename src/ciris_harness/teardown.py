@@ -114,12 +114,26 @@ def mark_evidence_scrubbed(work: Path, d: Path) -> None:
 
 def scrub_evidence(d: Path, secrets=()) -> Optional[dict]:
     """Every secret value replaced by `[redacted]` in each file under an evidence directory; None when there is
-    none. The files are otherwise the suite's own, unparsed."""
-    if not Path(d).is_dir():
+    none. Symlinks are removed first, and anything that is not a plain file or directory (a fifo, a socket): the
+    upload follows a link out of the directory, and the scrub reads only what is in it. The files are otherwise the
+    suite's own, unparsed."""
+    d = Path(d)
+    if d.is_symlink():                       # the directory itself a link: nothing of it is the suite's own
+        d.unlink()
+        return {"dir": str(d), "files": 0, "bytes": 0, "secrets_replaced": 0, "removed": [str(d)]}
+    if not d.is_dir():
         return None
+    removed = []
+    for top, dirs, names in os.walk(d, followlinks=False):
+        for n in [*dirs, *names]:
+            p = Path(top) / n
+            if p.is_symlink() or not (p.is_dir() or p.is_file()):
+                p.unlink()
+                removed.append(str(p.relative_to(d)))
+        dirs[:] = [x for x in dirs if (Path(top) / x).is_dir() and not (Path(top) / x).is_symlink()]
     needles = [x.encode("utf-8") for x in dict.fromkeys(secrets) if isinstance(x, str) and len(x) >= 6]
     files = size = hits = 0
-    for p in sorted(Path(d).rglob("*")):
+    for p in sorted(d.rglob("*")):
         if not p.is_file() or p.is_symlink():
             continue
         files += 1
@@ -132,7 +146,7 @@ def scrub_evidence(d: Path, secrets=()) -> Optional[dict]:
                 new = new.replace(n, rr.REDACTED.encode("utf-8"))
         if new is not data:
             p.write_bytes(new)
-    return {"dir": str(d), "files": files, "bytes": size, "secrets_replaced": hits}
+    return {"dir": str(d), "files": files, "bytes": size, "secrets_replaced": hits, "removed": sorted(removed)}
 
 
 def _evidence(doc: dict, env: dict, roots: list) -> list:

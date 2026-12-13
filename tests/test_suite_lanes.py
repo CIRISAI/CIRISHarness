@@ -196,3 +196,28 @@ def test_teardown_without_the_suite_s_secrets_removes_unscrubbed_evidence(consum
     (row,) = out["evidence"]
     assert row["result"].startswith("removed: never scrubbed, and teardown does not have ['OPENROUTER_API_KEY']")
     assert not ev.parent.exists()
+
+
+def test_symlinks_and_special_files_are_removed_from_evidence_before_upload(tmp_path):
+    """upload-artifact follows a link out of the directory, and the scrub reads only files in it: a link to a file
+    with a key in it, or to a whole directory, would upload unscrubbed. Each is removed and named."""
+    import os
+    from ciris_harness import teardown as td
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keys.txt").write_text(f"key={SECRET}\n", encoding="utf-8")
+    ev = tmp_path / "suites" / "m4" / "evidence"
+    (ev / "ep").mkdir(parents=True)
+    (ev / "ep" / "a.log").write_text(f"a {SECRET}\n", encoding="utf-8")
+    os.symlink(outside / "keys.txt", ev / "ep" / "link.log")
+    os.symlink(outside, ev / "dirlink")
+    os.mkfifo(ev / "pipe")
+    got = td.scrub_evidence(ev, [SECRET])
+    assert got["removed"] == ["dirlink", "ep/link.log", "pipe"] and got["files"] == 1 and got["secrets_replaced"] == 1
+    assert sorted(p.relative_to(ev).as_posix() for p in ev.rglob("*")) == ["ep", "ep/a.log"]
+    assert (outside / "keys.txt").read_text(encoding="utf-8") == f"key={SECRET}\n"     # never touched outside
+    # the evidence directory itself a link: removed, nothing of it uploaded
+    ev2 = tmp_path / "suites" / "m5" / "evidence"
+    ev2.parent.mkdir(parents=True)
+    os.symlink(outside, ev2)
+    assert td.scrub_evidence(ev2, [SECRET])["removed"] == [str(ev2)] and not ev2.exists() and outside.is_dir()
