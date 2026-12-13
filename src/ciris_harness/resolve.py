@@ -43,6 +43,10 @@ THE ADAPTERS MODULE IS IMPORTED HERE FOR ONE THING ONLY: `pins()`, and only when
 or `client` given as `pin`) that the manifest's `pins` does not give. This job has only the harness and PyYAML
 installed, so a consumer whose adapters import its own dependencies declares `pins` and resolve never imports it.
 The platform list is the `platforms` input; nothing else here reads the adapters (the jobs that drive do).
+
+REACH. The record's `reach` is the reach something reads. A run with no platform legs starts its nodes itself, so
+it is the input's, else the spec's, else `local`. A platform leg's node is started by the host's bring-up, which
+the engine hands no reach: with legs, `reach` is what was asked (or empty), and `reach_why` says no leg reads it.
 """
 
 from __future__ import annotations
@@ -416,10 +420,10 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     oses = build_oses(platform, bool(mesh or lanes_plan))
     build = builds_of(resolved, oses) if holds_mesh and not engine["roll_blocked"] else []
     build_later = builds_missing(resolved, oses, platform) if holds_mesh and not engine["roll_blocked"] else []
-    reach = inputs["reach"] or spec.get("reach") or ("canonical" if len(legs) > 1 else "local")
+    reach, reach_why = reach_of(inputs, spec, platform)
     return {
         "host": cfg.host, "manifest_version": cfg.version, "cards_bundle": hc.bundle_named(cfg), "mode": mode, "target": inputs["target"],
-        "spec": str(spec_path.relative_to(root)) if spec_path else "", "reach": reach,
+        "spec": str(spec_path.relative_to(root)) if spec_path else "", "reach": reach, "reach_why": reach_why,
         "cap": cap.as_dict(), "minutes": cap.minutes, "ttl_s": cap.ttl_s,
         "components": comp.identities(resolved), "mesh": mesh, "platform": platform, "build": build,
         "no_node": no_node, "network": network, "nodes_at_once": spec.get("nodes_at_once"),
@@ -435,6 +439,23 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         + [f"component {c.name}: {c.note}" for c in resolved.values() if c.status == comp.UNIMPLEMENTED]
         + build_later,
     }
+
+
+#: Why a run with platform legs has no reach of the plan's.
+REACH_ON_LEGS = ("each platform leg's node is started by the host's bring-up (its `node` part), and the engine hands "
+                 "it no reach")
+
+
+def reach_of(inputs: dict, spec: dict, platform: list) -> tuple[str, str]:
+    """(reach, why): the reach this run's plan has, and why when the plan decides none. With no platform legs the
+    run's nodes are the engine's own (a mesh on one runner, a suite's): the input's, else the spec's, else `local`.
+    With platform legs nothing reads a reach: what was asked is recorded as asked, an unasked one is empty, and the
+    why says so either way. (It used to be `canonical` for two legs or more and `local` for one, a guess by leg
+    count that no leg read; an A/B run on one platform, two legs, was told `local`.)"""
+    asked = str(inputs["reach"] or spec.get("reach") or "")
+    if not platform:
+        return asked or "local", ""
+    return asked, REACH_ON_LEGS + (f"; {asked!r} is recorded as asked, and no leg reads it" if asked else "")
 
 
 def build_oses(platform: list, mesh: bool) -> list:
@@ -680,8 +701,13 @@ def summary(out: dict) -> str:
     if out.get("network"):
         lines.append(f"- this run puts up to {out['nodes_at_once']} nodes on the canonical for up to {out['minutes']} "
                      f"minutes from {len(out['lanes'])} runners")
+    if out.get("reach_why"):                  # platform legs: nothing reads a reach, so none is printed as a fact
+        reach = (f"reach `{out['reach']}` as asked" if out["reach"] else "no reach set by the plan") + \
+            f" ({out['reach_why']})"
+    else:
+        reach = f"reach `{out['reach']}`"
     lines += [f"- host `{out['host']}` (manifest {out['manifest_version']}), mode "
-              f"`{out['mode']}`, reach `{out['reach']}`", f"- cap: {out['cap']['note']}; identity TTL "
+              f"`{out['mode']}`, {reach}", f"- cap: {out['cap']['note']}; identity TTL "
               f"{out['ttl_s']} s; "
              + ("a suite run that starts no node: no mesh, "
                 + ("the repository's mesh group (its nodes reach the canonical)" if out.get("network")

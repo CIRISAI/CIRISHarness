@@ -5,6 +5,10 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- Resolve no longer prints a reach that nothing reads. With platform legs the record's `reach` was `canonical` for
+  two legs or more and `local` for one, a guess by leg count (an A/B run on one platform was told `local`). A leg's
+  node is started by the host's bring-up, which is handed no reach, so `reach` is now what was asked, or empty,
+  and the new `reach_why` says no leg reads it. A run with no platform legs is unchanged.
 - A noise floor, masks and a quiet hook, so a pixel difference can be told from a change (CIRISHarness#28). The
   first real A/B run compared two arms that draw the same thing and reported 4.43% of pixels differing at one moment.
   - **Each still now takes a second frame by default, 0.4 s after the first.** This is the one change for a spec

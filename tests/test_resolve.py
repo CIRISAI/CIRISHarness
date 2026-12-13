@@ -55,7 +55,8 @@ def test_a_nodes_only_run_resolves_and_emits_one_mesh_chunk(consumer):
     assert out["components"]["server"]["version"] == "v0.6.7"
     assert out["components"]["client"]["status"] == c.UNUSED                    # no platform: no client read
     assert out["display_names"]["m"]["status"] == "unimplemented"
-    assert out["reach"] == "local" and out["unused_spec_keys"] == []
+    assert out["reach"] == "local" and out["reach_why"] == "" and out["unused_spec_keys"] == []
+    assert "mode `run`, reach `local`" in r.summary(out)
 
 
 def test_an_input_beats_the_spec_and_above_the_cap_is_clamped_not_refused(consumer):
@@ -64,11 +65,34 @@ def test_an_input_beats_the_spec_and_above_the_cap_is_clamped_not_refused(consum
     assert "clamped to 60" in r.summary(out)
 
 
-def test_platform_legs_and_the_reach_across_runners(consumer):
+def test_platform_legs_each_take_their_runner(consumer):
     out = go(consumer, platforms="linux ios", client="none")
     assert [leg["runs_on"] for leg in out["platform"]] == ["ubuntu-latest", "macos-15"]
-    assert out["mesh"] == [] and out["reach"] == "canonical"
+    assert out["mesh"] == []
     assert go(consumer, platforms="all", client="none")["platform"][-1]["platform"] == "ios"
+
+
+def test_the_plan_states_no_reach_for_platform_legs_because_no_leg_reads_one(consumer):
+    """The reach used to be guessed from the leg count (`canonical` for two or more, `local` for one) and printed as
+    a fact. A leg's node is started by the host's bring-up, which is handed no reach: neither the leg's matrix entry
+    nor the job's outputs carry one."""
+    for platforms in ("linux", "linux ios"):
+        out = go(consumer, platforms=platforms, client="none")
+        assert out["reach"] == "" and out["reach_why"] == r.REACH_ON_LEGS
+        assert "no reach set by the plan (each platform leg's node is started by the host's bring-up" in r.summary(out)
+        assert "reach `" not in r.summary(out)
+        assert all("reach" not in leg for leg in out["platform"])
+    asked = go(consumer, platforms="linux ios", client="none", reach="canonical")
+    assert asked["reach"] == "canonical" and asked["reach_why"].endswith(
+        "; 'canonical' is recorded as asked, and no leg reads it")
+    assert "reach `canonical` as asked (each platform leg's node" in r.summary(asked)
+    assert go(consumer, reach="canonical")["reach_why"] == "", "with no leg the reach is the run's own"
+
+
+def test_the_reach_is_not_a_step_output_a_job_could_mistake_for_a_fact(consumer, tmp_path):
+    gho = tmp_path / "out.txt"
+    r.write_outputs(gho, go(consumer, platforms="linux ios", client="none"))
+    assert "reach=\n" in gho.read_text(encoding="utf-8")
 
 
 def test_plan_and_gate_hold_no_mesh_and_read_no_component(consumer):
