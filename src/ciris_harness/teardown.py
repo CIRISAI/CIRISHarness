@@ -120,7 +120,7 @@ def mark_evidence_scrubbed(work: Path, d: Path) -> None:
 #: Written into an evidence directory by a scrub that finished with nothing left it could not scrub: the scrub's
 #: summary and a hash of every file it left. The workflow uploads an evidence directory only when this is there and
 #: still matches its files (gate_evidence); a run cancelled before the scrub therefore uploads no evidence at all.
-MARKER = ".harness-scrubbed"
+MARKER = "harness-scrubbed.json"
 
 
 def _why(e: BaseException) -> str:

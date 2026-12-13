@@ -3,6 +3,10 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- The scrub marker is `harness-scrubbed.json`, no longer a hidden file, so upload-artifact (which leaves hidden files out by default) ships it with the evidence and a reader can see that the evidence was scrubbed and what the scrub did (RATCHET run 49062083107).
+
 ## 0.7.2 (2026-12-12)
 
 - On the mock model (`model: mock:<name>`) the agent URL the host's `ai` part sets (`leg.agent_url`) reaches the
