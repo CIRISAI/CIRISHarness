@@ -67,6 +67,7 @@ ENGINE_MODULES = (
     "ab",                 # A/B: two client arms of one spec, the comparison record and the side-by-side page
     "scene",              # mode scene: beats cut from the cards' plan, pace, content, media, display names
     "crossrun",           # a scene across runners: legs as coordinator and workers, the mailbox, the barrier
+    "artifact_mailbox",   # the mailbox of a run across runners, in the run's own artifacts (no token a person makes)
     "crossdial",          # a dial across runners: apps on legs, nodes on chunks of their own, values, NAT facts
     "joint",              # a joint check: one consumer command over every place's evidence, in the verdict job
     "platform_leg",       # the platform port: one app up on one runner, in the engine's order and limits (H11)

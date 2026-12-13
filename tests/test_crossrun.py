@@ -113,9 +113,9 @@ def test_each_a_b_arm_is_its_own_group_on_the_mailbox(consumer):
 
 # ─── the mailbox and the barrier ─────────────────────────────────────────────
 
-def test_the_barrier_waits_for_every_device_and_names_who_never_came():
-    rv = cc.MemoryRendezvous()
-    rv.put("r/b/ready", {"device": "b"})
+def test_the_barrier_waits_for_every_device_and_names_who_never_came(places):
+    places("b").put("r/b/ready", {"device": "b"})
+    rv = places("a")
     assert "every device ready" in xr.barrier(rv, "r", "a", ["a", "b"], 5, poll_s=0.01)
     with pytest.raises(TimeoutError, match=r"\['c'\] not ready within 0 s"):
         xr.barrier(rv, "r", "a", ["a", "b", "c"], 0.05, poll_s=0.01)
@@ -146,13 +146,15 @@ def test_the_rendezvous_command_refuses_without_the_token(monkeypatch, capsys):
 
 # ─── the legs ────────────────────────────────────────────────────────────────
 
-def leg(tmp_path, platform, role, rv, cmd=None, peers_ready=True):
+def leg(tmp_path, platform, role, places, cmd=None, peers_ready=True):
     (tmp_path / "runs").mkdir(exist_ok=True)
     (tmp_path / "runs" / "call.yaml").write_text(yaml.safe_dump(SPEC), encoding="utf-8")
     device = "a" if platform == "android" else "b"
     cross = {"run": "r1", "coordinator": "a", "devices": {"a": "android", "b": "ios"}, "device": device, "role": role}
     if peers_ready:
-        rv.put(f"r1/{'b' if device == 'a' else 'a'}/ready", {})
+        peer = "b" if device == "a" else "a"
+        places(peer).put(f"r1/{peer}/ready", {})
+    rv = places(device)
     host = FakeHost()
     req = pl.Request(mode="scene", capture="stills", spec="runs/call.yaml", device=device, cross=cross)
     run = pl.LegRun(host, pl.Leg(platform, tmp_path / "w" / platform, tmp_path / "e" / platform), req,
@@ -162,31 +164,30 @@ def leg(tmp_path, platform, role, rv, cmd=None, peers_ready=True):
     return host, run, run.run()
 
 
-def test_the_barrier_comes_after_install_and_before_the_mesh_clock(tmp_path, monkeypatch):
+def test_the_barrier_comes_after_install_and_before_the_mesh_clock(tmp_path, monkeypatch, places):
     monkeypatch.setattr(pl.capped, "BRINGUP_MINUTES", 45)
-    rv = cc.MemoryRendezvous()
     cmd = FakeCommand()
-    host, run, doc = leg(tmp_path, "android", "coordinator", rv, cmd)
+    host, run, doc = leg(tmp_path, "android", "coordinator", places, cmd)
     names = [s["name"] for s in doc["steps"]]
     assert names[:4] == ["boot", "install", "barrier", "node"] and doc["steps"][2]["outcome"] == "pass"
-    assert doc["mesh"]["started"] and rv.get("r1/a/ready", 0) is not None
+    assert doc["mesh"]["started"] and places("b").get("r1/a/ready", 1) is not None, "the other leg can read it"
     argv = cmd.argvs[0]
     assert argv[2:5] == ["ciris_harness", "scene", "run"] and argv[argv.index("--remote") + 1] == "b"
     assert argv[argv.index("--rendezvous") + 1] == "github:o/r#7" and argv[argv.index("--run") + 1] == "r1"
     assert argv[argv.index("--token-env") + 1] == xr.TOKEN_ENV and "scene (coordinator)" in doc["board"]
 
 
-def test_a_peer_that_never_comes_is_an_error_and_starts_no_clock(tmp_path, monkeypatch):
+def test_a_peer_that_never_comes_is_an_error_and_starts_no_clock(tmp_path, monkeypatch, places):
     monkeypatch.setattr(pl.capped, "BRINGUP_MINUTES", 0.002)
-    host, run, doc = leg(tmp_path, "android", "coordinator", cc.MemoryRendezvous(), peers_ready=False)
+    host, run, doc = leg(tmp_path, "android", "coordinator", places, peers_ready=False)
     bar = next(s for s in doc["steps"] if s["name"] == "barrier")
     assert bar["status"] == "error" and "['b'] not ready" in bar["detail"]
     assert "node" not in host.calls and doc["mesh"]["started"] is None and doc["verdict"] == "error"
 
 
-def test_a_worker_leg_runs_the_worker_with_its_stills_and_record(tmp_path):
+def test_a_worker_leg_runs_the_worker_with_its_stills_and_record(tmp_path, places):
     cmd = FakeCommand()
-    _, _, doc = leg(tmp_path, "ios", "worker", cc.MemoryRendezvous(), cmd)
+    _, _, doc = leg(tmp_path, "ios", "worker", places, cmd)
     argv = cmd.argvs[0]
     assert argv[2:4] == ["ciris_harness", "worker"] and argv[argv.index("--device") + 1] == "b"
     assert argv[argv.index("--spec") + 1] == "runs/call.yaml" and argv[argv.index("--capture") + 1] == "stills"
@@ -208,17 +209,16 @@ class Driver:
         return {}
 
 
-def test_the_coordinator_drives_the_remote_device_through_the_mailbox_and_the_worker_shoots_its_own(tmp_path):
-    rv = cc.MemoryRendezvous()
+def test_the_coordinator_drives_the_remote_device_through_the_mailbox_and_the_worker_shoots_its_own(tmp_path, places):
     drv = Driver()
     cam = stills.Camera(tmp_path / "worker" / "stills", stills.moments(SPEC), {"b": Shooter()}, default="b")
-    worker = cc.Worker(rv, "r1", "b", drv, poll=0.01)
+    worker = cc.Worker(places("b"), "r1", "b", drv, poll=0.01)
     result = {}
     t = threading.Thread(target=lambda: result.update(stopped=worker.serve(idle_timeout=10, after_step=cam.after_step)))
     t.start()
     ports.register("h", display_name=lambda d, s, n: True)
     sp = scene.plan(SPEC, planner)
-    ex = {"a": Exec(), "b": cc.RemoteExecutor(rv, "r1", "b", timeout=10, resend=1)}
+    ex = {"a": Exec(), "b": cc.RemoteExecutor(places("a"), "r1", "b", timeout=10, resend=1)}
     doc = scene.run(sp, SPEC, ex, {"a": Shooter()}, tmp_path / "coord", tmp_path / "scene.json", tmp_path / "m",
                     "stills", sleep=lambda s: None, only="a")
     t.join(10)
@@ -229,8 +229,8 @@ def test_the_coordinator_drives_the_remote_device_through_the_mailbox_and_the_wo
     assert taken[0]["status"] == "pass" and taken[0]["step"] == 6, "the worker took its own device's still"
 
 
-def test_a_worker_whose_coordinator_never_stops_it_says_so(tmp_path):
-    assert cc.Worker(cc.MemoryRendezvous(), "r", "b", Driver(), poll=0.01).serve(idle_timeout=0.1) is False
+def test_a_worker_whose_coordinator_never_stops_it_says_so(tmp_path, places):
+    assert cc.Worker(places("b"), "r", "b", Driver(), poll=0.01).serve(idle_timeout=0.1) is False
 
 
 # ─── the workflow ────────────────────────────────────────────────────────────
@@ -254,3 +254,42 @@ def test_the_workflow_opens_and_closes_the_mailbox_with_the_named_secret_only_wh
     close = next(s for s in wf["jobs"]["verdict"]["steps"] if s.get("name") == "Close the rendezvous")
     assert close["if"] == "always() && needs.resolve.outputs.rendezvous != ''"
     assert not any("${{" in str(s.get("run", "")) for s in holders)
+
+
+# ─── the artifact mailbox on a leg (artifact_mailbox.py; fake_results.py) ────
+
+def test_a_leg_whose_mailbox_cannot_be_read_is_an_error_naming_the_http_status_and_starts_no_clock(tmp_path):
+    from fake_results import FakeResults
+    svc = FakeResults()
+    svc.fail("ListArtifacts", 401, times=10 ** 6)
+    host, run, doc = leg(tmp_path, "android", "coordinator", lambda place: svc.mailbox(place, box="r1"),
+                         peers_ready=False)
+    bar = next(s for s in doc["steps"] if s["name"] == "barrier")
+    assert bar["status"] == "error" and "cannot be read: ListArtifacts: HTTP 401" in bar["detail"]
+    assert "node" not in host.calls and doc["mesh"]["started"] is None and doc["verdict"] == "error"
+
+
+def test_a_leg_given_an_artifact_address_runs_its_role_with_it_and_keeps_one_mailbox(tmp_path, monkeypatch):
+    from ciris_harness import artifact_mailbox as am
+    from fake_results import ORIGIN, FakeResults
+    svc = FakeResults()
+    svc.mailbox("b", box="r1").put("r1/b/ready", {})
+    monkeypatch.setattr(urllib.request, "urlopen", svc.open)
+    monkeypatch.setenv(am.TOKEN_ENV, svc.token("job-android"))
+    monkeypatch.setenv(am.URL_ENV, ORIGIN + "/")
+    (tmp_path / "runs").mkdir(exist_ok=True)
+    (tmp_path / "runs" / "call.yaml").write_text(yaml.safe_dump(SPEC), encoding="utf-8")
+    cross = {"run": "r1", "coordinator": "a", "devices": {"a": "android", "b": "ios"}, "device": "a",
+             "role": "coordinator", "mailbox": "artifacts"}
+    cmd = FakeCommand()
+    run = pl.LegRun(FakeHost(), pl.Leg("android", tmp_path / "w", tmp_path / "e"),
+                    pl.Request(mode="scene", capture="stills", spec="runs/call.yaml", device="a", cross=cross),
+                    tmp_path / "records", capped.MeshClock(capped.clamp(20)), root=tmp_path, command=cmd,
+                    capture_dir=tmp_path / "capture", address={"artifacts": "r1"})
+    doc = run.run()
+    assert next(s for s in doc["steps"] if s["name"] == "barrier")["status"] == "pass"
+    argv = cmd.argvs[0]
+    assert argv[argv.index("--rendezvous") + 1] == "artifacts:r1"
+    assert isinstance(run.rendezvous, am.ArtifactMailbox) and run.rendezvous.sender.startswith("a-")
+    assert run._exchange() is run.rendezvous, "one mailbox for the leg: it counts the job's writes"
+    assert len([n for n in svc.names() if ".a-" in n]) == 1, "one ready mark"

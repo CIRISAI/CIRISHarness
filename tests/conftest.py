@@ -63,3 +63,27 @@ def own_port_slice():
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "network: fetches from GitHub; skipped offline, never skipped in CI ($CI)")
+
+
+@pytest.fixture(params=["memory", "artifacts"])
+def places(request):
+    """place -> that place's mailbox, all of one run: the mailbox contract, held by both mailboxes.
+
+    `memory`: the one in-memory mailbox every place shares, which the engine's tests have always used. `artifacts`:
+    an artifact mailbox per place, each in a job of its own, over one fake of GitHub's results service
+    (fake_results.py). A test that takes this fixture runs once over each, so the coordinator, the worker, the
+    barrier and the values are held to the same behaviour on both."""
+    from ciris_harness import card_coordinator as cc
+    if request.param == "memory":
+        rv = cc.MemoryRendezvous()
+        return lambda place: rv
+    from fake_results import FakeResults
+    svc = FakeResults()
+    made: dict = {}
+
+    def make(place: str):
+        if place not in made:
+            made[place] = svc.mailbox(place, box="r1")
+        return made[place]
+    make.service = svc
+    return make

@@ -61,9 +61,13 @@ def consumer(tmp_path, monkeypatch):
     return tmp_path
 
 
-def go(consumer, spec="pair", secret=True, planner=None, **inputs):
+def go(consumer, spec="pair", secret=True, planner=None, probe=None, **inputs):
+    """`probe`: what the resolve job's probe step found about the run's own artifacts ((ok, sentence)); None: it
+    did not run."""
     env = {"GITHUB_SHA": "1" * 40, "GITHUB_RUN_ID": "77", "GITHUB_RUN_ATTEMPT": "1",
            xr.SET_ENV: "true" if secret else "false"}
+    if probe is not None:
+        env[xr.PROBE_ENV] = json.dumps({"ok": probe[0], "said": probe[1]})
     return r.resolve(r.inputs_from(json.dumps({"mode": "dial", "spec": spec, **inputs})), consumer, env=env,
                      reads=READS, pins=PINS, dial_planner=planner or (lambda doc: None))
 
@@ -94,9 +98,42 @@ def test_an_app_and_a_node_meet_across_a_leg_and_a_chunk(consumer):
     assert {out["platform"][0]["cross"]["role"], out["mesh"][0]["cross"]["role"]} == {"coordinator", "worker"}
 
 
-def test_without_the_secret_it_is_unimplemented_naming_it(consumer):
-    out = go(consumer, secret=False)
-    assert any(xr.TOKEN_ENV in u for u in out["unimplemented"]) and not any("cross" in c for c in out["mesh"])
+def test_without_a_mailbox_it_is_unimplemented_saying_why_and_naming_the_secret(consumer):
+    out = go(consumer, secret=False, probe=(False, "ListArtifacts: HTTP 404 (no handler)"))
+    said = [u for u in out["unimplemented"] if "mode dial across runners" in u]
+    assert len(said) == 1 and "ListArtifacts: HTTP 404 (no handler)" in said[0] and xr.TOKEN_ENV in said[0]
+    assert not any("cross" in c for c in out["mesh"]) and out["mailbox"]["kind"] is None
+    assert any(xr.TOKEN_ENV in u for u in go(consumer, secret=False)["unimplemented"]), "nor when no probe ran"
+
+
+def test_with_the_run_s_own_artifacts_a_dial_across_runners_needs_no_secret(consumer, tmp_path):
+    out = go(consumer, secret=False, probe=(True, "the results service answered ListArtifacts (1 artifact(s))"))
+    assert out["unimplemented"] == [] and [c["chunk"] for c in out["mesh"]] == ["node-a", "node-b"]
+    assert {c["cross"]["mailbox"] for c in out["mesh"]} == {"artifacts"}, "each place's record names the mailbox"
+    assert out["mailbox"]["kind"] == "artifacts" and "the job's own credential" in out["mailbox"]["why"]
+    f = tmp_path / "o"
+    r.write_outputs(f, out)
+    assert "mailbox=artifacts\n" in f.read_text(encoding="utf-8")
+    assert "- mailbox: artifacts: the run's own artifacts" in r.summary(out)
+    assert r.record(out, None, {})["resolved"]["mailbox"]["kind"] == "artifacts"
+
+
+def test_the_issue_is_only_the_fallback(consumer, tmp_path):
+    out = go(consumer, secret=True, probe=(True, "ok"))
+    assert out["mailbox"]["kind"] == "artifacts", "the secret is set, and the artifacts still come first"
+    out = go(consumer, secret=True, probe=(False, "ListArtifacts: HTTP 503 after 3 attempt(s); gave up (x)"))
+    assert out["mailbox"]["kind"] == "issue" and "HTTP 503" in out["mailbox"]["why"] and out["unimplemented"] == []
+    assert {c["cross"]["mailbox"] for c in out["mesh"]} == {"issue"}
+    f = tmp_path / "o"
+    r.write_outputs(f, out)
+    assert "mailbox=issue\n" in f.read_text(encoding="utf-8")
+
+
+def test_a_run_that_is_not_across_runners_names_no_mailbox(consumer, tmp_path):
+    out = go(consumer, topology="pair", probe=(True, "ok"))
+    f = tmp_path / "o"
+    r.write_outputs(f, out)
+    assert out["mailbox"] is None and "mailbox=\n" in f.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("doc, platforms, want", [
@@ -153,14 +190,14 @@ def test_a_value_that_may_not_travel_is_refused_by_name(name, value, want):
     assert xd.check_value("contact", "ciris:node:5f2a9c1e0b7d") is None
 
 
-def test_values_are_published_and_collected_by_name_from_every_other_device(tmp_path):
-    rv = cc.MemoryRendezvous()
+def test_values_are_published_and_collected_by_name_from_every_other_device(tmp_path, places):
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "contact").write_text("code-a\n", encoding="utf-8")
     (tmp_path / "out" / "room").write_text("Bearer abcdefghijklmnopqrst", encoding="utf-8")
-    done, bad = xd.publish(rv, "r", "a", tmp_path / "out", ["contact", "room", "missing"])
+    done, bad = xd.publish(places("a"), "r", "a", tmp_path / "out", ["contact", "room", "missing"])
     assert done == {"contact": "code-a"} and len(bad) == 2 and "looks like a secret" in bad[0] + bad[1]
-    got, missing = xd.collect(rv, "r", ["contact", "room"], ["a", "b"], "b", tmp_path / "in", 0.05, poll_s=0.01)
+    got, missing = xd.collect(places("b"), "r", ["contact", "room"], ["a", "b"], "b", tmp_path / "in", 0.05,
+                              poll_s=0.01)
     assert got == {"contact": {"a": "code-a"}} and missing == ["room"]
     assert (tmp_path / "in" / "contact").read_text() == "code-a" == (tmp_path / "in" / "contact.a").read_text()
 
@@ -239,10 +276,10 @@ def run_chunk(tmp_path, spec, device, role, rv, **kw):
                          mesh_factory=FakeMesh, **kw)
 
 
-def test_two_node_chunks_meet_through_the_mailbox_and_trade_their_contacts(tmp_path):
-    rv = cc.MemoryRendezvous()
+def test_two_node_chunks_meet_through_the_mailbox_and_trade_their_contacts(tmp_path, places):
     got = {}
-    threads = [threading.Thread(target=lambda d=d, role=role: got.update({d: run_chunk(tmp_path, PAIR, d, role, rv)}))
+    threads = [threading.Thread(target=lambda d=d, role=role: got.update({d: run_chunk(tmp_path, PAIR, d, role,
+                                                                                         places(d))}))
                for d, role in (("a", "coordinator"), ("b", "worker"))]
     [t.start() for t in threads]
     [t.join(60) for t in threads]
@@ -253,29 +290,28 @@ def test_two_node_chunks_meet_through_the_mailbox_and_trade_their_contacts(tmp_p
         assert doc["exchange"]["announce"]["published"] == {"contact": f"code-{d}"}
         assert doc["exchange"]["meet"]["consumed"] == {"contact": {other: f"code-{other}"}}
         assert doc["nat"][0]["link"] == "direct" and doc["rows"][-1]["name"] == "nat"
+        assert doc["mailbox"] in ("artifacts", "MemoryRendezvous"), "the record names the mailbox it used"
     assert all(m.shipped for m in FakeMesh.made[-2:]), "a node across runners starts as a shipped install"
 
 
-def test_a_peer_that_never_comes_is_an_error_and_boots_no_node(tmp_path):
+def test_a_peer_that_never_comes_is_an_error_and_boots_no_node(tmp_path, places):
     FakeMesh.made.clear()
-    doc = run_chunk(tmp_path, PAIR, "a", "coordinator", cc.MemoryRendezvous(), barrier_s=0.05)
+    doc = run_chunk(tmp_path, PAIR, "a", "coordinator", places("a"), barrier_s=0.05)
     assert doc["verdict"] == "error" and "['b'] not ready" in doc["failure"] and FakeMesh.made == []
 
 
-def test_an_input_nobody_published_is_an_error_naming_it(tmp_path, monkeypatch):
+def test_an_input_nobody_published_is_an_error_naming_it(tmp_path, monkeypatch, places):
     monkeypatch.setattr(xd, "INPUT_WAIT_S", 0.05)
-    rv = cc.MemoryRendezvous()
-    rv.put("r1/b/ready", {})
-    doc = run_chunk(tmp_path, PAIR, "a", "coordinator", rv)
+    places("b").put("r1/b/ready", {})
+    doc = run_chunk(tmp_path, PAIR, "a", "coordinator", places("a"))
     meet = next(s for s in doc["suites"] if s["suite"] == "meet")
     assert doc["verdict"] == "error" and "input(s) ['contact'] were never published" in meet["why"]
 
 
-def test_a_node_that_reports_no_direct_link_fails_the_claim(tmp_path):
-    rv = cc.MemoryRendezvous()
-    rv.put("r1/b/ready", {})
-    rv.put("r1/value/contact/b", {"value": "code-b"})
-    doc = run_chunk(tmp_path, PAIR, "a", "coordinator", rv, nat_reader=lambda url, tok: 0)
+def test_a_node_that_reports_no_direct_link_fails_the_claim(tmp_path, places):
+    places("b").put("r1/b/ready", {})
+    places("b").put("r1/value/contact/b", {"value": "code-b"})
+    doc = run_chunk(tmp_path, PAIR, "a", "coordinator", places("a"), nat_reader=lambda url, tok: 0)
     assert doc["verdict"] == "fail" and "a node reports no direct link" in doc["failure"]
 
 
@@ -359,7 +395,7 @@ CROSS = {"run": "r1", "coordinator": "phone", "devices": {"phone": "android", "d
 
 def test_a_dial_on_a_leg_without_a_place_across_runners_is_unimplemented(tmp_path):
     doc, _ = leg(tmp_path, {})
-    assert doc["verdict"] == "unimplemented" and xr.TOKEN_ENV in doc["failure"]
+    assert doc["verdict"] == "unimplemented" and "resolve planned no mailbox for this run" in doc["failure"]
 
 
 def test_the_coordinator_leg_runs_the_dial_with_the_others_remote(tmp_path):
@@ -429,9 +465,61 @@ def test_the_agent_s_examples_resolve_across_runners(consumer, spec, platforms, 
     assert out["joint"] and not out["unimplemented"]
 
 
-def test_the_agent_s_cross_nat_caller_uses_known_inputs_and_only_the_named_secret():
+def test_the_agent_s_cross_nat_caller_uses_known_inputs_and_passes_no_secret():
+    """Two nodes on two runners, and the caller grants `contents: read` and passes nothing: the mailbox is the
+    run's own artifacts."""
     wf = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github" / "workflows" / "harness.yml").read_text())
-    (job,) = yaml.safe_load((EX / "cross-nat-pair-caller.yml").read_text(encoding="utf-8"))["jobs"].values()
+    text = (EX / "cross-nat-pair-caller.yml").read_text(encoding="utf-8")
+    (job,) = yaml.safe_load(text)["jobs"].values()
     assert job["permissions"] == {"contents": "read"} and set(job["with"]) <= set(wf[True]["workflow_call"]["inputs"])
-    assert set(job["secrets"]) == {xr.TOKEN_ENV} <= set(wf[True]["workflow_call"]["secrets"])
+    assert "secrets" not in job and "secrets." not in text
+    assert wf[True]["workflow_call"]["secrets"][xr.TOKEN_ENV] == {"required": False}, "the fallback stays optional"
     assert job["uses"].endswith(f"@v{__import__('ciris_harness').__version__}")
+
+
+# ─── a mailbox that stops answering (the artifact mailbox; fake_results.py) ──
+
+def test_a_mailbox_that_refuses_the_credential_is_an_error_naming_the_status_and_boots_no_node(tmp_path):
+    from fake_results import FakeResults
+    svc = FakeResults()
+    FakeMesh.made.clear()
+    svc.fail("ListArtifacts", 403, times=10 ** 6)
+    doc = run_chunk(tmp_path, PAIR, "a", "coordinator", svc.mailbox("a", box="r1"))
+    assert doc["verdict"] == "error" and doc["rows"][0]["name"] == "barrier" and FakeMesh.made == []
+    assert "cannot be read: ListArtifacts: HTTP 403" in doc["failure"]
+
+
+def test_a_mailbox_that_stops_mid_run_is_an_error_row_by_name_and_the_node_is_still_stopped(tmp_path, monkeypatch):
+    from fake_results import FakeResults
+    svc = FakeResults()
+    svc.mailbox("b", box="r1").put("r1/b/ready", {})
+    rv = svc.mailbox("a", box="r1")
+    real = rv.put
+
+    def put(key, doc):
+        if "/value/" in key:
+            svc.fail("CreateArtifact", 401, times=10 ** 6)
+        return real(key, doc)
+    rv.put = put
+    monkeypatch.setattr(xd, "INPUT_WAIT_S", 0.05)
+    doc = run_chunk(tmp_path, PAIR, "a", "coordinator", rv)
+    announce = next(s for s in doc["suites"] if s["suite"] == "announce")
+    assert doc["verdict"] == "error" and announce["verdict"] == "error"
+    assert "output contact: not published" in announce["why"] and "CreateArtifact: HTTP 401" in announce["why"]
+
+
+def test_values_that_cannot_be_read_are_missing_and_say_why(tmp_path):
+    from fake_results import FakeResults
+    svc = FakeResults()
+    svc.fail("ListArtifacts", 404, times=10 ** 6)
+    got, missing = xd.collect(svc.mailbox("b", box="r1"), "r", ["contact"], ["a", "b"], "b", tmp_path / "in", 30,
+                              poll_s=0.01)
+    assert got == {} and len(missing) == 1 and missing[0].startswith("contact (") and "HTTP 404" in missing[0]
+
+
+def test_a_node_chunk_takes_the_artifact_mailbox_from_its_address_and_says_when_the_credential_is_missing(tmp_path):
+    env = {xr.ADDRESS_ENV: json.dumps({"artifacts": "77-1"})}
+    doc = xd.node_chunk(chunk_for(PAIR, "a", "coordinator"), PAIR, capped.MeshClock(capped.clamp(20)),
+                        tmp_path / "w", tmp_path, env, installer, mesh_factory=FakeMesh)
+    assert doc["verdict"] == "error" and doc["rows"][0]["name"] == "mailbox"
+    assert "was not given ACTIONS_RUNTIME_TOKEN" in doc["failure"] and "runtime-env action" in doc["failure"]

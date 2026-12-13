@@ -558,6 +558,15 @@ def _rendezvous(args):
     from ciris_harness import card_coordinator as cc  # noqa: PLC0415
     token = os.environ.get(args.token_env) if getattr(args, "token_env", None) else None
     r = args.rendezvous
+    if r.startswith("artifacts:"):
+        # artifacts:<box>: the run's own artifacts, with the job's runtime credential from the environment
+        # (artifact_mailbox.py); no token of the caller's. ONE mailbox for the process: it keeps what it fetched and
+        # counts what it wrote against the job's 500 artifacts, so every remote device's executor shares it.
+        from ciris_harness import artifact_mailbox as am  # noqa: PLC0415
+        if getattr(args, "_mailbox", None) is None:
+            args._mailbox = am.ArtifactMailbox(am.from_env(), r[len("artifacts:"):],
+                                               getattr(args, "device", None) or "coordinator")
+        return args._mailbox
     if r.startswith("github:"):
         # github:<owner/repo>#<issue>: the run's mailbox issue, with the workflow's GITHUB_TOKEN (--token-env)
         repo, _, issue = r[len("github:"):].partition("#")
@@ -836,7 +845,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("action", choices=("plan", "run"))
     p.add_argument("file", help="a dial file, or a dial's name in the configuration's `dials` directory")
     p.add_argument("--devices", help="devices.json: per device {test_url, node_url}, {remote: true} or {api, bindings}")
-    p.add_argument("--rendezvous", help="the relay URL, or a directory shared by processes on one machine")
+    p.add_argument("--rendezvous", help="the relay URL, a directory shared by processes on one machine, "
+                                        "artifacts:<box> or github:<repo>#<issue>")
     p.add_argument("--run", default="dial", help="the run id the workers were started with")
     p.add_argument("--token-env", help="the environment variable that holds the relay's token")
     p.add_argument("--lenient", action="store_true")

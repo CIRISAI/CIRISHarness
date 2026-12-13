@@ -119,6 +119,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Protocol, runtime_checkable
 
+from ciris_harness import artifact_mailbox
 from ciris_harness import capped
 from ciris_harness import capture
 from ciris_harness import components as comp
@@ -609,7 +610,10 @@ class LegRun:
         if rc is None:
             return {"name": name, "verdict": "error", "outcome": TIMEOUT, "seconds": secs, "log": str(log),
                     "detail": f"TIMEOUT: no exit within its limit of {limit:.0f} s; its process group was killed"}
-        return {"name": name, "verdict": "pass" if rc == 0 else ("error" if rc == 127 else "fail"),
+        # 127: the command could not run. artifact_mailbox.EXIT_CODE: the run's mailbox could not be written or read.
+        # Either way the run was not established, which is an error and not the product's failure.
+        not_established = rc in (127, artifact_mailbox.EXIT_CODE)
+        return {"name": name, "verdict": "pass" if rc == 0 else ("error" if not_established else "fail"),
                 "outcome": PASS if rc == 0 else FAIL, "seconds": secs, "log": str(log), "rc": rc,
                 "detail": "exit 0" if rc == 0 else f"exit {rc}: {tail[-600:]}"}
 
@@ -906,8 +910,7 @@ class LegRun:
         t0 = self.now()
 
         def wait(leg, timeout_s):
-            rv = self.rendezvous or crossrun.mailbox(self.address)
-            return crossrun.barrier(rv, x["run"], x["device"], sorted(x["devices"]), timeout_s)
+            return crossrun.barrier(self._exchange(), x["run"], x["device"], sorted(x["devices"]), timeout_s)
         try:
             if self.rendezvous is None:
                 crossrun.address(self.address)
@@ -958,7 +961,7 @@ class LegRun:
         if not r.cross:
             self.mode.append({"name": "dial", "verdict": "unimplemented", "seconds": 0,
                               "detail": "a dial on platform legs runs across runners, and this leg was given no "
-                                        f"place in one: {crossrun.NO_SECRET}"})
+                                        f"place in one: {crossrun.NO_PLACE}"})
             return False
         if not r.cross.get("plan"):
             return True                              # no destinations: the suites do the work, with their values
@@ -997,8 +1000,12 @@ class LegRun:
         return True
 
     def _exchange(self):
+        """The run's mailbox for this leg's own writes and reads (the barrier, the suites' values): one object for
+        the leg, so an artifact mailbox keeps what it fetched and counts what it wrote."""
         from ciris_harness import crossrun  # noqa: PLC0415
-        return self.rendezvous or crossrun.mailbox(self.address)
+        if self.rendezvous is None:
+            self.rendezvous = crossrun.mailbox(self.address, place=(self.req.cross or {}).get("device") or "leg")
+        return self.rendezvous
 
     def _inputs(self, name: str, s: dict, values: dict) -> tuple:
         """The suite's slots, with `{device}`, `{inputs}` and `{outputs}`; its inputs waited for (crossdial.collect)."""

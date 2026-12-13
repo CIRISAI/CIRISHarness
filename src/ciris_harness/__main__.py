@@ -29,7 +29,7 @@ from ciris_harness import __version__
 TOOLS = {"resolve": "resolve", "components": "components", "mesh": "mesh", "teardown": "teardown",
          "verdict": "verdict", "platform": "platform_leg", "retry-on-fetch": "fetch_retry", "install": "install",
          "build": "build", "ab": "ab", "scene": "scene", "capture": "capture",
-         "rendezvous": "crossrun", "churn": "peer_churn", "joint": "joint"}
+         "rendezvous": "crossrun", "mailbox": "artifact_mailbox", "churn": "peer_churn", "joint": "joint"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -37,9 +37,16 @@ def main(argv: list[str] | None = None) -> int:
     if argv and argv[0] in ("-V", "--version"):
         print(f"ciris-harness {__version__}")
         return 0
-    if argv and argv[0] in TOOLS:
-        return importlib.import_module(f"ciris_harness.{TOOLS[argv[0]]}").main(argv[1:])
-    return importlib.import_module("ciris_harness.first_run").main(argv)
+    from ciris_harness import artifact_mailbox  # noqa: PLC0415
+    try:
+        if argv and argv[0] in TOOLS:
+            return importlib.import_module(f"ciris_harness.{TOOLS[argv[0]]}").main(argv[1:])
+        return importlib.import_module("ciris_harness.first_run").main(argv)
+    except artifact_mailbox.MailboxError as e:
+        # The run's mailbox could not be written or read (a coordinator, a worker, a scene): the run was not
+        # established. Named with the HTTP status, and an exit code the leg reads as `error`, never `fail`.
+        print(f"ERROR mailbox: {e}", file=sys.stderr)
+        return artifact_mailbox.EXIT_CODE
 
 
 if __name__ == "__main__":
