@@ -64,6 +64,11 @@ after that is read. A desktop home's incidents from an earlier run are not this 
 after the mode and before the host's teardown, since the host may move or delete them. A leg that never reached its
 `node` step is not gated. The gate's row is a `log gate` line on the board.
 
+The consumer's own build reaches the leg too ([own-build.md](own-build.md)): `leg.builds[<component>]` is what the
+install step found (`bin` for an executable, `wheel` for a wheel, with `version`, `ref`, `sha256`, `any_os`), the
+record's `builds` member says the same, and a wheel's path is the suites' `{<component>_wheel}`. A build this runner
+cannot use (a platform wheel built on another OS) is `unimplemented` on the leg, by name, before anything boots.
+
 Limits:
 
 - `containers:` (docker containers removed at teardown) is a mesh suite's key only; a leg suite cannot declare it.
@@ -100,6 +105,30 @@ mode `agent` (`HARNESS_CARD_MODE` overrides it), with the texts `api_key` (read 
 
 The record's `model` member says what was asked, what the key check found, and which model answered. When the
 host's seam does not say, it says the record carries only what was asked.
+
+### The mock model, by name
+
+`model: mock` (the default) is a node run: no with-AI leg, as before. `model: mock:<name>` (for example `mock:llm`)
+drives the with-AI destination against the consumer's mock model, for free:
+
+- provider `mock`, no secret, no key check; the `model` row is `pass` and says the leg runs against the mock model;
+- card mode `agent` (`HARNESS_CARD_MODE` still overrides), with the texts `api_key=mock`, `provider=mock` and
+  `model=<name>`;
+- the host's `ai` part is still required, and reads `leg.model` = `{asked: "mock:llm", provider: "mock", id: "llm",
+  secret: null, required: false}`: it starts the agent with its mock LLM;
+- the record's `model` member has `mock: true` and `says`: "the with-AI leg ran against the MOCK model (mock:llm),
+  not a real provider: it shows the with-AI path works end to end, not what any real model answers". The board line
+  says `model mock:llm (the mock model)`.
+
+Mock is only ever asked for by name. A real provider with no key is `unimplemented` as above, never a mock run.
+
+```yaml
+with:
+  mode: run
+  target: new_id_with_agent
+  platforms: linux
+  model: ${{ inputs.use_live_key && 'openrouter:qwen/qwen3.6-35b-a3b' || 'mock:llm' }}
+```
 
 The three model keys are set on the leg step only. No other step of the platform job has them, and a test holds the
 workflow to that.

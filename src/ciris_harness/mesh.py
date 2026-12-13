@@ -289,12 +289,20 @@ def native_provider(chunk: dict, clock: capped.MeshClock, work: Path, *, root: O
     agent = installed.get("agent")
 
     def slot(i: Optional[inst.Installed], what: str):
+        if i is not None and i.usable and what == "wheel":
+            if i.detail.get("wheel"):
+                return i.detail["wheel"]
+            return su.Unavailable(f"the {i.name} is not a wheel build (kind: wheel)")
         if i is not None and i.usable and getattr(i, what):
             return getattr(i, what)
+        if i is not None and i.usable and i.detail.get("kind") == "wheel":
+            return su.Unavailable(f"the {i.name} is the wheel its build made ({i.detail.get('filename')}), not "
+                                  f"installed by the harness: a suite installs it from {{{i.name}_wheel}}")
         return su.Unavailable(f"the {i.name if i else 'component'} is {i.status if i else 'missing'}"
                               + (f" ({i.note})" if i and i.note else ""))
     values = {"target": target or "all", "server_bin": slot(server, "bin"), "server_python": slot(server, "python"),
               "agent_bin": slot(agent, "bin"), "agent_python": slot(agent, "python"),
+              "server_wheel": slot(server, "wheel"), "agent_wheel": slot(agent, "wheel"),
               "topology": topo_src if isinstance(topo_src, str) else "",
               "known_red_flag": "--include-known-red" if chunk.get("include_known_red") else "",
               "seed": str(chunk.get("seed") or ""), "port_lo": "", "port_hi": "",

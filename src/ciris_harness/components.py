@@ -482,7 +482,8 @@ def resolve_component(name: str, spec: str, reads: Reads, pins: Optional[dict] =
                          detail={"ref": full, "repo": where, "cmd": declared["cmd"], "output": declared["output"],
                                  "runs_on": declared.get("runs_on", ""),
                                  "setup_action": declared.get("setup_action", ""),
-                                 "timeout_minutes": declared.get("timeout_minutes")})
+                                 "timeout_minutes": declared.get("timeout_minutes"),
+                                 **({"kind": declared["kind"]} if declared.get("kind") else {})})
 
     # form == "edge": recorded with what can be learnt without a build, and unimplemented by name.
     if not payload or not REF_RE.match(payload):

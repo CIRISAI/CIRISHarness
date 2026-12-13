@@ -1,10 +1,14 @@
 {
   "harness": 2,
-  "$comment": "CIRISAgent's manifest (requirements §2.7). The card members come from CIRISClient's release, not this checkout (cards_bundle; CIRISClient#431): the bundle's version is the ciris-client this repository installs, read from requirements.txt. A cards, registry, card_model, overlays, destinations, cases or dials member here as well would be refused.",
+  "$comment": "CIRISAgent's manifest (requirements §2.7). The card members come from CIRISClient's release, not this checkout (cards_bundle; CIRISClient#431): the bundle's version is the ciris-client this repository installs, read from requirements.txt. A cards, registry, card_model, overlays, destinations, cases or dials member here as well would be refused. `pins` says what `pin` means for the server and the client as data (the X.Y.Z in requirements.txt, looked up as the tag vX.Y.Z), so the resolve job never imports the adapters module, which needs the agent's own dependencies.",
   "host": "CIRISAgent",
   "runs": "tools/qa_runner/harness_runs",
   "log_gate": "tools/qa_runner/expected_incidents.json",
   "adapters": "tools.qa_runner.harness_adapters",
+  "pins": {
+    "server": "requirements.txt:^ciris-server==([0-9]+\\.[0-9]+\\.[0-9]+)",
+    "client": "requirements.txt:^ciris-client==([0-9]+\\.[0-9]+\\.[0-9]+)"
+  },
   "cards_bundle": {
     "repo": "CIRISAI/CIRISClient",
     "version": "pin",

@@ -15,7 +15,11 @@ venv under the work directory, and checks what it installed is what was decided:
                            `harness-build-<name>` and this job downloaded under <work>/builds (or $HARNESS_BUILDS):
                            its build.json must name the resolved commit, the file's sha256 must be the one the build
                            recorded, the execute bit (which an artifact drops) is restored, and `--version` must say
-                           what it said on the build's runner. A build the manifest did not declare is UNIMPLEMENTED
+                           what it said on the build's runner. A build the manifest did not declare is UNIMPLEMENTED.
+                           A WHEEL build (`kind: wheel`) is not installed here: its sha256 is checked and its path is
+                           handed to the consumer (HARNESS_<NAME>_WHEEL, the leg's `builds`, a suite's
+                           `{<name>_wheel}`), whose host installs it. A platform wheel built on another OS is
+                           UNIMPLEMENTED by name; a pure-Python one (`py*-none-any`) is usable on any OS
   agent   the same forms, with ciris-agent
   client  never installed here: an app is the platform job's
   edge    nothing of its own: it is the server build's pin (an `edge:` rev is unimplemented in components.py)
@@ -211,6 +215,8 @@ def install_built(c: dict, work: Path, *, run: Callable = _run, env: Optional[di
     if _sha256(binary) != doc.get("sha256"):
         return Installed(name, FAILED, note=f"{binary} has sha256 {_sha256(binary)}; the build recorded "
                                             f"{doc.get('sha256')}")
+    if doc.get("kind") == "wheel":
+        return _wheel_built(name, doc, binary, want_ref)
     binary.chmod(binary.stat().st_mode | 0o111)        # an artifact does not keep the execute bit
     says = version_of(str(binary), run)
     if says != (doc.get("version") or ""):
@@ -223,6 +229,30 @@ def install_built(c: dict, work: Path, *, run: Callable = _run, env: Optional[di
                      note=f"the consumer's build at {want_ref[:12]}",
                      detail={"form": "build", "ref": want_ref, "cmd": doc.get("cmd"), "output": doc.get("output"),
                              "sha256": doc.get("sha256"), "says": says, "duration_s": doc.get("duration_s")})
+
+
+def _wheel_built(name: str, doc: dict, wheel: Path, ref: str) -> Installed:
+    """A wheel the build job built, checked (its sha256 already was): handed to the consumer's host, which installs
+    it. Usable on this runner when it is pure Python, or was built on a runner of this OS; else UNIMPLEMENTED."""
+    from ciris_harness.build import runner_os  # noqa: PLC0415 - build imports this module
+    facts = doc.get("wheel") or {}
+    here, there = runner_os(), str(doc.get("os") or "")
+    any_os = bool(facts.get("any_os"))
+    detail = {"form": "build", "kind": "wheel", "ref": ref, "cmd": doc.get("cmd"), "output": doc.get("output"),
+              "wheel": str(wheel), "filename": wheel.name, "sha256": doc.get("sha256"), "any_os": any_os,
+              "built_on": there, "tags": facts.get("tags"), "duration_s": doc.get("duration_s")}
+    version = str(doc.get("version") or "")
+    if not any_os and there != here:
+        return Installed(name, UNIMPLEMENTED, version,
+                         note=f"the built {name} is {wheel.name}, a {(facts.get('tags') or {}).get('platform', '?')} "
+                              f"wheel built on {there or 'an unrecorded OS'} ({doc.get('runs_on') or '?'}); this "
+                              f"runner is {here}, and a platform wheel runs only on a runner like the one it was "
+                              "built on (a pure-Python py*-none-any wheel would run anywhere)",
+                         detail=detail)
+    why = (f"a pure-Python wheel, usable on any OS (built on {there})" if any_os else f"built on {there}, as here")
+    return Installed(name, INSTALLED, version, "", "",
+                     note=f"the consumer's build at {ref[:12]}: {wheel.name}, {why}; the host installs it",
+                     detail=detail)
 
 
 def install(identities: Optional[dict], work: Path, *, local: Optional[dict] = None, run: Callable = _run,
@@ -257,7 +287,8 @@ def main(argv: Optional[list] = None) -> int:
     ap.add_argument("--built-only", action="store_true",
                     help="install only the components the build job built (the platform job's use)")
     ap.add_argument("--github-env", type=Path,
-                    help="append HARNESS_<NAME>_BIN and HARNESS_<NAME>_BUILT for each built component")
+                    help="append HARNESS_<NAME>_BIN (a wheel: HARNESS_<NAME>_WHEEL) and HARNESS_<NAME>_BUILT for "
+                         "each built component")
     args = ap.parse_args(argv)
     out = install(comp.from_env(), Path(args.work), local={"server": args.server_bin} if args.server_bin else None,
                   built_only=args.built_only)
@@ -268,7 +299,10 @@ def main(argv: Optional[list] = None) -> int:
             for v in out.values():
                 if v.status == INSTALLED and v.detail.get("form") == "build":
                     n = v.name.upper()
-                    fh.write(f"HARNESS_{n}_BIN={v.bin}\nHARNESS_{n}_BUILT={v.detail['ref']}\n")
+                    if v.detail.get("kind") == "wheel":
+                        fh.write(f"HARNESS_{n}_WHEEL={v.detail['wheel']}\nHARNESS_{n}_BUILT={v.detail['ref']}\n")
+                    else:
+                        fh.write(f"HARNESS_{n}_BIN={v.bin}\nHARNESS_{n}_BUILT={v.detail['ref']}\n")
     return 1 if any(v.status == FAILED for v in out.values()) else 0
 
 

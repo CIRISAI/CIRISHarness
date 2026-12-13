@@ -19,7 +19,8 @@ says how the component is built.
 | key | |
 |---|---|
 | `cmd` | required. One command line, run at the consumer's root as an argv (split like a shell, run without one): `&&`, `\|`, `;`, redirections and `$(` are refused by name; put a sequence in a script and name the script |
-| `output` | required. The produced executable, relative to the root and inside it |
+| `output` | required. The produced executable, relative to the root and inside it; with `kind: wheel`, a glob ending in `.whl` that matches the one wheel |
+| `kind` | optional, default `executable`: one file that answers `--version`. `wheel` (agent only): one wheel the platform leg's host installs (below) |
 | `setup_action` | optional. Exactly `./.github/actions/harness-build-setup`, a composite action in the CONSUMER'S repository that installs its toolchains and restores its caches (a workflow's `uses:` takes no expression, so the path is fixed; it must exist when the manifest is read). `examples/server/harness-build-setup/action.yml` is CIRISServer's, as a template |
 | `runs_on` | optional, default `ubuntu-latest`. One runner label |
 | `timeout_minutes` | optional, default 60, at most 90. The engine ends the build at this bound and writes its record |
@@ -46,6 +47,39 @@ What happens:
    built on (`runs_on`): a platform leg on another OS fails its install by name, never falls back to a release.
 4. The run record names the build's ref, command, duration, output sha256 and version. A build job that ended
    `failure` or `cancelled` without a record of its own is an `error` in the verdict, by name.
+
+## A wheel
+
+The agent's build may be a wheel installed on the leg, not an executable. It says so (the server is booted by the
+harness itself, so its build is always one executable; `kind: wheel` on `build.server` is refused by name):
+
+    "build": {
+      "agent": {
+        "cmd": "python -m build --wheel --outdir dist",
+        "output": "dist/*.whl",
+        "kind": "wheel",
+        "setup_action": "./.github/actions/harness-build-setup"
+      }
+    }
+
+What changes, step by step:
+
+1. `resolve` puts `kind: wheel` in the component's identity and the build matrix entry.
+2. After `cmd`, the glob must match exactly one file: none, or two (a stale `dist/`), is a `fail` naming what it
+   matched. The file's name must parse as a wheel's (`name-version-python-abi-platform.whl`) and its
+   `*.dist-info/METADATA` must name the same version, or the build fails by name. `--version` is not asked. The
+   record names the wheel's file name, its own version, its tags, the runner's OS, and `any_os`: true for a
+   pure-Python wheel (`py3-none-any`), with a sentence saying it is usable on a runner of any OS.
+3. `install` checks the commit and the sha256 as for an executable, and then does NOT install the wheel: it hands
+   the path over. The platform job exports `HARNESS_<NAME>_WHEEL` (the path) and `HARNESS_<NAME>_BUILT` (the
+   commit); the leg document has it as `leg.builds["agent"]` (`wheel`, `version`, `any_os`, `sha256`, `ref`); a
+   leg suite and a mesh suite have it as `{agent_wheel}`. The host installs it (in `install` or `node`), into the
+   Python it runs the agent with. In a mesh suite `{agent_bin}` and `{agent_python}` are unavailable for a wheel build,
+   by name.
+4. A platform wheel built on one OS is `unimplemented` on a runner of another OS, by name, before the leg brings
+   anything up. A pure-Python wheel is usable on any OS, and the record says so.
+
+The record's `builds` member on each leg says which wheel it was handed, its version and whether it is pure Python.
 
 A caller tests its own build on every pull request with `server: ${{ inputs.server || 'build' }}`
 (`examples/server/harness-caller.yml`).

@@ -93,6 +93,10 @@ jobs:
 ```
 
 Complete, working versions for each repository are in [`examples/`](examples/): client, server, agent and edge.
+A caller that is not on the default branch yet cannot be dispatched (GitHub answers 404); give it a `pull_request`
+trigger for its first runs, with each input's default after `||` ([docs/reference.md](docs/reference.md#callers-running-before-the-caller-is-on-the-default-branch)).
+A consumer whose adapters module needs its own dependencies declares `pins`, so `resolve` never imports it
+([docs/reference.md](docs/reference.md#what-resolve-imports-of-yours)).
 
 ### Using another repository's cards
 
