@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.6.0 (2026-12-12)
 
 - Manifest member `cards_bundle: {repo, version, pin_from}` (harness 2): a consumer's card members (`cards`,
   `registry`, `card_model`, `overlays`, `destinations`, `cases`, `dials`) fetched from another repository's release

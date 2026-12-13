@@ -80,7 +80,7 @@ runs:
         PLAT=linux-x86_64
         RUSTC=$(rustc -V | awk '{print $2}')
         S=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/^version = "([^"]+)".*/\1/')
-        # Tag- or rev-pinned: a grep matching nothing must not fail the step (the 0.5.181 lesson).
+        # Tag- or rev-pinned: a grep matching nothing must not fail the step (the 0.6.081 lesson).
         P=$(grep -m1 'CIRISPersist.*tag = "v' Cargo.toml | sed -E 's/.*tag = "v([0-9.]+)".*/\1/' || true)
         if [ -z "$P" ]; then
           P=$(grep -m1 'CIRISPersist.*rev = "' Cargo.toml | sed -E 's/.*rev = "([0-9a-f]+)".*/r\1/' || true)
