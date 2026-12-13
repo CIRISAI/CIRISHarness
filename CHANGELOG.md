@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.7.0 (2026-12-12)
 
 - Static lanes for a suite run that starts no node (H13; lanes.py, docs/mesh-job.md "Lanes"): `mode: suite`,
   `server: none` and no `topology`, as workflow inputs, take a concurrency group of the run's own (CIRISHarness#23),
