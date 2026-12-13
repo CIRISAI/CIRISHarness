@@ -174,7 +174,7 @@ resolve ──► gate ──► build ──► mesh ──────► verd
 |---|---|
 | `resolve` | Reads your manifest and run spec. Turns every version you asked for into an exact identity. Refuses a run that cannot fit its time limit. |
 | `gate` | Runs your card checks, so a broken card stops the run before anything is started. |
-| `build` | Only when you asked for your own commit: builds it with the command in your manifest, and records its hash. |
+| `build` | Only when you asked for your own commit: builds it with the command in your manifest (once, or on each OS the legs need), and records its hash. |
 | `mesh` | Starts the nodes, runs the suites or the scenario, and tears everything down. |
 | `suite` | Only for a suite run that starts no node: one lane per runner, each running its share of the suites' cases. |
 | `platform` | One job per platform: brings one app up on Linux, Windows, macOS, Android or iOS and drives it. |

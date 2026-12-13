@@ -14,7 +14,9 @@ that never passes `duration_minutes` gets the spec's, not 20). The cap (capped.p
 
 BUILDS. A component given as `build` or `build:<ref>` is the consumer's own build (its manifest member `build`):
 the output `build` lists one entry per such component (component, ref, cmd, output, runs_on, setup_action,
-timeout_minutes), the workflow's `build` job runs each, and the mesh and platform jobs install what it uploaded.
+timeout_minutes), the workflow's `build` job runs each, and the mesh and platform jobs install what it uploaded. A
+build per platform (`runs_on` a map of runner OS to label) is one entry per OS the run's jobs need and the map names
+(`platform`, `name` `<component>-<os>`), and only those; an OS a leg needs and the map lacks is said by name.
 
 PINS. A component's `pin` is the consumer's. The manifest member `pins` says it as data, `{component:
 "<path>:<regex>"}`: the X.Y.Z read from that file is the release tag vX.Y.Z, looked up to its commit. Without it,
@@ -411,7 +413,9 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         big = ln.plan_too_big("lane", lanes_plan) if no_node else ln.plan_too_big("mesh", mesh)
         if big:
             raise ResolveFailure(big)
-    build = builds_of(resolved) if holds_mesh and not engine["roll_blocked"] else []
+    oses = build_oses(platform, bool(mesh or lanes_plan))
+    build = builds_of(resolved, oses) if holds_mesh and not engine["roll_blocked"] else []
+    build_later = builds_missing(resolved, oses, platform) if holds_mesh and not engine["roll_blocked"] else []
     reach = inputs["reach"] or spec.get("reach") or ("canonical" if len(legs) > 1 else "local")
     return {
         "host": cfg.host, "manifest_version": cfg.version, "cards_bundle": hc.bundle_named(cfg), "mode": mode, "target": inputs["target"],
@@ -428,21 +432,62 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
         "log_gate": gate.as_dict() if gate else None,
         "unimplemented": not_yet(inputs, no_node) + shots + scene_later + dial_later
         + (engine["unimplemented"] if holds_mesh and not legs and not dial_out else [])
-        + [f"component {c.name}: {c.note}" for c in resolved.values() if c.status == comp.UNIMPLEMENTED],
+        + [f"component {c.name}: {c.note}" for c in resolved.values() if c.status == comp.UNIMPLEMENTED]
+        + build_later,
     }
 
 
-def builds_of(resolved: dict) -> list:
-    """The `build` job's matrix: one entry per component that resolved to the consumer's own build."""
+def build_oses(platform: list, mesh: bool) -> list:
+    """The runner OSes this run's jobs install a build on: each leg's (hc.PLATFORM_OS: an Android leg is on a Linux
+    runner, an iOS leg on a macOS one), and Linux when a mesh or suite job runs. In BUILD_OSES order."""
+    want = {hc.PLATFORM_OS[e["platform"]] for e in platform if e.get("platform") in hc.PLATFORM_OS}
+    if mesh:
+        want.add(hc.MESH_OS)
+    return [o for o in hc.BUILD_OSES if o in want]
+
+
+def _built(resolved: dict) -> list:
+    return [c for c in resolved.values() if c.form == "build" and c.status == comp.RESOLVED]
+
+
+def builds_of(resolved: dict, oses: Optional[list] = None) -> list:
+    """The `build` job's matrix: one entry per component that resolved to the consumer's own build, and for a build
+    per platform (`runs_on` a map) one per OS in `oses` that the map names, and only those: a macOS runner is built
+    on only when a leg runs on one. A build per platform's entry has `platform` and `name` `<component>-<os>`, which
+    its artifacts are called by; a one-label build's entry is as it always was (the workflow names its artifacts by
+    `name || component`)."""
     out = []
-    for c in resolved.values():
-        if c.form != "build" or c.status != comp.RESOLVED:
-            continue
+    for c in _built(resolved):
         d = c.detail
-        out.append({"component": c.name, "ref": c.commit, "cmd": d["cmd"], "output": d["output"],
-                    "runs_on": d.get("runs_on") or hc.BUILD_RUNS_ON, "setup_action": d.get("setup_action") or "",
-                    "timeout_minutes": d.get("timeout_minutes") or hc.BUILD_DEFAULT_MINUTES,
-                    **({"kind": d["kind"]} if d.get("kind") else {})})
+        runs_on = d.get("runs_on") or hc.BUILD_RUNS_ON
+        base = {"component": c.name, "ref": c.commit, "cmd": d["cmd"], "output": d["output"],
+                "setup_action": d.get("setup_action") or "",
+                "timeout_minutes": d.get("timeout_minutes") or hc.BUILD_DEFAULT_MINUTES,
+                **({"kind": d["kind"]} if d.get("kind") else {})}
+        if isinstance(runs_on, str):
+            out.append({**base, "runs_on": runs_on})        # as before a build per platform: no name, no platform
+            continue
+        for o in oses if oses is not None else hc.BUILD_OSES:
+            if o in runs_on:
+                out.append({**base, "name": f"{c.name}-{o}", "platform": o, "runs_on": runs_on[o]})
+    return out
+
+
+def builds_missing(resolved: dict, oses: list, platform: list) -> list:
+    """For a build per platform: each OS a job of this run needs and the map does not name, by name. The leg on that
+    OS is `unimplemented` before bring-up (platform_leg.decide_builds); this is the resolve summary's line."""
+    out = []
+    for c in _built(resolved):
+        runs_on = c.detail.get("runs_on")
+        if not isinstance(runs_on, dict):
+            continue
+        for o in oses:
+            if o in runs_on:
+                continue
+            who = [e.get("name") or e["platform"] for e in platform if hc.PLATFORM_OS.get(e.get("platform")) == o]
+            out.append(f"build {c.name}: `build.{c.name}.runs_on` builds on {sorted(runs_on)}, not {o}, so "
+                       + (f"the leg(s) {', '.join(who)} on a {o} runner" if who else f"the {o} mesh job")
+                       + " have no build of it")
     return out
 
 
@@ -653,7 +698,8 @@ def summary(out: dict) -> str:
         lines.append(f"- {c['name']}: {c['status']} `{c['spec']}` -> {c['version'] or c['commit'] or '-'}"
                      + (f" ({c['note']})" if c["note"] else ""))
     for b in out.get("build") or []:
-        lines.append(f"- build {b['component']} at `{b['ref'][:12]}` on {b['runs_on']}: `{b['cmd']}` -> "
+        lines.append(f"- build {b['component']}" + (f" for {b['platform']}" if b.get("platform") else "")
+                     + f" at `{b['ref'][:12]}` on {b['runs_on']}: `{b['cmd']}` -> "
                      f"`{b['output']}` (at most {b['timeout_minutes']} min"
                      + (f", after {b['setup_action']})" if b["setup_action"] else ")"))
     if out.get("ab"):

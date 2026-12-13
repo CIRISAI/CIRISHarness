@@ -69,6 +69,12 @@ install step found (`bin` for an executable, `wheel` for a wheel, with `version`
 record's `builds` member says the same, and a wheel's path is the suites' `{<component>_wheel}`. A build this runner
 cannot use (a platform wheel built on another OS) is `unimplemented` on the leg, by name, before anything boots.
 
+A build per platform (`build.<component>.runs_on` a map of runner OS to label; [own-build.md](own-build.md#a-build-per-platform))
+is built only on the OSes the run's legs run on, and each leg installs the one for its own runner: `linux` and
+`android` legs the `linux` build, `macos` and `ios` legs the `macos` build, `windows` legs the `windows` build. A leg
+whose runner OS the map does not name is `unimplemented` (`build <component>`) before anything boots, and
+`leg.builds[<component>]` carries the `platform` and `runs_on` of the build it was handed.
+
 Limits:
 
 - `containers:` (docker containers removed at teardown) is a mesh suite's key only; a leg suite cannot declare it.

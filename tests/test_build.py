@@ -387,6 +387,10 @@ def load(p: Path) -> dict:
     return doc
 
 
+#: what a build's artifacts are named by: a build per platform's `name` (<component>-<os>), else the component
+BUILD_NAME = "${{ matrix.build.name || matrix.build.component }}"
+
+
 @pytest.fixture(scope="module")
 def wf() -> dict:
     return load(WF)
@@ -442,12 +446,15 @@ def build_problems(wf: dict) -> list[str]:
         if setup and steps.index(setup[0]) > steps.index(run[0]):
             out.append("the setup action runs after the build")
     ups = [s for s in steps if "upload-artifact" in str(s.get("uses", ""))]
-    art = [s for s in ups if (s.get("with") or {}).get("name") == "harness-build-${{ matrix.build.component }}"]
+    art = [s for s in ups if (s.get("with") or {}).get("name") == f"harness-build-{BUILD_NAME}"]
     if not art or "harness-build" not in str(art[0]["with"].get("path")) or \
             art[0]["with"].get("retention-days") != 14:
-        out.append("the build job does not upload the binary as harness-build-<component>, kept 14 days")
-    if not any(str((s.get("with") or {}).get("name", "")).startswith("harness-records-build") for s in ups):
+        out.append("the build job does not upload the binary as harness-build-<name or component>, kept 14 days")
+    recs = [s for s in ups if str((s.get("with") or {}).get("name", "")).startswith("harness-records-build")]
+    if not recs:
         out.append("the build job does not upload its record")
+    elif recs[0]["with"]["name"] != f"harness-records-build-{BUILD_NAME}":
+        out.append("the build job's record is not named per platform (harness-records-build-<name or component>)")
     homes = {"mesh": next((str((s.get("env") or {}).get("HARNESS_WORK")) for s in jobs["mesh"]["steps"]
                            if "--kind mesh" in str(s.get("run", ""))), ""),
              "platform": str((wf.get("env") or {}).get("HARNESS_WORK"))}
@@ -508,7 +515,13 @@ def test_each_build_rule_is_shown_red_once(wf):
     plant(lambda w: bstep(w, "ciris-harness build").update({"timeout-minutes": 90}), "not above the engine's own")
     plant(lambda w: w["jobs"]["build"]["steps"].reverse(), "the setup action runs after the build")
     plant(lambda w: next(s for s in w["jobs"]["build"]["steps"] if (s.get("with") or {}).get("name", "").startswith(
-        "harness-build-"))["with"].update({"retention-days": 3}), "upload the binary as harness-build-<component>")
+        "harness-build-"))["with"].update({"retention-days": 3}), "upload the binary as harness-build-<name")
+    plant(lambda w: next(s for s in w["jobs"]["build"]["steps"] if (s.get("with") or {}).get("name", "").startswith(
+        "harness-build-"))["with"].update(name="harness-build-${{ matrix.build.component }}"),
+        "upload the binary as harness-build-<name")
+    plant(lambda w: w["jobs"]["build"]["steps"][-1]["with"].update(name="harness-records-build-${{ "
+                                                                    "matrix.build.component }}"),
+          "not named per platform")
     plant(lambda w: w["jobs"]["build"]["steps"].pop(), "does not upload its record")
     for j in ("mesh", "platform"):
         def dl(w, j=j):

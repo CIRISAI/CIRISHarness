@@ -354,14 +354,47 @@ SETUP_ACTION = "./.github/actions/harness-build-setup"
 BUILD_MAX_MINUTES = 90
 BUILD_DEFAULT_MINUTES = 60
 BUILD_RUNS_ON = "ubuntu-latest"
+#: A build PER PLATFORM: `runs_on` may map a runner OS to a label, one build on each (a platform wheel, or a native
+#: executable, runs only on a runner of the OS it was built on). The keys are the OSes of the runners the jobs run
+#: on, not the leg names: an Android leg runs on a Linux runner and an iOS leg on a macOS one (PLATFORM_OS), so they
+#: take the `linux` and `macos` builds. A `py*-none-any` wheel built once runs on every OS and needs no map.
+BUILD_OSES = ("linux", "macos", "windows")
+#: the runner OS each leg platform runs on (resolve.RUNS_ON's labels), and the mesh and suite jobs' (linux)
+PLATFORM_OS = {"linux": "linux", "android": "linux", "windows": "windows", "macos": "macos", "ios": "macos"}
+MESH_OS = "linux"
+#: what platform.system() says on a runner of each OS (build.runner_os)
+OS_SYSTEM = {"linux": "Linux", "macos": "Darwin", "windows": "Windows"}
 RUNNER_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 #: A build line is an argv (split like a shell would, run without one): these are a shell's, and refused by name.
 SHELL_OPERATORS = ("|", "&", ";", "<", ">", "`", "$(", "\n")
 
 
+def runs_on_of(runs_on, at: str):
+    """`runs_on`, checked: one runner label (one build, as before), or a map {os: label} over BUILD_OSES (one build
+    per OS a run's legs need). Every refusal names the key."""
+    if isinstance(runs_on, str):
+        if not RUNNER_LABEL_RE.match(runs_on):
+            raise HarnessError(f"{at}: `runs_on` is one runner label, or a map of runner OS to label "
+                               f"({', '.join(BUILD_OSES)}), not {runs_on!r}")
+        return runs_on
+    if not isinstance(runs_on, dict) or not runs_on:
+        raise HarnessError(f"{at}: `runs_on` is one runner label, or a non-empty map of runner OS to label "
+                           f"({', '.join(BUILD_OSES)}), not {runs_on!r}")
+    for k, label in runs_on.items():
+        if k not in BUILD_OSES:
+            means = (f"; a {k} leg runs on a {PLATFORM_OS[k]} runner and takes the `{PLATFORM_OS[k]}` build"
+                     if k in PLATFORM_OS else "")
+            raise HarnessError(f"{at}: `runs_on` names {k!r}; its keys are the runner OSes "
+                               f"{list(BUILD_OSES)}{means}")
+        if not isinstance(label, str) or not RUNNER_LABEL_RE.match(label):
+            raise HarnessError(f"{at}: `runs_on.{k}` is one runner label, not {label!r}")
+    return {k: runs_on[k] for k in BUILD_OSES if k in runs_on}
+
+
 def builds_of(raw, base: Path, where: str) -> dict:
     """The `build` member, validated, with its defaults filled: {component: {cmd, output, runs_on, setup_action,
-    timeout_minutes}}. Every refusal names the component and the key."""
+    timeout_minutes}}. `runs_on` is a label, or a map {os: label} for a build per platform (runs_on_of). Every
+    refusal names the component and the key."""
     if isinstance(raw, str):                       # from the environment: JSON
         try:
             raw = json.loads(raw)
@@ -408,9 +441,7 @@ def builds_of(raw, base: Path, where: str) -> dict:
         if kind == "wheel" and not o.name.endswith(".whl"):
             raise HarnessError(f"{at}: a `kind: wheel` build's `output` is a glob ending in `.whl` (for example "
                                f"`dist/*.whl`) that matches the one wheel the build makes, not {body['output']!r}")
-        runs_on = body.get("runs_on", BUILD_RUNS_ON)
-        if not isinstance(runs_on, str) or not RUNNER_LABEL_RE.match(runs_on):
-            raise HarnessError(f"{at}: `runs_on` is one runner label, not {runs_on!r}")
+        runs_on = runs_on_of(body.get("runs_on", BUILD_RUNS_ON), at)
         setup = body.get("setup_action", "")
         if setup:
             if setup != SETUP_ACTION:

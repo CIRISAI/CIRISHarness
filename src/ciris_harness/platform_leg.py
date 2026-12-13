@@ -795,10 +795,25 @@ class LegRun:
         self.write()
         return got["verdict"] == "pass"
 
-    def decide_builds(self) -> bool:
+    def decide_builds(self, identities: Optional[dict] = None) -> bool:
         """Before bring-up: every component built in this run is usable on this runner. A build the install step
-        found unusable here (a platform wheel built on another OS) stops the leg as `unimplemented`, by name."""
+        found unusable here (a platform wheel built on another OS) stops the leg as `unimplemented`, by name; so does
+        a build per platform whose `runs_on` map does not name this leg's runner OS, whether or not anything was
+        installed (no build job runs when no leg's OS is in the map)."""
         bad = {n: b for n, b in self.leg.builds.items() if b.get("status") != "installed"}
+        ids = comp.from_env() if identities is None else identities
+        here = hc.PLATFORM_OS.get(self.leg.platform, "")
+        for n, c in (ids or {}).items():
+            if not isinstance(c, dict) or not isinstance(c.get("detail"), dict):
+                continue
+            per_os = c["detail"].get("runs_on")
+            if c.get("form") != "build" or c.get("status") != comp.RESOLVED or not isinstance(per_os, dict):
+                continue
+            if here not in per_os and n not in bad:
+                bad[n] = {"status": "unimplemented",
+                          "note": f"`build.{n}.runs_on` builds {n} on {sorted(per_os)}, and the {self.leg.platform} "
+                                  f"leg runs on a {here} runner: there is no build of {n} for it, so the leg brings "
+                                  f"nothing up (add `{here}` to the map to build there)"}
         for n, b in bad.items():
             self.mode.append({"name": f"build {n}", "seconds": 0,
                               "verdict": "unimplemented" if b.get("status") == "unimplemented" else "error",
@@ -1243,6 +1258,8 @@ def builds_installed(work: Path) -> dict:
         b = {"status": row.get("status"), "version": row.get("version"), "form": "build",
              "kind": d.get("kind") or hc.BUILD_KIND_DEFAULT, "ref": d.get("ref"), "sha256": d.get("sha256"),
              "note": row.get("note") or ""}
+        if d.get("platform"):                 # a build per platform: the one for this runner's OS
+            b.update(platform=d["platform"], runs_on=d.get("runs_on"))
         if b["kind"] == "wheel":
             b.update(wheel=d.get("wheel"), filename=d.get("filename"), any_os=bool(d.get("any_os")),
                      built_on=d.get("built_on"))

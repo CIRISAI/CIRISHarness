@@ -33,6 +33,12 @@ parses as a wheel's (PEP 427) and whose `*.dist-info/METADATA` names the same ve
 records the wheel's own version, its tags, and whether it is pure Python (`py*-none-any`: usable on a runner of any
 OS) instead of asking `--version`. The runner's OS is recorded for every build, so install.py can say by name that a
 platform wheel built on one OS is `unimplemented` on another.
+
+A BUILD PER PLATFORM (`"runs_on": {"linux": ..., "macos": ..., "windows": ...}`). resolve writes one entry per OS
+the run's legs need, with `platform` and `name` `<component>-<os>`; the same cmd runs on each runner. The entry's
+runner must be of that OS (a `runs_on.macos` that names a Linux runner is a FAIL by name), the record names the
+platform beside its runner and sha256, and the artifacts are `harness-build-<component>-<os>` and the record
+`build-<component>-<os>.json`, so each leg installs the build for its own OS.
 """
 
 from __future__ import annotations
@@ -127,6 +133,11 @@ def entry_from(raw: str) -> dict:
     for k in ("component", "ref", "cmd", "output"):
         if not isinstance(e.get(k), str) or not e[k]:
             raise BuildError(f"${ENV} has no `{k}`")
+    if "platform" in e and e["platform"] not in hc.BUILD_OSES:
+        raise BuildError(f"${ENV} platform {e['platform']!r} is not one of {list(hc.BUILD_OSES)}")
+    if "runs_on" in e and not isinstance(e["runs_on"], str):
+        raise BuildError(f"${ENV} runs_on is the one label of this entry's runner, not {e['runs_on']!r} (resolve "
+                         "writes one entry per platform)")
     if not comp.SHA_RE.match(e["ref"]) or len(e["ref"]) != 40:
         raise BuildError(f"${ENV} ref {e['ref']!r} is not a full commit (resolve names one)")
     body = {k: e[k] for k in hc.BUILD_KEYS if k in e and k != "setup_action"}
@@ -134,7 +145,7 @@ def entry_from(raw: str) -> dict:
         checked = hc.builds_of({e["component"]: body}, Path("."), f"${ENV}")[e["component"]]
     except hc.HarnessError as err:
         raise BuildError(str(err)) from None
-    return {**e, **checked, "setup_action": e.get("setup_action", "")}
+    return {**e, **checked, "setup_action": e.get("setup_action", ""), "name": e.get("name") or e["component"]}
 
 
 def timed(timeout_s: float) -> Callable:
@@ -190,6 +201,13 @@ def run_build(entry: dict, root: Path, out_dir: Path, *, runner: Optional[Callab
     b: dict = {"component": name, "ref": entry["ref"], "cmd": entry["cmd"], "argv": argv,
                "output": entry["output"], "runs_on": entry.get("runs_on", ""),
                "setup_action": entry.get("setup_action", ""), "timeout_minutes": entry["timeout_minutes"]}
+    if entry.get("platform"):
+        b["platform"] = entry["platform"]
+        here, want = runner_os(), hc.OS_SYSTEM[entry["platform"]]
+        if here != want:
+            return _doc("fail", f"{name}: the {entry['platform']} build ran on a {here} runner "
+                                f"({entry.get('runs_on') or '?'}); `build.{name}.runs_on.{entry['platform']}` names a "
+                                f"runner that is not {want}", b)
     head = _git_head(root)
     b["checkout"] = head
     if head and head != entry["ref"]:
@@ -276,7 +294,7 @@ def main(argv: Optional[list] = None) -> int:
     try:
         entry = entry_from(args.entry)
         doc = run_build(entry, Path(args.root).resolve(), Path(args.out))
-        name = entry["component"]
+        name = entry["name"]             # the component, or <component>-<os> for a build per platform
     except BuildError as e:
         doc, name = _doc("error", f"BuildError: {e}", {}), "unknown"
     (records / f"build-{name}.json").write_text(json.dumps(doc, indent=1, sort_keys=True, default=str) + "\n",
