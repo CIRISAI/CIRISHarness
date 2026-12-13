@@ -5,6 +5,8 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- `ciris-harness --help` lists every tool and every command the reusable workflow calls, then the card runner's
+  help. It printed the card runner's alone, which names no `resolve`, `teardown` or other job command.
 - Resolve no longer prints a reach that nothing reads. With platform legs the record's `reach` was `canonical` for
   two legs or more and `local` for one, a guess by leg count (an A/B run on one platform was told `local`). A leg's
   node is started by the host's bring-up, which is handed no reach, so `reach` is now what was asked, or empty,
