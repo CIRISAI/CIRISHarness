@@ -18,6 +18,7 @@ Back to the [README](../README.md).
     ciris-harness scene run runs/two_phones_meet.yaml --devices devices.json --capture marketing
     ciris-harness capture sheet --dir capture                 # a capture directory's contact sheet and cuts.csv
     ciris-harness ab compare --records records --capture capture --out ab   # an A/B run's arms side by side
+    ciris-harness run new_id --spec runs/sleep_resume.yaml    # a first run with the spec's stills, pace and cycles
     ciris-harness churn attach --record mesh-all.json --readings seat.jsonl   # seat_peer_memory, reach: canonical
     ciris-harness --version
 
@@ -41,6 +42,7 @@ Back to the [README](../README.md).
 | `resolve`, `mesh`, `teardown`, `verdict` | the bodies of the reusable workflow's jobs |
 | `stills` | stills at named moments, through the `Screen` seam, with a manifest; each still in several frames for its noise floor, masks, the pixel figures, the host's `quiet` part |
 | `capture` | what `capture` asks for, which device a leg is, clips through the host's `record` part and their verification by a probe (`ffprobe`, `HARNESS_FFMPEG`, `ffmpeg`), a filmed run's pace, the cut list, the contact sheet |
+| `cycles` | cycles on a platform leg: the run spec's `cycles`, an app sent to the background and brought back through the host's `lifecycle` part, judged resumed and not restarted; the first run's rows, the leg's `cycles` row |
 | `scene` | mode `scene`: beats cut from the cards' plan, pace, content, media by URL and sha256, display names |
 | `ab` | A/B: two client arms of one spec, the comparison record and the side-by-side page; each difference read against the arms' noise floor; `ab: aa`, the same client twice |
 | `platform_leg` | the platform port (H11): one app up on one runner, in the engine's order and limits, then the mode |
@@ -56,7 +58,8 @@ Back to the [README](../README.md).
 
 A host's adapters module calls `harness_ports.register(name, **parts)` once. An unknown part is refused by name.
 `screen`, `navigator`, `failure`, `node_reader` and `platform` are the driving parts. The capture parts are all
-optional ([capture-and-ab.md](capture-and-ab.md) has each in full):
+optional ([capture-and-ab.md](capture-and-ab.md) has each in full), and so is `lifecycle`
+([platform-legs.md](platform-legs.md#cycles-an-app-sent-to-the-background-and-brought-back)):
 
 | part | signature | without it |
 |---|---|---|
@@ -64,6 +67,7 @@ optional ([capture-and-ab.md](capture-and-ab.md) has each in full):
 | `quiet` | `(device, screen) -> restore`: hold the app still for a still's frames (freeze animations, hide the caret). `restore` is a callable or a context manager, undone after the last frame, or `None` | nothing happens; the manifest says `quiet: "absent"` |
 | `record` | `(device, screen, path) -> recording`, returning once the device is really recording; `recording.stop() -> bool`, `True` once the file is complete; `recording.notes`, optional, a list of strings carried into the manifest | that device's clip is `unimplemented` |
 | `display_name` | `(device, screen, name) -> bool` | the name is `unimplemented` |
+| `lifecycle` | an object with `background(device, screen) -> bool`, `foreground(device, screen) -> bool`, `process(device, screen) -> {"pid": int, "started": str}`, `log(device, screen, since_s) -> Iterable[str]`, `session(device, screen) -> bool` and `probe(device, screen) -> {name: bool}`. `since_s` is a wall-clock epoch (`time.time()` on the runner), read before the engine called `background` or `foreground`. A method no cycle's `expect` needs may be left out | every cycle of the run spec is `unimplemented` |
 
 `quiet` is the one part that cannot fail a still. If it raises, if its undo raises, or if it returns something
 that cannot be undone, the still is taken all the same and the manifest records `quiet: "error"` with the text in

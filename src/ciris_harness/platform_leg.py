@@ -82,6 +82,11 @@ the consumer's `upgrade` replaces it while it serves (or after `stop`), and the 
 the leftovers are gone and the consumer's `check` holds. The to-version may be the branch's own build, on a runner
 like the build's.
 
+CYCLES (cycles.py). In mode `run`, a run spec's `cycles` on this leg's device run inside the first run: the app is
+sent to the background and brought back through the host's `lifecycle` part, and judged resumed and not restarted.
+The leg hands the first run the spec, its device and what is left on the mesh clock, and reads the first run's
+record back into a `cycles` row: every cycle's own row, and the worst status as the row's verdict.
+
 THE LOG GATE (log_gate.py). When the consumer declares one with `legs:` logs, each of those that exists as the
 mesh clock starts is measured, and before teardown what was written after that is read for deny lines (the
 record's `log gate` row: a deny line `fail`, a log it could not read `error`). Its slots are the leg suites'.
@@ -657,13 +662,22 @@ class LegRun:
         return rr.scrub(res, rr.env_secrets(os.environ), s.get("redact") or ())  # type: ignore[return-value]
 
     def _has_moments(self) -> bool:
-        """The run spec names a still on this leg's device (else another leg takes them, and this one has none)."""
+        """The run spec names a still on this leg's device, or a cycle, whose before and after are stills (else
+        another leg takes them, and this one has none)."""
         from ciris_harness import run_spec  # noqa: PLC0415
         try:
             spec = run_spec.load(self.root / self.req.spec)
         except run_spec.SpecError:
             return True                         # the first run's own record says what was wrong; the row says none
-        return any(s["device"] == self.req.device or not self.req.device for s in spec.get("stills") or [])
+        return any(s["device"] == self.req.device or not self.req.device
+                   for s in (spec.get("stills") or []) + (spec.get("cycles") or []))
+
+    def _cycles_here(self) -> list:
+        """The run spec's cycles on this leg's device (cycles.py); [] with no spec, no device, or none."""
+        from ciris_harness import cycles as cy  # noqa: PLC0415
+        if not self.req.spec or not self.req.device:
+            return []
+        return cy.from_spec(self._spec_doc(), self.req.device)
 
     def run_mode(self) -> None:
         r = self.req
@@ -724,11 +738,21 @@ class LegRun:
                          "--capture-dir", str(self.capture_dir), "--clip-limit-s", f"{self._remaining(1e9):.0f}"]
                 if r.device:
                     argv += ["--device", r.device]
+            cycles_here = self._cycles_here()
+            if cycles_here and r.capture == "none":
+                # no capture, and the first run still needs the spec that names the cycles, which device this app
+                # is, and the mesh deadline its holds stop at
+                argv += ["--spec", r.spec, "--device", r.device, "--capture", "none",
+                         "--clip-limit-s", f"{self._remaining(1e9):.0f}"]
             res = self._run(f"first run {r.target}", argv, self._remaining(FIRST_RUN_LIMIT_S),
                             self.leg.evidence / "first_run.log")
             self.mode.append(res)
             if ai:
                 self._model_answered()
+            if cycles_here:
+                from ciris_harness import cycles as cy  # noqa: PLC0415
+                self.mode.append(cy.leg_row(self.records / f"first_run-{self.leg.platform}.json", cycles_here,
+                                            res["verdict"]))
             self._capture_rows(res["verdict"])
             self.write()
             if res["verdict"] != "pass":
@@ -1300,6 +1324,9 @@ def cmd_run(args) -> int:
             device, why = capture.leg_device(spec, platform)
             if not device:
                 raise hc.HarnessError(f"capture {cap} / mode {chunk.get('mode')}: {why}")
+        elif chunk.get("mode", "run") == "run" and (spec or {}).get("cycles"):
+            # which device this leg's app is, for the spec's cycles; a leg none of them is on runs none
+            device = capture.leg_device(spec, platform)[0]
         req = Request(mode=chunk.get("mode", "run"), target=chunk.get("target", ""), strictness=args.strictness,
                       model=args.model, suites=platform_suites(spec, platform), capture=cap,
                       spec=str(spec_path.relative_to(Path.cwd())) if spec_path and spec_path.is_relative_to(

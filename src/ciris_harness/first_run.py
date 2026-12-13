@@ -328,14 +328,18 @@ def _spec(args) -> dict | None:
 
 
 def _camera(spec: dict | None, args, command: str, screens: dict, default: str | None,
-            only: str | None = None):
+            only: str | None = None, cycles: bool = False):
     """A camera for the spec's stills, writing beside the record (or in `--stills-dir`); None when the spec names
-    no stills, or none on `only` (a platform leg's device: the other devices' moments are other legs')."""
-    if not spec or not spec.get("stills") or getattr(args, "capture", None) in ("none", "clips"):
+    no stills, or none on `only` (a platform leg's device: the other devices' moments are other legs'). `cycles`:
+    this command runs the spec's cycles, whose before and after are stills too, so `--capture stills` on a spec
+    with cycles and no `stills:` still has a camera."""
+    if not spec or getattr(args, "capture", None) in ("none", "clips"):
         return None
+    from ciris_harness import cycles as cy  # noqa: PLC0415
     from ciris_harness import run_spec  # noqa: PLC0415
     wanted = [m for m in stills.moments(spec) if only is None or m.device == only]
-    if not wanted:
+    asked = cycles and getattr(args, "capture", None) in ("stills", "marketing") and cy.from_spec(spec, only)
+    if not wanted and not asked:
         return None
     path = Path(args.record) if getattr(args, "record", None) else rr.default_path(command)
     out = (Path(args.stills_dir) if getattr(args, "stills_dir", None) else
@@ -369,9 +373,37 @@ def _pace(spec: dict | None, args, sleep=None, now=None):
     if said is None or not said["held"]:
         return None, said
     now = now or time.monotonic
-    limit = getattr(args, "clip_limit_s", None)
-    pace = cap.Pace(said["step_s"], deadline=now() + float(limit) if limit else None, sleep=sleep, now=now)
+    pace = cap.Pace(said["step_s"], deadline=_deadline(args, now), sleep=sleep, now=now)
     return pace, pace.as_dict()
+
+
+def _deadline(args, now=None) -> float | None:
+    """The mesh deadline as this run knows it, a time on the monotonic clock: `--clip-limit-s` from now (a platform
+    leg passes what is left on the mesh clock). No pace and no cycle holds past it."""
+    limit = getattr(args, "clip_limit_s", None)
+    return (now or time.monotonic)() + float(limit) if limit else None
+
+
+def _say(line: str, out=print) -> None:
+    """Print a line that may hold a character the console cannot encode (a cycle's "pid A → B" on a Windows
+    runner, whose redirected output is not UTF-8): as it is, else with what cannot be encoded replaced."""
+    try:
+        out(line)
+    except UnicodeEncodeError:
+        out(line.encode("ascii", "replace").decode("ascii"))
+
+
+def _cycles(spec: dict | None, args, screens: dict, default: str | None, camera=None, timeline=None,
+            secrets: tuple = (), only: str | None = None, **clock):
+    """A `cycles.Runner` for the spec's cycles on this run's device (cycles.py), or None when it names none. Its
+    stills go through `camera`, its two edges into `timeline`, and it holds nothing past the mesh deadline."""
+    from ciris_harness import cycles as cy  # noqa: PLC0415
+    wanted = cy.from_spec(spec, only)
+    if not wanted:
+        return None
+    return cy.Runner(wanted, screens, default=default, camera=camera, timeline=timeline,
+                     deadline=_deadline(args, clock.get("now")),
+                     secrets=(*secrets, *rr.env_secrets(os.environ)), log=_say, **clock)
 
 
 def _spec_record(rec: rr.Recorder, spec: dict | None, args) -> None:
@@ -472,11 +504,11 @@ def cmd_run(args) -> int:
     rec.doc["observed"] = observed
     _spec_record(rec, spec, args)
     sink: dict = {}
-    camera = clips = timeline = pace = None
+    camera = clips = timeline = pace = cyc = None
     try:
         drv = _screen(args.test_url)
         device = args.device or next(iter((spec or {}).get("devices") or {}), "app")
-        camera = _camera(spec, args, "run", {device: drv}, device, only=args.device or None)
+        camera = _camera(spec, args, "run", {device: drv}, device, only=args.device or None, cycles=True)
         from ciris_harness import capture as cap  # noqa: PLC0415
         if spec is not None:
             # applied through the host's `display_name` part and recorded; a scene judges them, a run does not
@@ -491,12 +523,21 @@ def cmd_run(args) -> int:
         pace, said = _pace(spec, args)
         if said is not None:
             rec.doc["pace"] = said
+        # a cycle named after a step runs once that step's still and cut are taken (cycles.py)
+        cyc = _cycles(spec, args, {device: drv}, device, camera, timeline, secrets=rec.secrets,
+                      only=args.device or None)
         hooks = [h for h in (camera.after_step if camera else None, clips.after_step if clips else None,
-                             pace.after_step if pace else None) if h]
+                             cyc.after_step if cyc else None, pace.after_step if pace else None) if h]
         rep = drive_trace(t, drv, texts, args.node_url, args.agent_url, args.control, strict=not args.lenient, j=j,
                           timeout=args.timeout, sink=sink,
                           after_step=(lambda st: [h(st) for h in hooks]) if hooks else None)
         rec.verdict(True)
+        if cyc is not None:
+            # The first run passed: its `end` stills are taken at the device's last step, before any cycle sends
+            # the app away, and then the `end` cycles run, with the clip still recording.
+            if camera is not None:
+                camera.finish()
+            cyc.finish(True)
     except dr.DriveFailure as e:
         rec.verdict(False, str(e))
         print(f"FAIL {e}")
@@ -508,6 +549,9 @@ def cmd_run(args) -> int:
         _fill(rec, sink)
         if pace is not None:
             rec.doc["pace"] = pace.as_dict()
+        if cyc is not None:
+            # whatever has not run by now is not attempted: the first run did not pass (a second call changes nothing)
+            rec.doc["cycles"] = cyc.finish(False, str(rec.doc.get("failure") or ""))
         if clips is not None:
             m = clips.stop()
             rec.doc["clips"] = {"dir": str(clips.out), "status": m["status"], "clips": len(m["clips"]),
@@ -520,6 +564,8 @@ def cmd_run(args) -> int:
         _write(rec, args, "run", camera)
     print(json.dumps(rep, indent=1) if args.json else f"PASS {t.exit}: {len(rep['steps'])} steps; " + "; ".join(
         f"{h.get('read') or ''} {h['result']}" for h in rep["holds"]))
+    # The exit code is the first run's. A cycle's status is in the record's `cycles`, which a leg reads into its own
+    # row (cycles.leg_row), as it reads the stills manifest.
     return 0
 
 
@@ -654,6 +700,10 @@ def cmd_dial(args) -> int:
     if getattr(args, "capture", None) in ("clips", "marketing"):
         rec.doc["clips"] = {"status": "unimplemented", "why": "`dial run` records no clips; `scene run --devices` "
                             "does (a scene is a dial cut into beats)"}
+    if (spec or {}).get("cycles"):
+        rec.doc["cycles"] = [{"name": c["name"], "device": c["device"], "status": "unimplemented",
+                              "why": "`dial run` runs no cycles; a cycle runs inside `run` (a leg's first run)"}
+                             for c in spec["cycles"]]
     rec.doc["armed"] = []          # a dial arms nothing: every answer is the real node's (card_plan.steps_of real=True)
     secrets = [str(v) for t in plan.texts.values() for v in rr.secret_texts(t)]
     rec.secrets = tuple(set(rec.secrets) | set(secrets))
@@ -850,8 +900,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--stills-dir", help="where the stills and their manifest go (default: beside the record)")
         p.add_argument("--capture-dir", help="stills/, clips/ and the cut list (cuts.json) go here")
         p.add_argument("--clip-limit-s", type=float, default=3600.0,
-                       help="no clip runs longer than this, and no pace is held past it (a platform leg passes what "
-                            "is left on the mesh clock)")
+                       help="no clip runs longer than this, and no pace or cycle is held past it (a platform leg "
+                            "passes what is left on the mesh clock)")
 
     def recorded(p):
         p.add_argument("--record", help="where the run record goes (default: harness-records/<command>-<time>.json)")
@@ -869,7 +919,9 @@ def main(argv: list[str] | None = None) -> int:
     common(p, run=True)
     recorded(p)
     p.add_argument("--spec", help="a run spec (run_spec.py): its `stills` are taken, its display names recorded, "
-                   "and its `pace.step_s` held after each step when the run films (--capture clips)")
+                   "its `pace.step_s` held after each step when the run films (--capture clips), and its `cycles` "
+                   "run: the app sent to the background and brought back through the host's `lifecycle` part, "
+                   "judged resumed and not restarted (cycles.py)")
     p.add_argument("--device", help="the run spec's device this app is (a platform leg's); only its moments are taken")
     capture_args(p)
     p = sub.add_parser("cover")

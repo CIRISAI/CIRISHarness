@@ -51,6 +51,11 @@ into a `stills` row of its record:
 
 The stills are uploaded as `harness-capture-<leg>`, never under the records.
 
+A run spec's `cycles` add two moments each, `<cycle>_before` and `<cycle>_after`: the app before it is sent to the
+background and after it returned. They are taken through the same camera, so they have frames and a noise floor,
+and they are in the manifest and the comparison like any still. A spec with `cycles` and no `stills` can be captured
+with `stills`. See [platform-legs.md](platform-legs.md#cycles-an-app-sent-to-the-background-and-brought-back).
+
 ### Frames and the noise floor
 
 A screen that is not still makes two pictures of the same thing differ: a caret blinks, an animation runs. So
@@ -216,7 +221,10 @@ Per platform it gives:
 - each arm's verdict and why;
 - each arm's steps and seconds to its destination, and whether it got there (for a scene, per beat);
 - the difference between the two arms' plans. The plan comes from the cards, so a difference means the two apps
-  answered differently before the plan was made.
+  answered differently before the plan was made;
+- each arm's cycles, when the spec has any (`arms.<arm>.cycles`): the status, why, and the seconds to the
+  background line, to the foreground line and until the probes answered. The page has them in one table. The
+  timings are shown, not judged against each other.
 
 Per moment it gives:
 
@@ -586,9 +594,13 @@ harness_ports.register(
     quiet=lambda device, screen: restore,        # hold the app still for a still's frames; restore() undoes it
     record=lambda device, screen, path: rec,     # returns once the device is recording; rec.stop() -> bool
     display_name=lambda device, screen, name: bool,
+    lifecycle=...,                               # cycles: background, foreground, process, log, session, probe
     platform=...,                                # as today
 )
 ```
+
+`lifecycle` is not a capture part. It is what a run spec's `cycles` need, and it is specified in
+[platform-legs.md](platform-legs.md#cycles-an-app-sent-to-the-background-and-brought-back).
 
 `record` has a contract, in full under [Clips](#the-record-contract):
 
@@ -647,7 +659,12 @@ These parts have not run against a real app at all:
 - an A/A run on real runners (`ab: aa` is tested in `resolve` and in the comparison, over fake legs);
 - whether a second frame's wait disturbs a real scene's pacing or a clip;
 - the workflow's new steps on GitHub, including a scene across two real runners and the issue mailbox under a real
-  token (the coordinator, worker and barrier are tested over an in-memory mailbox).
+  token (the coordinator, worker and barrier are tested over an in-memory mailbox);
+- cycles ([platform-legs.md](platform-legs.md#cycles-an-app-sent-to-the-background-and-brought-back)). The
+  `lifecycle` part, the hold, the resume, the row, the two stills and the A/B table have run against fakes only:
+  a fake app behind the part, a fake clock and a fake first run. No host registers `lifecycle` yet. Whether 0.5
+  seconds between reads suits a real `adb logcat`, and whether a real device's clock is close enough to the
+  runner's for `since_s`, are not known.
 
 The pixel difference between two arms has run on real screenshots once: CIRISClient's first A/B run (Linux,
 harness v0.5.1, Pillow 13.0.0). That run compared two arms that draw the same thing and reported 4.43% at one

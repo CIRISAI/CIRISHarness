@@ -12,13 +12,16 @@
       - {name: done, device: a, mask: [{x: 0, y: 0, w: 1, h: 0.04, why: "the status bar's clock"}]}
     stills_floor: {frames: 2, interval_s: 0.4}          # the frames of each still (stills.py); frames: 1 is one
     pace: {step_s: 1.5}                                 # held after each step of a filmed run (capture: clips)
+    cycles:                                             # the app sent to the background and brought back (cycles.py)
+      - {name: sleep_resume, kind: background, device: a, hold_s: 45, resume_within_s: 20,
+         expect: {foreground_line: "LIFECYCLE foreground", same_process: true}}
     schedule: []
 
 Validated strictly, like the manifest: an unknown key, a key of the wrong shape, or a still naming a device the spec
 does not have fails by name. Only what this engine USES is checked in depth (components, duration, schedule,
-devices, stills, stills_floor, capture, ab, the scene's beats/pace/content/media (scene.py), peer_churn.py's
-`scenario` and `known_red`, and `log_gate` (log_gate.py)); the rest of the schema (§2.3 and §7-8 of the requirements: faults,
-model, budget, nodes,
+devices, stills, stills_floor, cycles (cycles.py), capture, ab, the scene's beats/pace/content/media (scene.py),
+peer_churn.py's `scenario` and `known_red`, and `log_gate` (log_gate.py)); the rest of the schema (§2.3 and §7-8 of
+the requirements: faults, model, budget, nodes,
 repeat, seed, outputs) is admitted by name so a spec written for a later engine is refused only for what is wrong,
 and a key this engine does not act on is listed in `unused()`.
 
@@ -52,7 +55,7 @@ KEYS = {
     "duration_minutes": "check",
     "schedule": "check", "repeat": "admit", "seed": "admit", "content": "check", "media": "check",
     "pace": "check", "beats": "check", "capture": "check", "ab": "check", "outputs": "admit", "stills": "check",
-    "stills_floor": "check",
+    "stills_floor": "check", "cycles": "check",
     "fixture_out": "check", "nat": "check", "joint": "check", "nodes_at_once": "check",
 }
 DEVICE_KEYS = {"platform", "destination", "answers", "of", "mode", "texts", "bindings", "media", "window", "person",
@@ -144,6 +147,11 @@ def validate(doc, where: str = "run spec") -> dict:
             _display_name(where, d, body["display_name"])
     _stills(where, doc.get("stills"), devices)
     _stills_floor(where, doc)
+    from ciris_harness import cycles  # noqa: PLC0415
+    try:
+        cycles.validate(doc, where)
+    except cycles.CycleError as e:
+        raise SpecError(str(e)) from None
     from ciris_harness import scene  # noqa: PLC0415
     try:
         scene.validate(doc, where)
@@ -152,6 +160,9 @@ def validate(doc, where: str = "run spec") -> dict:
     if "scene" not in doc and "beat_s" in (doc.get("pace") or {}):
         raise SpecError(f"{where}: pace.beat_s is a scene's (held after each beat), and a `{names[0]}:` spec has no "
                         "beats; outside a scene `pace` is {step_s}")
+    if "run" not in doc and doc.get("cycles"):
+        raise SpecError(f"{where}: `cycles` run inside a `run:` spec's first run, and this is a `{names[0]}:` "
+                        f"spec; a cycle in a {names[0]} is not built")
     from ciris_harness import crossdial  # noqa: PLC0415
     try:
         crossdial.validate(doc, where)

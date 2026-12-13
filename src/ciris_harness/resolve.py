@@ -50,6 +50,10 @@ the engine hands no reach: with legs, `reach` is what was asked (or empty), and 
 
 A PACED RUN (mode `run`, capture `clips`, `pace: {step_s}` in the spec) is planned here from the cards, to count
 its holds: one whose holds alone reach the mesh's minutes, or the first run's own limit on a leg, is refused by name.
+
+CYCLES (cycles.py). A run spec's `cycles` run inside a leg's first run, in mode `run`. Refused here, by name: a mode
+that holds a mesh and is not `run`; a cycle on a device no leg of this run drives; and a leg whose cycles' `hold_s`
+plus `resume_within_s`, with any pace holds, alone reach the mesh's minutes or the first run's own limit on a leg.
 """
 
 from __future__ import annotations
@@ -70,6 +74,7 @@ from ciris_harness import capture as cap
 from ciris_harness import components as comp
 from ciris_harness import crossdial as xd
 from ciris_harness import crossrun as xr
+from ciris_harness import cycles as cy
 from ciris_harness import harness_config as hc
 from ciris_harness import joint as jt
 from ciris_harness import lanes as ln
@@ -360,6 +365,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
             chosen.update(kind=kind, why=why)
         return chosen["kind"], chosen["why"]
     pace = pace_checks(inputs, spec, legs, cap.minutes, run_steps or card_run_steps(cfg))
+    cycles = cycle_checks(inputs, spec, legs, cap.minutes, pace)
     scene_out, scene_later = scene_checks(inputs, spec, legs, cap.minutes, scene_planner or sc.card_planner(cfg),
                                           env, mailbox)
     dial_out, dial_later = dial_checks(inputs, spec, legs, dial_planner or xd.card_planner(cfg), env, mailbox)
@@ -436,7 +442,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     return {
         "host": cfg.host, "manifest_version": cfg.version, "cards_bundle": hc.bundle_named(cfg), "mode": mode, "target": inputs["target"],
         "spec": str(spec_path.relative_to(root)) if spec_path else "", "reach": reach, "reach_why": reach_why,
-        "pace": pace,
+        "pace": pace, "cycles": cycles,
         "cap": cap.as_dict(), "minutes": cap.minutes, "ttl_s": cap.ttl_s,
         "components": comp.identities(resolved), "mesh": mesh, "platform": platform, "build": build,
         "no_node": no_node, "network": network, "nodes_at_once": spec.get("nodes_at_once"),
@@ -511,6 +517,54 @@ def pace_checks(inputs: dict, spec: dict, legs: list, minutes: int, run_steps) -
             raise ResolveFailure(f"pace: the run to {target} plans {n} steps, and {step_s:g} s held after each is "
                                  f"{holds:.0f} s of holds alone, not less than {name}")
     return {**said, "steps": n, "holds_s": holds}
+
+
+def cycle_checks(inputs: dict, spec: dict, legs: list, minutes: int, pace: Optional[dict]) -> Optional[dict]:
+    """A run spec's `cycles` (cycles.py), checked before anything starts: {cycles, legs}, each leg with its device
+    and the seconds its cycles hold and wait. None with no cycles, or in a mode that holds no mesh (`gate`, `plan`:
+    nothing runs). Refused by name: a mode other than `run`; two devices on one leg; a cycle on a device no leg
+    drives; and a leg whose `hold_s` plus `resume_within_s` over its cycles, with the pace's holds, alone reach the
+    mesh's minutes or the first run's own limit on a leg."""
+    wanted = cy.from_spec(spec)
+    if not wanted or inputs["mode"] not in MESH_MODES:
+        return None
+    if inputs["mode"] != "run":
+        raise ResolveFailure(f"cycles: a cycle runs inside a platform leg's first run (mode run), and mode "
+                             f"{inputs['mode']} has none; run the spec in mode run, or drop its `cycles`")
+    from ciris_harness import platform_leg as pl  # noqa: PLC0415
+    by_leg = {}
+    for p in legs:
+        d, why = cap.leg_device(spec, p)
+        if d is None and why.startswith("devices "):
+            raise ResolveFailure(f"cycles: leg {p}: {why}")
+        by_leg[p] = d
+    covered = {d for d in by_leg.values() if d}
+    for i, c in enumerate(wanted):
+        if c.device not in covered:
+            plat = ((spec.get("devices") or {}).get(c.device) or {}).get("platform")
+            raise ResolveFailure(f"cycles[{i}] ({c.name}) is on device {c.device}"
+                                 + (f" (platform {plat}), and the run has no {plat} leg" if plat else
+                                    ", which no leg of this run drives")
+                                 + ("" if legs else " (this run has no `platforms`)"))
+    paced = float((pace or {}).get("holds_s") or 0) if (pace or {}).get("held") else 0.0
+    out = {}
+    for p, d in by_leg.items():
+        mine = [c for c in wanted if c.device == d]
+        if not mine:
+            continue
+        waits = round(sum(c.waits_s for c in mine), 3)
+        for limit, name in ((minutes * 60, f"the mesh's {minutes} min"),
+                            (pl.FIRST_RUN_LIMIT_S, f"the first run's limit on a leg ({pl.FIRST_RUN_LIMIT_S // 60} "
+                                                   "min)")):
+            if waits + paced >= limit:
+                raise ResolveFailure(
+                    f"cycles: leg {p} (device {d}): {', '.join(c.name for c in mine)} hold and wait {waits:g} s "
+                    "(hold_s plus resume_within_s of each)"
+                    + (f", and the pace holds {paced:g} s more: {waits + paced:g} s" if paced else "")
+                    + f" alone, not less than {name}; the first run itself comes before them")
+        out[p] = {"device": d, "cycles": [c.name for c in mine], "waits_s": waits}
+    return {"cycles": [{"name": c.name, "kind": c.kind, "device": c.device, "after": c.after, "hold_s": c.hold_s,
+                        "resume_within_s": c.resume_within_s} for c in wanted], "legs": out}
 
 
 def build_oses(platform: list, mesh: bool) -> list:
@@ -832,6 +886,12 @@ def summary(out: dict) -> str:
     elif out["mode"] == "run" and "clips" in cap.parts(out["capture"]) and out["platform"]:
         lines.append("- clips: this run is not paced (the spec sets no `pace: {step_s}`), so each clip is a record "
                      "of the run at machine speed, not footage")
+    for c in (out.get("cycles") or {}).get("cycles") or []:
+        on = sorted(p for p, v in out["cycles"]["legs"].items() if c["name"] in v["cycles"])
+        lines.append(f"- cycle `{c['name']}` ({c['kind']}) on device {c['device']} after "
+                     + ("its last step" if c["after"] == "end" else f"step {c['after']}")
+                     + f": {c['hold_s']:g} s in the background, then at most {c['resume_within_s']:g} s to resume "
+                     f"(legs: {', '.join(on)})")
     if out.get("case"):
         c = out["case"]
         lines.append(f"- case `{c['name']}`: {c['churn']} peers, {c['churn_wave']} at a time, about "

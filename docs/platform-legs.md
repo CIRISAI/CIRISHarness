@@ -146,3 +146,238 @@ Mode `scene` runs the run spec's scene on the leg's device, its media fetched an
 `capture`, the leg also takes stills and clips and leaves a cut list and a contact sheet, uploaded as
 `harness-capture-<leg>` and `harness-clips-<leg>`. In an A/B run each platform has two legs, `<platform>-a` and
 `<platform>-b`, and every artifact is named by the leg. All of this is in [capture-and-ab.md](capture-and-ab.md).
+
+## Cycles: an app sent to the background and brought back
+
+A cycle sends the leg's app to the background, holds it there, brings it back, and judges that the app **resumed**
+and did not restart (CIRISHarness#47). The first consumer is CIRISAgent: a phone's node sleeps 30 seconds after the
+app goes to the background, and the run checks that it wakes without a full restart.
+
+**Cycles have run against fakes only.** Every rule below is held by a test with a fake app behind the host part, a
+fake clock and a fake first run. No host registers the part yet, so no cycle has run on a device.
+
+### The run spec
+
+```yaml
+harness_run: 1
+run: sleep_resume
+devices:
+  app: {destination: new_id}
+cycles:
+  - name: sleep_resume
+    kind: background          # the only kind
+    device: app               # as a still names a device
+    after: end                # the device's last step (the default), or a step number
+    hold_s: 45                # how long the app stays in the background
+    resume_within_s: 20       # how long the app has to be whole again after it returns
+    expect:
+      background_line: "LIFECYCLE background"   # a regex over the host's log lines, after the app went back
+      foreground_line: "LIFECYCLE foreground"   # and after it returned
+      absent: ["runtime starting"]              # regexes no line may match from the background call on
+      same_process: true
+      session: true
+      probes: [node_api, mesh]                  # names the host's probe answers
+```
+
+The log lines and the probe names are the consumer's words. The engine holds none.
+[`examples/agent/sleep_resume.yaml`](../examples/agent/sleep_resume.yaml) is the worked example.
+
+| member | value |
+|---|---|
+| `name` | a lower-case id, once per spec |
+| `kind` | `background`. Killing the app is a restart, which `chaos` owns |
+| `device` | one of the spec's devices |
+| `after` | `end` (the default), or a step number from 1 |
+| `hold_s` | seconds in the background, 0 to 3600 |
+| `resume_within_s` | seconds to resume, more than 0 and at most 3600 |
+| `expect` | what must hold; at least one member |
+
+`expect` takes `background_line` and `foreground_line` (each a regex, searched in each log line), `absent` (a list
+of regexes), `same_process` and `session` (true or false), and `probes` (a list of names). Anything else in a cycle
+or in its `expect` is refused by name. So is a regex that does not compile, an `expect` with nothing in it, a name
+used twice, and a still named `<name>_before` or `<name>_after` on the cycle's device. `cycles` belong to a `run:`
+spec: in a `scene:` or a `dial:` spec they are refused.
+
+### Where a cycle runs
+
+Inside the first run, on a platform leg in mode `run`, on the same app the first run drives:
+
+- `after: <n>` runs the cycle right after step n, before step n + 1;
+- `after: end` runs it once the first run has reached its destination and the node holds what it says.
+
+A cycle after a first run that did not pass is not attempted. Its row is `fail` and says "not attempted: the first
+run did not pass". A cycle whose step never ran in a run that passed is an `error`, by name.
+
+Mode `scene` runs no cycles: a scene spec with `cycles` is refused. `ciris-harness dial run --spec` records each
+cycle as `unimplemented`.
+
+### The host part
+
+Optional, registered like `still` and `record`:
+
+```python
+harness_ports.register(
+    "CIRISAgent",
+    ...,
+    lifecycle=SimpleNamespace(                    # any object with these attributes
+        background=lambda device, screen: bool,   # send the app to the background
+        foreground=lambda device, screen: bool,   # bring it back
+        process=lambda device, screen: {"pid": int, "started": str},   # the app process's identity
+        log=lambda device, screen, since_s: Iterable[str],   # the app's and node's log lines since `since_s`
+        session=lambda device, screen: bool,      # does the session the first run made still work
+        probe=lambda device, screen: {"node_api": bool, "mesh": bool},
+    ),
+)
+```
+
+The signatures, one per line:
+
+- `background(device, screen) -> bool`
+- `foreground(device, screen) -> bool`
+- `process(device, screen) -> {"pid": int, "started": str}`
+- `log(device, screen, since_s) -> Iterable[str]`
+- `session(device, screen) -> bool`
+- `probe(device, screen) -> {name: bool}`
+
+`device` is the run spec's device name and `screen` is the `Screen` the first run drives.
+
+**`since_s` is a wall-clock epoch.** It is seconds since 1970-01-01 UTC, a float, read from the runner's clock
+(`time.time()`) by the engine at the moment before it called `background` or `foreground`. It is not the engine's
+monotonic clock and not an offset from the leg's start. The engine passes only those two values:
+
+- the time before `background`, when it looks for `background_line` and for the `absent` lines;
+- the time before `foreground`, when it looks for `foreground_line`.
+
+A host maps it to what its log takes: `adb logcat -T` takes an epoch, and a file is filtered by each line's own
+time. `log` answers every line at or after `since_s`, each time it is asked. A host whose device clock is not the
+runner's cannot compare times. It notes its place in the log inside its own `background` and `foreground`, and
+answers the lines after that place.
+
+What each method is for:
+
+- `background` and `foreground` are always called. `True` means done. `False` means the host declined, which is an
+  `error`.
+- `process` is called only for `same_process`, `log` only for a line or `absent`, `session` only for `session`,
+  `probe` only for `probes`. A host implements what its specs ask.
+- `probe` may answer more names than a cycle asks. A name a cycle asks that it does not answer is `unimplemented`,
+  naming the probe. A probe counts as up only when its value is `True`.
+
+### What the engine does
+
+Per cycle:
+
+1. It reads `process` and `session`. A session that is already dead is an `error`: the cycle cannot judge it, and
+   the app is not sent to the background.
+2. It calls `background` and holds `hold_s`. It reads `log` every 0.5 seconds until `background_line` is there, then
+   stops reading and sleeps the rest of the hold.
+3. It calls `foreground`. It then reads `log` and `probe` every 0.5 seconds, for at most `resume_within_s`, until
+   `foreground_line` is there and every probe asked for is true. With neither a `foreground_line` nor `probes` it
+   waits for nothing.
+4. It reads `process` again. A different pid or start is a `fail`: "restarted: pid 4211 → 4780".
+5. It reads `log` since the `background` call once more, and looks for each `absent` regex. A match is a `fail`
+   that quotes the line.
+6. It reads `session`. False is a `fail`.
+
+The `absent` lines are those of the whole cycle: the time in the background and the return. A second start on
+return is logged after `foreground` was called, so a window that ended at that call would not see it.
+
+Every failure found is in the row. The engine does not stop at the first one, so a restart that also never logged
+its foreground line says both.
+
+Once `background` has been called and has not answered false, `foreground` is called exactly once, whatever
+happened in between. This includes a `background` that raised, because where the app is then is not known. Nothing
+that follows runs against a backgrounded app.
+
+### The verdicts
+
+| what happened | status | the row says |
+|---|---|---|
+| everything asked for held | `pass` | |
+| the host registers no `lifecycle` part | `unimplemented` | "the host registers no `lifecycle` part" |
+| the part lacks a method the cycle needs | `unimplemented` | the methods, by name |
+| `probe` does not answer a name the cycle asks | `unimplemented` | the probe, by name |
+| a host method raised | `error` | "the host's lifecycle.log raised RuntimeError: ..." |
+| a host method answered the wrong shape | `error` | the method and what it answered |
+| `background` or `foreground` answered false | `error` | "declined" |
+| `session` was false before the cycle | `error` | "the session was already dead" |
+| the mesh deadline cut the hold or the wait | `error` | where it was cut; "the cycle was not judged" |
+| the pid or the start changed | `fail` | "restarted: pid A → B" |
+| `background_line` was not seen in the hold | `fail` | the line and the seconds held |
+| `foreground_line` was not seen in time | `fail` | the line and the seconds waited |
+| a probe was not true in time | `fail` | the probes and the last answer |
+| a line matched an `absent` regex | `fail` | the regex and the line |
+| `session` was false after the return | `fail` | |
+| the first run did not pass | `fail` | "not attempted" |
+
+A quoted log line is scrubbed of the run's secrets and of anything shaped like a token, put on one line, and cut
+to 200 characters.
+
+### The row
+
+The first run's record has a `cycles` member: one row per cycle. The leg reads it into a `cycles` row of its own
+record, with every cycle's row under `cycles`, and the leg's verdict takes the worst.
+
+| member | value |
+|---|---|
+| `name`, `kind`, `device`, `after` | as the spec gave them |
+| `step` | the step the cycle followed, or `null` when it did not run |
+| `status`, `why` | one of the four statuses, and every failure found |
+| `hold_s`, `resume_within_s` | as the spec gave them |
+| `held_s` | seconds the app was in the background |
+| `background_line_s` | seconds from the `background` call to the read that first saw the line, or `null` |
+| `foreground_line_s` | seconds from the `foreground` call to the read that first saw the line, or `null` |
+| `probes_s` | seconds from the `foreground` call until every probe asked for was true, or `null` |
+| `process_before`, `process_after` | the two process identities, `{pid, started}`, or `null` when not read |
+| `probes` | the probes the cycle asked for |
+| `background_at`, `foreground_at` | the two `since_s` values the engine passed, wall-clock epochs, to the millisecond |
+| `seconds` | how long the whole cycle took |
+
+The three timings are measured on the engine's clock at the read that saw the thing, so they are late by up to
+0.5 seconds plus the time the host's `log` or `probe` took.
+
+**The first run's exit code is the first run's.** A cycle that failed does not change it, and the suites after it
+still run. The cycle's status reaches the verdict through the leg's `cycles` row, as a still's does through the
+`stills` row. A first run that passed and left no row for a cycle is an `error`, by name.
+
+### Stills, clips and the cut list
+
+With `capture: stills`, each cycle takes two stills through the run's camera: `<name>_before`, before `background`
+is called, and `<name>_after`, once the cycle is judged. They have frames and a noise floor like any still, they
+are in the manifest, and an A/B comparison shows them like any moment. A spec with `cycles` and no `stills:` of its
+own can be captured with `stills`. A cycle that did not run leaves both moments in the manifest as an `error` that
+says why. The run's own `end` stills are taken at the device's last step, before any `end` cycle sends the app away.
+
+A clip keeps recording across a cycle. The cut list marks `cycle <name>` twice, with the edges `background` and
+`foreground`.
+
+### Time
+
+A cycle's hold and its wait for the resume stop at the mesh deadline, as a pace's holds do: the leg hands the
+first run what is left on the mesh clock. A cycle cut there is an `error`.
+
+Resolve refuses, by name:
+
+- `cycles` in a mode that holds a mesh and is not `run`;
+- a cycle on a device no leg of the run drives, including a run with no `platforms`;
+- two devices on one leg;
+- a leg whose cycles' `hold_s` plus `resume_within_s`, added to the pace's holds when the run is paced, alone reach
+  the mesh's minutes or the 30 minutes a leg gives its first run. The first run itself comes before them, so a run
+  that fits this check can still run out of mesh.
+
+The resolve summary states each cycle: "cycle `sleep_resume` (background) on device app after its last step: 45 s
+in the background, then at most 20 s to resume (legs: android, ios)".
+
+### A/B
+
+A cycle runs in both arms. `ab compare` puts each arm's cycle rows in the comparison record (`arms.<arm>.cycles`:
+`status`, `why`, `background_line_s`, `foreground_line_s`, `probes_s`, `held_s`) and the page has a table with one
+line per cycle and arm. A cycle's status counts through its arm's verdict. The two arms' timings are shown and not
+judged against each other.
+
+### Not built
+
+- Killing the app. That is a restart, which `chaos` owns.
+- A device going offline.
+- More than one device in a cycle.
+- Cycles in a scene or a dial.
+- Reading the log's own timestamps. The engine sees plain lines, so its timings are its own reads.

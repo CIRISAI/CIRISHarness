@@ -1,0 +1,50 @@
+# CIRISAgent tools/qa_runner/harness_runs/sleep_resume.yaml (CIRISHarness#47, CIRISClient#451): a phone's node sleeps
+# 30 s after the app is sent to the background. This run reaches `new_id` by the cards, sends the app to the
+# background for 45 s (longer than that grace), brings it back, and judges that the app RESUMED and did not
+# restart. Dispatch it in mode `run` with `target: new_id` and `platforms: android ios`.
+#
+# The words below are the agent's: the two log lines its app writes on the way out and on the way back, the line a
+# second start writes, and the names its probe answers. The engine holds none of them.
+#
+# NOT WIRED IN CIRISAgent: its host adapter registers no `lifecycle` part yet, so this run ends `unimplemented`,
+# naming `lifecycle`. What the part would have to do (harness_ports.register(lifecycle=<object>);
+# docs/platform-legs.md has the contract):
+#
+#   background(device, screen) -> bool   send the app to the background and answer True once it is there. On
+#                                        Android, for example, the HOME key (`adb shell input keyevent`); on an iOS
+#                                        simulator, another app brought to the front.
+#   foreground(device, screen) -> bool   bring the SAME app back, in a way that does not start a second process or
+#                                        clear its task, and answer True.
+#   process(device, screen)              {"pid": <the app process's pid, an int>, "started": <its start time, a
+#                                        string>}. A pid alone can be reused; the start time is what tells a
+#                                        restart from a resume when it is.
+#   log(device, screen, since_s)         the app's and node's log lines since `since_s`, a wall-clock epoch
+#                                        (time.time() on the runner, read just before the engine called `background`
+#                                        or `foreground`). `adb logcat -T` takes an epoch; the mirrored incidents log
+#                                        is filtered by each line's own time. A host whose device clock is not the
+#                                        runner's notes its place in the log inside `background` and `foreground`,
+#                                        and answers the lines after it.
+#   session(device, screen) -> bool      a request with the token the first run's sign-in left is still accepted.
+#   probe(device, screen)                {"node_api": <GET :8080/v1/system/health answers 200>,
+#                                         "mesh": <the node says it is on the mesh again>}
+harness_run: 1
+run: sleep_resume
+says: "the app goes to the background past the node's 30 s grace, comes back, and resumes without a restart"
+components: {agent: "build:.", client: pin, server: pin}
+duration_minutes: 30
+devices:
+  app: {destination: new_id}          # no platform: this is the app on every leg
+cycles:
+  - name: sleep_resume
+    kind: background                  # the only kind; killing the app is a restart, which `chaos` owns
+    device: app
+    after: end                        # once the first run has reached new_id; or a step number
+    hold_s: 45                        # in the background for this long (the node's grace is 30 s)
+    resume_within_s: 20               # the foreground line and every probe within this long of the return
+    expect:
+      background_line: "LIFECYCLE background"    # a regex over the log's lines since the app went back
+      foreground_line: "LIFECYCLE foreground"    # and since it returned
+      absent: ["runtime starting"]               # no line from the background call on may match: a second start
+      same_process: true                         # the same pid and start before and after
+      session: true                              # the session the first run made still works
+      probes: [node_api, mesh]                   # each true within resume_within_s

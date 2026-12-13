@@ -70,6 +70,7 @@ from typing import Optional
 
 from ciris_harness import capped
 from ciris_harness import capture as cap
+from ciris_harness import cycles as cy
 from ciris_harness import stills as st
 
 ARMS = ("a", "b")
@@ -310,7 +311,7 @@ def compare_platform(platform: str, by_arm: dict, stills_wanted: bool, lib=None)
         leg = a["leg"]
         arms_out[arm] = {"verdict": leg.get("verdict") or "error", "failure": leg.get("failure"),
                          "board": leg.get("board"), "client": leg.get("client"), "variant": leg.get("variant") or {},
-                         "seed": leg.get("seed"), "destination": _destination(a)}
+                         "seed": leg.get("seed"), "destination": _destination(a), "cycles": cy.for_ab(leg)}
         if stills_wanted and _manifest(a) is None:
             problems.append(f"arm {arm} on {platform}: no stills manifest (harness-capture-{leg.get('leg')})")
     la, lb = (_plan_lines(by_arm[x].get("first_run")) if x in by_arm else [] for x in ARMS)
@@ -483,6 +484,31 @@ def _img(file: Optional[str], out_dir: Path, budget: list, mask=()) -> str:
     return f'<div class="shot"><img alt="" src="{src}">{mask_overlay(mask)}</div>'
 
 
+def cycles_table(arms: dict) -> str:
+    """Each arm's cycles (cycles.py), one row per cycle and arm: its status and its three timings, side by side.
+    "" when neither arm ran one."""
+    names = list(dict.fromkeys((c["name"], c["device"]) for a in ARMS for c in (arms.get(a) or {}).get("cycles")
+                               or []))
+    if not names:
+        return ""
+    out = ['<h3>Cycles</h3><div class="scroll"><table><tr><th>cycle</th><th>arm</th><th>status</th>'
+           "<th>background line (s)</th><th>foreground line (s)</th><th>probes (s)</th><th>why</th></tr>"]
+    for name, device in names:
+        for a in ARMS:
+            c = next((x for x in (arms.get(a) or {}).get("cycles") or [] if (x["name"], x["device"]) ==
+                      (name, device)), None)
+            if c is None:
+                out.append(f"<tr><td>{_e(name)} ({_e(device)})</td><td>{a.upper()}</td><td>{_badge('error')}</td>"
+                           f"<td></td><td></td><td></td><td>arm {a}'s record has no such cycle</td></tr>")
+                continue
+            out.append(f"<tr><td>{_e(name)} ({_e(device)})</td><td>{a.upper()}</td><td>{_badge(c['status'])}</td>"
+                       + "".join(f"<td>{_e(c.get(k))}</td>" for k in ("background_line_s", "foreground_line_s",
+                                                                      "probes_s"))
+                       + f"<td>{_e(c.get('why'))}</td></tr>")
+    out.append("</table></div>")
+    return "\n".join(out)
+
+
 def _client(c: Optional[dict]) -> str:
     c = c or {}
     return f"{c.get('spec') or '?'} → {c.get('version') or (c.get('commit') or '')[:12] or '?'}"
@@ -531,6 +557,7 @@ def page(doc: dict, out_dir: Path) -> str:
         for a in ARMS:
             if v["arms"][a]["verdict"] != "pass":
                 parts.append(f"<p>Arm {a.upper()}: {_e(v['arms'][a].get('failure'))}</p>")
+        parts.append(cycles_table(v["arms"]))
         pl = v["plan"]
         parts.append(f"<h3>Plan</h3><p>{'The two arms followed the same plan' if pl['same'] else 'The plans differ'}"
                      f" ({pl['a_steps']} and {pl['b_steps']} steps).</p>")
