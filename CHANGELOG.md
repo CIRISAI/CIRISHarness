@@ -5,6 +5,25 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- A pace hold follows a step the person takes, never the app's own. The first paced run on real apps (CIRISClient
+  run 49151365763, v0.8.0, `pace: {step_s: 1.0}`, five platforms) left a verified clip on every leg and failed
+  every leg at its last step: with a second held after each of the app's own steps, the app finished its chain
+  and opened People while the engine was still holding.
+  - **`pace.step_s` is no longer held after a step the app takes by itself or an answer of the node** (the plan's
+    `app` and `node` lines: kinds `auto`, `poll`, `answer`, `handoff`), in a run and in a scene. A paced run is
+    shorter for it: a first run of 28 steps with 15 of the person's holds 15 s at one second, not 28. A scene's
+    `beat_s` and `wait` are unchanged.
+  - Resolve counts only the steps that hold. Its record's `pace` gains `held_steps`, its summary reads "pace: 1 s
+    held after each step the person takes; 15 of 28 planned steps hold 15 s (none after the app's own steps or the
+    node's answers)", and a run is refused for the holds it has, not for a hold after every step.
+  - **The app's own act that leaves the screen can no longer be overtaken.** The card's state after it is the
+    screen before it, which the app shows only until it leaves, so an engine that read the screen late failed
+    though the app had done what the card says. An unpaced run passed by being quick. After such a step (`auto`
+    or `poll`, and it leaves) the engine now also accepts a screen that draws none of what the card draws there,
+    read twice running, and writes `"observed": "left"` and the app's `"screen"` on the step. A screen that still
+    draws part of the card in the wrong state, an empty tree, and every check on a step the person takes are as
+    they were.
+  - docs/capture-and-ab.md says where a hold falls, what can be overtaken, and what the paced run showed.
 - A device's own facts answer the plan. A card can declare an input that is a fact of the device and not a choice
   of the person (CIRISClient's `device.on_device`), and a phone leg planned without it follows a desktop's steps
   and fails at the provider step (CIRISAgent run 49133751356). **Proven against fakes only.**

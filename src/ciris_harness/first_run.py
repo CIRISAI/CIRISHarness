@@ -348,21 +348,30 @@ def _camera(spec: dict | None, args, command: str, screens: dict, default: str |
     return stills.Camera(out, wanted, screens, default=default, display_names=names, **stills.floor_settings(spec))
 
 
-def planned_steps(cfg, target: str, modes: tuple = ("node", "agent"), answers: dict | None = None) -> int:
-    """How many steps the cards plan to `target`: the most over the card modes a leg may run in (the leg's mode is
-    its build's, known only on the leg). `resolve` counts a paced run's holds with it, with the `answers` the run
-    spec gives a leg's device. Raises card_plan.PlanError when no mode plans it."""
+def planned_counts(cfg, target: str, modes: tuple = ("node", "agent"), answers: dict | None = None) -> tuple:
+    """(steps, held): how many steps the cards plan to `target`, and how many of them a pace is held after
+    (capture.held_after: the person's, not the app's own and not the node's answers). Each is the most over the
+    card modes a leg may run in (the leg's mode is its build's, known only on the leg). `resolve` counts a paced
+    run's holds with `held`, with the `answers` the run spec gives a leg's device. Raises card_plan.PlanError when
+    no mode plans it."""
+    from ciris_harness import capture as cap  # noqa: PLC0415
     j = cp.Journey(cfg=cfg)
     counts, whys = [], []
     for mode in modes:
         try:
-            counts.append(len(cp.plan(j, target, answers=dict(answers) if answers else None,
-                                      texts=dict(DEFAULT_TEXTS), context={"mode": mode}).steps))
+            steps = cp.plan(j, target, answers=dict(answers) if answers else None, texts=dict(DEFAULT_TEXTS),
+                            context={"mode": mode}).steps
+            counts.append((len(steps), sum(1 for s in steps if cap.held_after(s))))
         except cp.PlanError as e:
             whys.append(f"mode {mode}: {e}")
     if not counts:
         raise cp.PlanError("; ".join(whys))
-    return max(counts)
+    return max(n for n, _ in counts), max(h for _, h in counts)
+
+
+def planned_steps(cfg, target: str, modes: tuple = ("node", "agent"), answers: dict | None = None) -> int:
+    """How many steps the cards plan to `target` (planned_counts, the first of the two)."""
+    return planned_counts(cfg, target, modes, answers)[0]
 
 
 def _pace(spec: dict | None, args, sleep=None, now=None):

@@ -17,6 +17,19 @@ At the end the destination's post-condition is read from the node (`holds:` in t
 really serves, with the owner's session where the route needs one. A check the card's path makes moot (its `when:`
 is false in the state the trace ended in) is skipped and said; what cannot be read back is listed as unreadable.
 
+WHAT IS REQUIRED OF WHOM. Before a step the PERSON takes, the control must be drawn (`wait_for`); after the last
+step before a person acts, the whole screen is checked (`settle`). The app waits for the person there, so neither
+can be overtaken. Before a step of the app's own or an answer of the node, nothing is required and nothing is
+checked: the engine passes over a chain of them at once and checks the screen where the chain ends. One of those
+ends CAN be overtaken: a chain whose last step is the app's own act that LEAVES the screen (CIRISClient's
+`auto_open`, which opens the app once Apply's writes are done). The card's state after that act is the screen as it
+was before it, and the app shows that screen only until it leaves by itself. An engine that reads the screen a
+moment late finds the next one. So after such a step the engine takes either: the screen the card draws (it was
+in time), or a screen that draws none of it, read twice running (the app had already left). The second is
+recorded on the step as `observed: left`, with the screen the app is on: the engine saw the act done, it did not
+see the state before it. What the app left TO is not checked here; the destination's post-condition on the node
+is, next. A screen that still draws part of the card and not what it says is a failure, as before.
+
 A node answer the path assumes and the real node would not give by itself is ARMED on the case proxy, in order,
 as one queue (`case_proxy.py` POST /queue), before the run starts.
 """
@@ -137,15 +150,29 @@ class DeviceDriver:
                 next_refresh = time.monotonic() + 5.0
             time.sleep(self.poll)
 
-    def settle(self, step: cp.Step) -> None:
-        """Wait until the screen shows what the card draws after `step`, or fail saying what is missing."""
+    def _left(self, step: cp.Step, tags: dict) -> bool:
+        """The app is on another screen: something is drawn, and nothing the card draws after `step` is."""
+        drawn = [aliases for aliases in step.drawn.values() if aliases]
+        return bool(tags) and bool(drawn) and not any(match_tag(aliases, tags) for aliases in drawn)
+
+    def settle(self, step: cp.Step) -> str | None:
+        """Wait until the screen shows what the card draws after `step`, or fail saying what is missing. Returns
+        None, or `left` when `step` is the app's own act that leaves the screen and the app had already left (the
+        module docstring: the one end of a chain the app can overtake). Never `left` for a step the person takes."""
         end = time.monotonic() + (step.wait_seconds or self.timeout)
+        leaves_by_itself = bool(step.leaves) and step.kind in cp.APP_ACTS
+        gone = 0
         while True:
             tags = self.screen_tags()
             missing = self._missing(step, tags)
             if not missing:
                 self._last_drawn = step.drawn
-                return
+                return None
+            # two reads running: one read in the middle of a transition can draw anything
+            gone = gone + 1 if leaves_by_itself and self._left(step, tags) else 0
+            if gone >= 2:
+                self._last_drawn = {}
+                return "left"
             if time.monotonic() > end:
                 # Not strict: an instance the app does not draw (yet) is a warning; a StateBlock in the wrong state
                 # is still a failure, since that is the card's claim about the node's answer.
@@ -279,11 +306,24 @@ class DeviceDriver:
             pass
         else:
             self._fail(step, f"a step of kind `{k}`, which this driver does not perform")
+        seen: dict = {}
         if step.settle and step.drawn is not None and k not in ("read", "navigate", "wait", "observe", "signout"):
-            self.settle(step)
+            if self.settle(step) == "left":
+                # the app ran its own chain to the end and left before the engine read the screen: the act is
+                # observed done, the state before it was not seen
+                seen = {"observed": "left", "screen": self._screen_name()}
+                self.log(f"  step {step.n} on {self.name} ({step.label}): the app had already left this screen"
+                         + (f" for {seen['screen']}" if seen["screen"] else "") + "; observed done, not driven")
         self.report.steps.append({"n": step.n, "device": self.name, "label": step.label, "ok": True,
-                                  "seconds": round(time.monotonic() - t0, 2), **({"read": got} if got else {})})
+                                  "seconds": round(time.monotonic() - t0, 2), **({"read": got} if got else {}),
+                                  **seen})
         return got
+
+    def _screen_name(self) -> str | None:
+        try:
+            return str(self.drv.screen()) or None
+        except Exception:  # noqa: BLE001 — an app that cannot say which screen it is on; the observation stands
+            return None
 
     def arm(self, step: cp.Step, attach: dict) -> dict:
         """Hand the press its file before it is pressed (CIRISClient#395): the press opens the platform picker,

@@ -44,6 +44,11 @@ from ciris_harness import harness_config as hc
 READ_OK, READ_FAILED = "ok", "failed"
 W_DONE, W_REFUSED, W_FAILED = "done", "refused", "failed"
 PERSON = ("edit", "pick", "press", "confirm", "cancel")
+#: The kinds of step nobody drives: what the app does by itself (`auto`, `poll`, a `handoff`) and what the node
+#: answers (`answer`). The app runs a chain of these at its own speed, whatever the engine is doing.
+OWN = ("auto", "poll", "answer", "handoff")
+#: Of those, the acts the app performs (the rest are the node's answers).
+APP_ACTS = ("auto", "poll")
 
 
 class PlanError(Exception):
