@@ -37,7 +37,7 @@ ciris-harness plan new_id --mode node                     # the card runner: pla
 | `components` | components to exact identities: `pin`, tags, `pypi:`, `wheel:<url>#sha256=`, `build`, `build:<ref>`, `edge:<rev>` |
 | `run_spec` | the versioned run spec (`harness_run: 1`), a dial extended |
 | `capped` | the cap: `duration_minutes` clamped to 60 (330 for a suite run that starts no node), job timeouts, identity TTL, the run's deadline |
-| `lanes` | lanes (H13): which runs start no node, the deal of a suite's `cases` over `lanes`, the slices, completeness at the merge |
+| `lanes` | lanes (H13): suite runs that start no node of their own (private, or on the network with `reach: canonical`), the deal of a suite's `cases` over `lanes`, the slices, completeness at the merge |
 | `resolve`, `mesh`, `teardown`, `verdict` | the bodies of the reusable workflow's jobs |
 | `stills` | stills at named moments, through the `Screen` seam, with a manifest |
 | `capture` | what `capture` asks for, which device a leg is, clips through the host's `record` part, the cut list, the contact sheet |

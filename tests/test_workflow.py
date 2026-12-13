@@ -499,13 +499,16 @@ def test_a_suite_run_that_starts_no_node_takes_a_group_of_its_own_run_from_the_i
     assert "spec" not in cond and "steps." not in cond and "needs." not in cond
 
 
-def test_the_ratchet_example_is_a_no_node_suite_run_over_five_lanes(tmp_path):
-    """examples/ratchet: the caller passes mode suite, server none and an empty topology as inputs; its spec,
-    resolved in a checkout laid out as its manifest says, holds no mesh and deals its cases over five lanes."""
+def test_the_ratchet_example_is_a_network_no_node_suite_over_five_lanes(tmp_path):
+    """examples/ratchet: the caller passes mode suite, server none, an empty topology and reach canonical as inputs
+    (case c: its agents' nodes dial the canonical, so it holds the repository's mesh group); its spec, resolved in a
+    checkout laid out as its manifest says, declares nodes_at_once, holds no mesh and deals its cases over five
+    lanes."""
     from ciris_harness import components as c
     (job,) = load(EXAMPLES / "ratchet" / "harness-caller.yml")["jobs"].values()
     w = job["with"]
-    assert (w["mode"], w["server"], w["topology"], w["agent"], w["client"]) == ("suite", "none", "", "v3.0.3", "none")
+    assert (w["mode"], w["server"], w["topology"], w["agent"], w["client"], w["reach"]) == (
+        "suite", "none", "", "v3.0.3", "none", "canonical")
     assert set(job["secrets"]) == {"OPENROUTER_API_KEY"}
     (tmp_path / "harness" / "runs").mkdir(parents=True)
     (tmp_path / "ciris-harness.json").write_bytes((EXAMPLES / "ratchet" / "ciris-harness.json").read_bytes())
@@ -519,6 +522,10 @@ def test_the_ratchet_example_is_a_no_node_suite_run_over_five_lanes(tmp_path):
                     fetch=lambda u: b"")
     out = r.resolve(r.inputs_from(json.dumps(inputs)), tmp_path, env={}, reads=reads, pins={})
     assert r.no_node_inputs(r.inputs_from(json.dumps(inputs)))
+    assert not r.own_group_inputs(r.inputs_from(json.dumps(inputs)))         # the mesh group, one at a time
+    assert (out["network"], out["group"], out["nodes_at_once"]) == (True, "mesh", 20)
+    assert r.summary(out).splitlines()[2] == ("- this run puts up to 20 nodes on the canonical for up to 150 minutes "
+                                             "from 5 runners")
     assert out["mesh"] == [] and len(out["lanes"]) == 5 and out["minutes"] == 150 and out["unimplemented"] == []
     assert {k: x["status"] for k, x in out["components"].items()} == {
         "server": c.UNUSED, "client": c.UNUSED, "edge": c.UNUSED, "agent": c.RESOLVED}

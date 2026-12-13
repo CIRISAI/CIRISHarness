@@ -47,25 +47,47 @@ an undeclared `build` and `edge:` are `unimplemented` by name), then by mode:
 
 ## Lanes: a suite run that starts no node
 
-A suite run whose suites need no ciris-server node (RATCHET's Market 4 battery: independent episodes, each on a local
-agent against a live model) can run on several runners at once. **To run lanes in parallel without holding the
-repository's mesh group, pass `server: none` (and no topology) as workflow INPUTS**, with `mode: suite`:
+A suite run whose suites start no ciris-server node of the run's own (RATCHET's Market 4 battery: independent
+episodes, each on an agent in a container against a live model) can run on several runners at once. It is
+`mode: suite`, `server: none` and no topology, all as workflow INPUTS, in one of two kinds:
 
-```yaml
-    with: {spec: m4-battery, mode: suite, server: none, topology: "", agent: v3.0.3, client: none, lanes: "5"}
-```
+- **(a) Private.** A no-node suite's nodes must stay private (no network reach). **To run lanes in parallel without
+  holding the repository's mesh group, pass `server: none` (and no topology) as workflow INPUTS**, with
+  `mode: suite`:
 
-- **Why inputs.** The workflow's concurrency group is chosen from its inputs alone, before any job runs. With those
-  three inputs the run takes a group of its own run, as `gate` and `plan` do, so it never waits behind a mesh; and,
-  because GitHub keeps one pending run per group and silently cancels the queued ones (CIRISHarness#23), a group per
-  run is also what keeps two such runs from cancelling each other. A spec that says `server: none` while the input is
-  left at `pin` stays in the repository's mesh group: it runs as a mesh run (one runner, the mesh cap of 60 minutes,
-  `lanes` 1). That is safe, only slower.
-- **Refused when it would start a node.** `resolve` recomputes the same condition and refuses, by name, a run that
-  took the group of its own and whose plan would start a node anyway: `components.server` in the spec other than
-  `none`, a `topology` or `schedule` in the spec, `faults`, a `scenario:`, or platform legs.
+  ```yaml
+      with: {spec: m4-battery, mode: suite, server: none, topology: "", agent: v3.0.3, client: none, lanes: "5"}
+  ```
+
+  It takes a group of its own run. A resolved reach other than `local` (a spec `reach: canonical`, a provider) is
+  refused by name: such a run would put nodes on a network from outside the mesh group.
+- **(c) Network.** With the input `reach: canonical` as well, the episodes' agents are nodes that dial the canonical,
+  and the run starts none of its own:
+
+  ```yaml
+      with: {spec: m4-battery, mode: suite, server: none, topology: "", reach: canonical, agent: v3.0.3, lanes: "5"}
+  ```
+
+  It takes the repository's mesh group, one run at a time. Its spec must declare `nodes_at_once: <n>`, the peak
+  number of network nodes the run puts up (refused by name without it), and the resolve summary's first line says
+  the load: "this run puts up to N nodes on the canonical for up to M minutes from L runners". **Before the first
+  run, tell the Bridge session (which runs canonical-1) the run size** (Eric, 2026-12-13). A spec `reach` other than
+  `canonical` is refused. Each lane's suites run with `CIRIS_NODE_IDENTITY_TTL_S` derived from the lane's minutes as
+  for a mesh's nodes ((minutes + 15 + 10) x 60 s), so the agents' nodes' identities lapse soon after the run; the
+  suite's record names it (`identity_ttl_s`).
+
+- **Why inputs.** The workflow's concurrency group is chosen from its inputs alone, before any job runs: the per-run
+  group needs mode `suite`, server `none`, an empty topology and a reach other than `canonical`. A group per run never
+  waits behind a mesh, and, because GitHub keeps one pending run per group and silently cancels the queued ones
+  (CIRISHarness#23), it also keeps two such runs from cancelling each other. A spec that says `server: none` while
+  the input is left at `pin` stays in the repository's mesh group: it runs as a mesh run (one runner, the mesh cap of
+  60 minutes, `lanes` 1). That is safe, only slower.
+- **Refused when the group and the plan differ, or it would start a node.** `resolve` recomputes the group condition
+  both ways and refuses a mismatch (above), and refuses, by name, a run whose plan would start a node of its own:
+  `components.server` in the spec other than `none`, a `topology` or `schedule` in the spec, `faults`, a `scenario:`,
+  or platform legs.
 - **Its own cap.** Nothing holds a mesh, so `duration_minutes` is clamped to **330** (`capped.SUITE_CAP_MINUTES`), not
-  60, and each lane's job has `timeout-minutes: 360` (bring-up 15 + 330 + teardown 15, `capped.SUITE_JOB_TIMEOUT_MIN`,
+  60 (a run that starts nodes keeps 60, and cannot reach 330), and each lane's job has `timeout-minutes: 360` (bring-up 15 + 330 + teardown 15, `capped.SUITE_JOB_TIMEOUT_MIN`,
   held by a test). The watchdog still ends the suites at the deadline, and teardown always runs. In mode `suite`, a
   `server: none` is not used, and neither is `edge` (it is the server's own pin): both are recorded unused. With
   platform legs, `server: none` is refused by name (a leg brings its app up against the run's server).
