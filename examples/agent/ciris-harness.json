@@ -1,6 +1,6 @@
 {
   "harness": 2,
-  "$comment": "CIRISAgent's manifest (requirements §2.7). The card members come from CIRISClient's release, not this checkout (cards_bundle; CIRISClient#431): the bundle's version is the ciris-client this repository installs, read from requirements.txt. A cards, registry, card_model, overlays, destinations, cases or dials member here as well would be refused. `pins` says what `pin` means for the server and the client as data (the X.Y.Z in requirements.txt, looked up as the tag vX.Y.Z), so the resolve job never imports the adapters module, which needs the agent's own dependencies.",
+  "$comment": "CIRISAgent's manifest (requirements §2.7). The card members come from CIRISClient's release, not this checkout (cards_bundle; CIRISClient#431): the bundle's version is the ciris-client this repository installs, read from requirements.txt. A cards, registry, card_model, overlays, destinations, cases or dials member here as well would be refused. `pins` says what `pin` means for the server and the client as data (the X.Y.Z in requirements.txt, looked up as the tag vX.Y.Z), so the resolve job never imports the adapters module, which needs the agent's own dependencies. `build.agent` is the agent's wheel with the desktop jar inside, PLATFORM-TAGGED, so it is built per platform: `runs_on` maps each runner OS to a label, resolve builds only on the OSes the run's legs need (an Android leg takes the linux build, an iOS leg the macos one), and each leg's host installs the one for its own OS from HARNESS_AGENT_WHEEL. A pure-Python py3-none-any wheel would need no map: one build, on any runner, serves every OS.",
   "host": "CIRISAgent",
   "runs": "tools/qa_runner/harness_runs",
   "log_gate": "tools/qa_runner/expected_incidents.json",
@@ -14,5 +14,13 @@
     "version": "pin",
     "pin_from": "requirements.txt:^ciris-client==([0-9][0-9A-Za-z.+-]*)"
   },
-  "platform_legs": "tools/qa_runner/harness_legs.yaml"
+  "platform_legs": "tools/qa_runner/harness_legs.yaml",
+  "build": {
+    "agent": {
+      "cmd": "python tools/dev/harness_build.py wheel",
+      "output": "dist/*.whl",
+      "kind": "wheel",
+      "runs_on": {"linux": "ubuntu-latest", "macos": "macos-15", "windows": "windows-latest"}
+    }
+  }
 }

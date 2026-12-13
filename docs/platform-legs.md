@@ -69,6 +69,12 @@ install step found (`bin` for an executable, `wheel` for a wheel, with `version`
 record's `builds` member says the same, and a wheel's path is the suites' `{<component>_wheel}`. A build this runner
 cannot use (a platform wheel built on another OS) is `unimplemented` on the leg, by name, before anything boots.
 
+A build per platform (`build.<component>.runs_on` a map of runner OS to label; [own-build.md](own-build.md#a-build-per-platform))
+is built only on the OSes the run's legs run on, and each leg installs the one for its own runner: `linux` and
+`android` legs the `linux` build, `macos` and `ios` legs the `macos` build, `windows` legs the `windows` build. A leg
+whose runner OS the map does not name is `unimplemented` (`build <component>`) before anything boots, and
+`leg.builds[<component>]` carries the `platform` and `runs_on` of the build it was handed.
+
 Limits:
 
 - `containers:` (docker containers removed at teardown) is a mesh suite's key only; a leg suite cannot declare it.
@@ -116,6 +122,9 @@ drives the with-AI destination against the consumer's mock model, for free:
   `model=<name>`;
 - the host's `ai` part is still required, and reads `leg.model` = `{asked: "mock:llm", provider: "mock", id: "llm",
   secret: null, required: false}`: it starts the agent with its mock LLM;
+- the `leg.agent_url` that part sets reaches the card run as `--agent-url`, as on a real provider, so the
+  destination's `host: agent` reads (`setup_required: false`, the identity anchored with no hand approval) are
+  checked against that agent: pass or fail, never "unreadable" when the part gave a URL;
 - the record's `model` member has `mock: true` and `says`: "the with-AI leg ran against the MOCK model (mock:llm),
   not a real provider: it shows the with-AI path works end to end, not what any real model answers". The board line
   says `model mock:llm (the mock model)`.

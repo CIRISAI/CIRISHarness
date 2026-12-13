@@ -22,7 +22,7 @@ says how the component is built.
 | `output` | required. The produced executable, relative to the root and inside it; with `kind: wheel`, a glob ending in `.whl` that matches the one wheel |
 | `kind` | optional, default `executable`: one file that answers `--version`. `wheel` (agent only): one wheel the platform leg's host installs (below) |
 | `setup_action` | optional. Exactly `./.github/actions/harness-build-setup`, a composite action in the CONSUMER'S repository that installs its toolchains and restores its caches (a workflow's `uses:` takes no expression, so the path is fixed; it must exist when the manifest is read). `examples/server/harness-build-setup/action.yml` is CIRISServer's, as a template |
-| `runs_on` | optional, default `ubuntu-latest`. One runner label |
+| `runs_on` | optional, default `ubuntu-latest`. One runner label, or a map of runner OS (`linux`, `macos`, `windows`) to a label for a build per platform (below) |
 | `timeout_minutes` | optional, default 60, at most 90. The engine ends the build at this bound and writes its record |
 
 The components that build are `server` and `agent` (a client is the platform job's own build). Any other key, or a
@@ -80,6 +80,48 @@ What changes, step by step:
    anything up. A pure-Python wheel is usable on any OS, and the record says so.
 
 The record's `builds` member on each leg says which wheel it was handed, its version and whether it is pure Python.
+
+## A build per platform
+
+A platform-tagged wheel (`cp312-cp312-win_amd64`), or a native executable, runs only on a runner of the OS it was
+built on. Its legs on other OSes each need a build on their own OS. `runs_on` says so as a map of runner OS to label:
+
+    "build": {
+      "agent": {
+        "cmd": "python tools/dev/harness_build.py wheel",
+        "output": "dist/*.whl",
+        "kind": "wheel",
+        "runs_on": {"linux": "ubuntu-latest", "macos": "macos-15", "windows": "windows-latest"}
+      }
+    }
+
+The keys are the OSes of the runners the jobs run on, not the leg names: an Android leg runs on a Linux runner and
+takes the `linux` build, an iOS leg runs on a macOS runner and takes the `macos` one, and the mesh and suite jobs run
+on Linux. Any other key is refused by name (`android` says it means `linux`), and so is an empty map. `cmd`,
+`output`, `kind`, `setup_action` and `timeout_minutes` stay one declaration: the same command runs on each runner.
+
+What changes, step by step:
+
+1. `resolve` emits one build matrix entry per OS the run's jobs need that the map names, and ONLY those: a run with
+   `platforms: linux android` builds on one Linux runner, never on the costly macOS one. Each entry has `platform`
+   (`macos`) and `name` (`agent-macos`). An OS a leg needs and the map lacks is a line of resolve's `unimplemented`
+   and summary, naming the legs: `build agent: build.agent.runs_on builds on ['macos'], not windows, so the leg(s)
+   windows on a windows runner have no build of it`.
+2. Each entry builds on its own runner. A runner that is not of the entry's OS (a `runs_on.macos` that names a Linux
+   runner) fails the build by name. Its artifacts are `harness-build-agent-macos` and
+   `harness-records-build-agent-macos`, its record `build-agent-macos.json`, which names the build's `platform`,
+   `runs_on`, `os` and `sha256`.
+3. The mesh and platform jobs download every platform's build; `install` takes the one whose `platform` is this
+   runner's OS, checked as above. A runner whose OS the map does not name is `unimplemented` by name, never handed
+   another OS's build; a named OS whose artifact is missing fails, naming the artifact.
+4. A leg whose OS the map does not name is `unimplemented` (`build agent`) before it brings anything up, also when
+   no build job ran at all (only Windows legs asked, and the map builds on macOS alone). The leg's `builds` and its
+   record's `builds` name the `platform` and `runs_on` of the build it was handed.
+
+A one-label `runs_on` is unchanged: one entry, without `platform` or `name`, its artifacts named by the component.
+
+A pure-Python wheel (`py3-none-any`) needs no map: built once, on any runner, it is usable on every OS (step 4 of
+"A wheel" above). A map for one would build the same wheel on each runner, and a macOS runner costs the most.
 
 A caller tests its own build on every pull request with `server: ${{ inputs.server || 'build' }}`
 (`examples/server/harness-caller.yml`).

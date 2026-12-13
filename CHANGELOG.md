@@ -3,6 +3,24 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- On the mock model (`model: mock:<name>`) the agent URL the host's `ai` part sets (`leg.agent_url`) reaches the
+  card first run as `--agent-url`, as it did only for a real provider, so the destination's `host: agent` reads are
+  checked against that agent instead of coming back "unreadable" (CIRISAgent#1452).
+- A build per platform (CIRISAgent#1452): `build.<component>.runs_on` may be a map of runner OS to label,
+  `{"linux": "ubuntu-latest", "macos": "macos-15", "windows": "windows-latest"}` (keys `linux`, `macos`, `windows`;
+  an Android leg takes the linux build, an iOS leg the macos one; any other key or an empty map refused by name).
+  `resolve` emits one build entry per OS the run's legs (or its Linux mesh or suite job) need, and only those, each
+  with `platform` and `name` `<component>-<os>`; an OS a leg needs and the map lacks is said in `unimplemented`. Each
+  builds on its own runner (a runner of another OS fails by name), uploads `harness-build-<component>-<os>` and
+  `harness-records-build-<component>-<os>`, and records its `platform`, `runs_on`, `os` and `sha256`. `install`
+  takes the build for this runner's OS (an OS the map does not name is `unimplemented`, never another OS's build),
+  and a leg whose OS has no build is `unimplemented` by name before bring-up, even when no build job ran. `cmd`,
+  `output`, `kind` and the setup action stay one declaration. A one-label `runs_on` is unchanged (its entry has no
+  `name`; the workflow names artifacts by `name || component`). A `py*-none-any` wheel needs no map.
+  examples/agent/ciris-harness.json builds its wheel per platform.
+
 ## 0.7.1 (2026-12-12)
 
 - A network no-node suite (H13 case c): mode `suite`, `server: none`, no topology and `reach: canonical`, as inputs.

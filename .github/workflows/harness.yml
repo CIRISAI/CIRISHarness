@@ -43,7 +43,11 @@
 # to a build, the `build` job checks the consumer out at that commit, runs the consumer's setup action (fixed path
 # .github/actions/harness-build-setup, resolved against the consumer's checkout: its toolchains and caches are its
 # own), runs the manifest's `build.<component>.cmd`, checks the output and uploads it as `harness-build-<component>`.
-# The mesh and platform jobs download it and install it as form `build`. A failed build fails the run by name; the
+# The mesh and platform jobs download it and install it as form `build`. A BUILD PER PLATFORM (`runs_on` a map of
+# runner OS to label) is one matrix entry per OS the run's legs need, and only those (a macOS runner is the costly
+# one), each with `platform` and `name` <component>-<os>: its artifacts are harness-build-<component>-<os>, and each
+# leg's install takes the one for its own OS. A one-label build's entry has no `name`, and its artifacts are named by
+# the component, as before. A failed build fails the run by name; the
 # mesh and platform jobs do not start on one.
 #
 # SECRETS are named one by one. Never `secrets: inherit`. No input is spliced into a shell line: each goes
@@ -267,11 +271,11 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         timeout-minutes: 15
-        with: {name: "harness-build-${{ matrix.build.component }}", path: "${{ runner.temp }}/harness-build/", retention-days: 14, if-no-files-found: ignore}
+        with: {name: "harness-build-${{ matrix.build.name || matrix.build.component }}", path: "${{ runner.temp }}/harness-build/", retention-days: 14, if-no-files-found: ignore}
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         timeout-minutes: 15
-        with: {name: "harness-records-build-${{ matrix.build.component }}", path: records/, retention-days: 14, if-no-files-found: ignore}
+        with: {name: "harness-records-build-${{ matrix.build.name || matrix.build.component }}", path: records/, retention-days: 14, if-no-files-found: ignore}
 
   mesh:
     needs: [resolve, gate, build]

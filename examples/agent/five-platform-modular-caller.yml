@@ -60,6 +60,10 @@
 # The qa_runner keeps its own gate as well, and its result reaches the record through the report. The WARNING-flood
 # rule is the gate's `flood`, with the same allow list.
 #
+# The agent's own build (`agent: build:<sha>`) is its platform-tagged wheel, built per platform (ciris-harness.json
+# `build.agent.runs_on` maps linux, macos and windows to a runner): `platforms: linux android` builds on one Linux
+# runner only; `all` builds on Linux, macOS and Windows, one each, and each leg installs the wheel for its own OS.
+#
 # Pairing: the agent ran linux+android and macos+ios on one runner each; the harness runs one leg per runner, so
 # five runners instead of three, and two macOS runners instead of one (resolve's matrix, requirements §2.4 item 5).
 name: five-platform-modular-qa (harness)

@@ -16,6 +16,8 @@ venv under the work directory, and checks what it installed is what was decided:
                            its build.json must name the resolved commit, the file's sha256 must be the one the build
                            recorded, the execute bit (which an artifact drops) is restored, and `--version` must say
                            what it said on the build's runner. A build the manifest did not declare is UNIMPLEMENTED.
+                           A build PER PLATFORM (`runs_on` a map of runner OS to label) is the one built for
+                           this runner's OS (build.json `platform`); an OS the map does not name is UNIMPLEMENTED.
                            A WHEEL build (`kind: wheel`) is not installed here: its sha256 is checked and its path is
                            handed to the consumer (HARNESS_<NAME>_WHEEL, the leg's `builds`, a suite's
                            `{<name>_wheel}`), whose host installs it. A platform wheel built on another OS is
@@ -44,6 +46,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from ciris_harness import components as comp
+from ciris_harness import harness_config as hc
 
 INSTALLED, LOCAL, UNIMPLEMENTED, UNUSED, FAILED = "installed", "local", "unimplemented", "unused", "failed"
 INSTALLABLE = ("server", "agent")
@@ -185,22 +188,43 @@ def builds_dir(work: Path, env: Optional[dict] = None) -> Path:
     return Path(env[BUILDS_ENV]) if env.get(BUILDS_ENV) else Path(work) / "builds"
 
 
-def install_built(c: dict, work: Path, *, run: Callable = _run, env: Optional[dict] = None) -> Installed:
-    """A component the `build` job built: found by its build.json under the builds directory, and checked."""
+def this_os(system: Optional[str] = None) -> str:
+    """This runner's OS as a build-per-platform key (harness_config.BUILD_OSES), or "" for another."""
+    if system is None:
+        from ciris_harness.build import runner_os  # noqa: PLC0415 - build imports this module
+        system = runner_os()
+    return next((k for k, v in hc.OS_SYSTEM.items() if v == system), "")
+
+
+def install_built(c: dict, work: Path, *, run: Callable = _run, env: Optional[dict] = None,
+                  system: Optional[str] = None) -> Installed:
+    """A component the `build` job built: found by its build.json under the builds directory, and checked. A build
+    per platform (its `runs_on` a map) is the one built for this runner's OS; an OS the map does not name is
+    UNIMPLEMENTED by name, never another OS's build."""
     name, detail = c.get("name"), c.get("detail") or {}
     where = builds_dir(work, env)
+    per_os = detail.get("runs_on") if isinstance(detail.get("runs_on"), dict) else None
+    here = this_os(system) if per_os is not None else ""
+    if per_os is not None and here not in per_os:
+        return Installed(name, UNIMPLEMENTED, c.get("version", ""),
+                         note=f"`build.{name}.runs_on` builds {name} on {sorted(per_os)}, and this runner is "
+                              f"{here or system or 'of another OS'}: there is no build of {name} for it",
+                         detail={"form": "build", "ref": c.get("commit") or detail.get("ref", ""),
+                                 "runner_os": here, "platforms": sorted(per_os)})
     states = []
     for p in sorted(where.rglob("build.json")) if where.is_dir() else []:
         try:
             doc = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(doc, dict) and doc.get("component") == name:
+        if isinstance(doc, dict) and doc.get("component") == name and (per_os is None
+                                                                       or doc.get("platform") == here):
             states.append((p, doc))
     if not states:
+        art = f"harness-build-{name}" + (f"-{here}" if per_os is not None else "")
         return Installed(name, FAILED, c.get("version", ""),
-                         note=f"no build of {name} under {where} (the build job's artifact harness-build-{name}; "
-                              "was it downloaded?)")
+                         note=f"no build of {name}" + (f" for {here}" if per_os is not None else "")
+                              + f" under {where} (the build job's artifact {art}; was it downloaded?)")
     if len(states) > 1:
         return Installed(name, FAILED, note=f"{len(states)} builds of {name} under {where}: "
                                             f"{[p.as_posix() for p, _ in states]}")
@@ -217,6 +241,7 @@ def install_built(c: dict, work: Path, *, run: Callable = _run, env: Optional[di
                                             f"{doc.get('sha256')}")
     if doc.get("kind") == "wheel":
         return _wheel_built(name, doc, binary, want_ref)
+    plat = {"platform": doc["platform"], "runs_on": doc.get("runs_on")} if doc.get("platform") else {}
     binary.chmod(binary.stat().st_mode | 0o111)        # an artifact does not keep the execute bit
     says = version_of(str(binary), run)
     if says != (doc.get("version") or ""):
@@ -228,7 +253,7 @@ def install_built(c: dict, work: Path, *, run: Callable = _run, env: Optional[di
     return Installed(name, INSTALLED, says or c.get("version", ""), str(binary), "",
                      note=f"the consumer's build at {want_ref[:12]}",
                      detail={"form": "build", "ref": want_ref, "cmd": doc.get("cmd"), "output": doc.get("output"),
-                             "sha256": doc.get("sha256"), "says": says, "duration_s": doc.get("duration_s")})
+                             "sha256": doc.get("sha256"), "says": says, "duration_s": doc.get("duration_s"), **plat})
 
 
 def _wheel_built(name: str, doc: dict, wheel: Path, ref: str) -> Installed:
@@ -240,7 +265,8 @@ def _wheel_built(name: str, doc: dict, wheel: Path, ref: str) -> Installed:
     any_os = bool(facts.get("any_os"))
     detail = {"form": "build", "kind": "wheel", "ref": ref, "cmd": doc.get("cmd"), "output": doc.get("output"),
               "wheel": str(wheel), "filename": wheel.name, "sha256": doc.get("sha256"), "any_os": any_os,
-              "built_on": there, "tags": facts.get("tags"), "duration_s": doc.get("duration_s")}
+              "built_on": there, "tags": facts.get("tags"), "duration_s": doc.get("duration_s"),
+              **({"platform": doc["platform"], "runs_on": doc.get("runs_on")} if doc.get("platform") else {})}
     version = str(doc.get("version") or "")
     if not any_os and there != here:
         return Installed(name, UNIMPLEMENTED, version,
