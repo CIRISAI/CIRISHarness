@@ -95,7 +95,7 @@ def test_a_requested_feature_the_engine_cannot_do_is_unimplemented_by_name(consu
     ({"evidence": "everything"}, "input `evidence`"),
     ({"capture": "video"}, "input `capture`"),
     ({"lanes": "0"}, "input `lanes` is <n> or pool:<n>"),
-    ({"model": "gpt"}, "input `model` is mock or <provider>:<model id>"),
+    ({"model": "gpt"}, "input `model` is mock, mock:<name> or <provider>:<model id>"),
     ({"reach": "Canonical!"}, "input `reach`"),
     ({"attest": "yes"}, "input `attest` is a boolean"),
     ({"mode": "suite"}, "mode suite needs a run spec"),

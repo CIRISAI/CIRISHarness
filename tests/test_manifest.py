@@ -41,8 +41,9 @@ def test_every_version_2_member_resolves(tree):
            "baselines": "catalog", "strings": "en.json", "namespaces": "ns.json", "transitions": "transitions.json",
            "formal": "formal", "csd4_catalog": "catalog", "csd4_requirements": "catalog/requirements.yaml",
            "platform_legs": "legs.yaml"}
-    # `build` and `cards_bundle` are objects (tests/test_build.py, tests/test_cards_bundle.py)
-    paths = [m for m in hc.V2_MEMBERS if m not in ("build", "cards_bundle")]
+    # `build`, `cards_bundle` and `pins` are objects (tests/test_build.py, tests/test_cards_bundle.py,
+    # tests/test_resolve_adapters.py)
+    paths = [m for m in hc.V2_MEMBERS if m not in ("build", "cards_bundle", "pins")]
     assert set(doc) - {"harness", "host"} == set(paths)
     cfg = hc.HarnessConfig.resolve(manifest=_write(tree, doc), env={})
     for m in paths:

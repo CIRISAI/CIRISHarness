@@ -14,6 +14,11 @@ THE PROVIDERS the workflow has a named secret for, and nothing else: `openrouter
 (ANTHROPIC_API_KEY), `deepinfra` (DEEPINFRA_API_KEY). Another provider has no way to receive a key through the
 reusable workflow, so it is `unimplemented`, naming that.
 
+THE MOCK MODEL, asked for by name: `mock:<name>` (for example `mock:llm`) is a with-AI run against the consumer's
+mock model. It needs no secret and nothing is checked; it is `pass` here, and the record says plainly that the with-AI
+leg ran against the mock model. Bare `mock` (the workflow's default) is not a with-AI run at all. A REAL provider whose
+key is missing is never turned into a mock run: only `mock:` is mock.
+
 THE OUTCOMES, in order:
   * a provider with no named secret: `unimplemented`;
   * the key's secret empty or absent: `unimplemented`, naming the secret; `error` when `required: true`;
@@ -45,6 +50,10 @@ KEY_ENDPOINTS = {
                   lambda k: {"x-api-key": k, "anthropic-version": "2023-06-01"}),
 }
 MODEL_KEYS = {"required", "key_check"}
+#: The mock model's provider: `mock` alone is no with-AI run; `mock:<name>` is a with-AI run against the mock model.
+MOCK = "mock"
+MOCK_SAYS = ("the with-AI leg ran against the MOCK model ({model}), not a real provider: it shows the with-AI path "
+             "works end to end, not what any real model answers")
 KEY_CHECK_TIMEOUT_S = 20
 
 
@@ -90,6 +99,9 @@ def decide(model: str, env: dict, rules: Optional[dict] = None, http: Callable =
     provider, mid = split(model)
     out = {"asked": model, "provider": provider, "id": mid, "secret": PROVIDER_SECRETS.get(provider),
            "required": bool(rules.get("required")), "key_check": None}
+    if provider == MOCK and mid:
+        return {**out, "secret": None, "key_check": "none", "verdict": "pass",
+                "detail": MOCK_SAYS.format(model=model) + "; no secret, no key check"}
     if out["secret"] is None:
         return {**out, "verdict": "unimplemented",
                 "detail": f"model {model!r}: provider {provider!r} has no named secret in the reusable workflow "

@@ -25,7 +25,8 @@ THE COMMAND is split like a shell line (`shlex`) and run with no shell. `{name}`
 `target`, `model` (the run's `model` input: `mock` or `<provider>:<model id>`; the model keys OPENROUTER_API_KEY,
 ANTHROPIC_API_KEY and DEEPINFRA_API_KEY are in the suite's environment when the caller passed them), `work` (the
 suite's own empty directory), `server_bin`, `server_python`, `agent_bin`, `agent_python`
-(from components.install), `topology`, `known_red_flag` (`--include-known-red` when the run asked for it, else
+(from components.install), `server_wheel`, `agent_wheel` (the path of a `kind: wheel` build, which the suite
+installs itself), `topology`, `known_red_flag` (`--include-known-red` when the run asked for it, else
 nothing), `port_lo`, `port_hi`, `seed`, and `nodes` (a JSON file of the nodes the native provider started, when it
 started any). A slot the run has no value for is an error naming it; a slot whose component could not be installed
 makes the suite `unimplemented`, naming why. The process runs in its own process group, registered for teardown,

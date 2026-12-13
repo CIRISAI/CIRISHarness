@@ -62,6 +62,19 @@ adapter has no `ai` part is `unimplemented` by name. It never falls back to mock
 environment, never the command line), `provider` and `model`. The record's `model` member says what was asked,
 what the key check found, and which model answered, or that the record carries only what was asked.
 
+THE MOCK MODEL. `mock` alone (the default) is a node run: no with-AI leg. `mock:<name>` (for example `mock:llm`)
+asks for the with-AI first run against the consumer's mock model, for free: provider `mock`, no secret, no key
+check, card mode `agent`, the texts `api_key=mock`, `provider=mock` and `model=<name>`, and the host's `ai` part
+told `leg.model["provider"] == "mock"`. It must be asked for by name; a real provider whose key is missing is
+still `unimplemented`, never quietly mock. The `model` row and the record's `model` member say plainly that the
+with-AI leg ran against the mock model.
+
+THE CONSUMER'S OWN BUILD (build.py, install.py). The job's install step leaves `<work>/installed.json`; each
+component built in this run is `leg.builds[<name>]` ({status, version, form, kind, ref, sha256, and `bin` for an
+executable or `wheel` for a wheel, with `any_os`}) and in the record's `builds`. A wheel's path is also the suites'
+`{<name>_wheel}` and HARNESS_<NAME>_WHEEL; the host installs it (in `install` or `node`). A build this runner cannot
+use (a platform wheel built on another OS) is `unimplemented` by name before anything is brought up.
+
 MODE ROLL (roll_leg.py): the in-place long jump. The host installs and runs the from-version (`leg.roll["from"]`),
 the consumer's `upgrade` replaces it while it serves (or after `stop`), and the engine checks the to-version answers,
 the leftovers are gone and the consumer's `check` holds. The to-version may be the branch's own build, on a runner
@@ -191,6 +204,10 @@ class Leg:
     agent_url: str = ""
     #: set by the engine in mode roll (roll_leg.py): {component, from, to, while_running}; the host installs `from`
     roll: dict = field(default_factory=dict)
+    #: set by the engine from <work>/installed.json: each component built in this run (build.py) as the install
+    #: step found it: {status, version, form, kind, ref, sha256, bin | wheel, any_os, note}. A wheel is the host's
+    #: to install.
+    builds: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.platform not in KIND:
@@ -508,7 +525,8 @@ class LegRun:
                "in_step": self.current or None, "test_url": self.leg.test_url, "node_url": self.leg.node_url,
                "info": self.leg.info, "limits_s": self.limits, "mesh": self.clock.as_record(),
                "capture": {"value": self.req.capture, "dir": str(self.capture_dir)} if self.req.capture != "none"
-               else None, "model": self.model_doc, "roll": self.leg.roll or None}
+               else None, "model": self.model_doc, "roll": self.leg.roll or None,
+               "builds": self.leg.builds or None}
         comps = comp.from_env()
         if comps is not None:
             doc["components"] = comps
@@ -573,7 +591,9 @@ class LegRun:
         return {"python": sys.executable, "platform": self.leg.platform, "kind": self.leg.kind,
                 "test_url": self.leg.test_url, "node_url": self.leg.node_url, "work": str(self.leg.work),
                 "evidence": str(self.leg.evidence), "records": str(self.records), "target": self.req.target,
-                "model": self.req.model, **{k: str(v) for k, v in self.leg.vars.items()}}
+                "model": self.req.model,
+                **{f"{n}_wheel": b["wheel"] for n, b in self.leg.builds.items() if b.get("wheel")},
+                **{k: str(v) for k, v in self.leg.vars.items()}}
 
     def _run(self, name: str, argv: list, limit: float, log: Path) -> dict:
         self.current = name
@@ -679,7 +699,10 @@ class LegRun:
                     "--record", str(self.records / f"first_run-{self.leg.platform}.json")]
             if self.leg.node_url:
                 argv += ["--node-url", self.leg.node_url]
-            if ai:
+            if ai and self.leg.model["provider"] == with_ai.MOCK:
+                argv += ["--text", f"api_key={with_ai.MOCK}", "--text", f"provider={with_ai.MOCK}", "--text",
+                         f"model={self.leg.model['id']}"]
+            elif ai:
                 argv += ["--text-env", f"api_key={self.leg.model['secret']}", "--text",
                          f"provider={self.leg.model['provider']}", "--text", f"model={self.leg.model['id']}"]
                 if self.leg.agent_url:
@@ -743,8 +766,9 @@ class LegRun:
     # ── the with-AI first run (with_ai.py) ───────────────────────────────────
 
     def with_ai(self) -> bool:
-        """Mode `run` with a model other than mock (decided in `decide_model` before bring-up)."""
-        return self.req.mode == "run" and self.req.model not in ("", "mock")
+        """Mode `run` with a model other than bare `mock` (decided in `decide_model` before bring-up): a real
+        provider's, or the mock model asked for by name (`mock:<name>`)."""
+        return self.req.mode == "run" and self.req.model not in ("", with_ai.MOCK)
 
     def decide_model(self, env: Optional[dict] = None, http: Optional[Callable] = None) -> bool:
         """Before bring-up: the provider's secret present and taken, and a host that can run with-AI. False stops
@@ -760,9 +784,24 @@ class LegRun:
         self.leg.model = {k: got[k] for k in ("asked", "provider", "id", "secret", "required")}
         self.model_doc = {**self.leg.model, "key_check": got["key_check"], "answered": None,
                           "answered_says": "not run"}
+        if got["provider"] == with_ai.MOCK:
+            self.model_doc["mock"] = True
+            self.model_doc["says"] = with_ai.MOCK_SAYS.format(model=self.req.model)
         self.mode.append({"name": "model", "verdict": got["verdict"], "seconds": 0, "detail": got["detail"]})
         self.write()
         return got["verdict"] == "pass"
+
+    def decide_builds(self) -> bool:
+        """Before bring-up: every component built in this run is usable on this runner. A build the install step
+        found unusable here (a platform wheel built on another OS) stops the leg as `unimplemented`, by name."""
+        bad = {n: b for n, b in self.leg.builds.items() if b.get("status") != "installed"}
+        for n, b in bad.items():
+            self.mode.append({"name": f"build {n}", "seconds": 0,
+                              "verdict": "unimplemented" if b.get("status") == "unimplemented" else "error",
+                              "detail": b.get("note") or f"the build of {n} is {b.get('status')} on this runner"})
+        if bad:
+            self.write()
+        return not bad
 
     def _decide_roll(self) -> bool:
         from ciris_harness import roll_leg  # noqa: PLC0415
@@ -787,6 +826,8 @@ class LegRun:
         self.model_doc["answered_says"] = (
             "the host read it from the app or the node" if said else
             "the host's seam does not say which model answered; this record carries only what was asked")
+        if self.model_doc.get("mock"):
+            self.model_doc["answered_says"] += "; " + self.model_doc["says"]
 
     def run_scene(self) -> None:
         """Mode `scene` (scene.py): the run spec's scene on this leg's device, its stills and cut list in the
@@ -1027,6 +1068,8 @@ class LegRun:
         try:
             if self.req.mode == "scene" and self.req.spec and not self.fetch_media():
                 pass                                    # the media row says why; nothing is brought up
+            elif not self.decide_builds():
+                pass                                    # the build row says why; nothing is brought up
             elif not self.decide_model():
                 pass                                    # the model row says why; nothing is brought up
             elif not self._decide_roll():
@@ -1069,6 +1112,8 @@ def board_line(doc: dict) -> str:
     server = ((doc.get("components") or {}).get("server") or {})
     if server.get("version"):
         parts.append(f"server {server['version']}")
+    if (doc.get("model") or {}).get("mock"):
+        parts.append(f"model {doc['model'].get('asked')} (the mock model)")
     mesh = doc.get("mesh") or {}
     if mesh.get("started"):
         parts.append(f"mesh {mesh.get('held_s', 0):.0f}/{mesh.get('cap_s')} s")
@@ -1174,7 +1219,33 @@ def _host(platform: str) -> PlatformHost:
 
 
 def _leg(args, platform: str) -> Leg:
-    return Leg(platform, Path(args.work) / platform, Path(args.evidence) / platform)
+    return Leg(platform, Path(args.work) / platform, Path(args.evidence) / platform,
+               builds=builds_installed(Path(args.work)))
+
+
+def builds_installed(work: Path) -> dict:
+    """The components the install step installed as this run's own build (<work>/installed.json, form build):
+    name -> what the host and the record need; {} when nothing was built."""
+    from ciris_harness import install as inst  # noqa: PLC0415
+    try:
+        state = json.loads((Path(work) / inst.STATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for name, row in (state.items() if isinstance(state, dict) else ()):
+        d = row.get("detail") if isinstance(row, dict) else None
+        if not isinstance(d, dict) or d.get("form") != "build":
+            continue
+        b = {"status": row.get("status"), "version": row.get("version"), "form": "build",
+             "kind": d.get("kind") or hc.BUILD_KIND_DEFAULT, "ref": d.get("ref"), "sha256": d.get("sha256"),
+             "note": row.get("note") or ""}
+        if b["kind"] == "wheel":
+            b.update(wheel=d.get("wheel"), filename=d.get("filename"), any_os=bool(d.get("any_os")),
+                     built_on=d.get("built_on"))
+        else:
+            b["bin"] = row.get("bin")
+        out[name] = b
+    return out
 
 
 def cmd_run(args) -> int:

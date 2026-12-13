@@ -384,7 +384,9 @@ def node_chunk(chunk: dict, spec: dict, clock, work: Path, root: Path, env: dict
                       "seed": str(chunk.get("seed") or ""), "nodes": str(mesh.write_state(work / "nodes.json")),
                       "server_python": su.Unavailable("not in a dial across runners"),
                       "agent_bin": su.Unavailable("not in a dial across runners"),
-                      "agent_python": su.Unavailable("not in a dial across runners"), "topology": "",
+                      "agent_python": su.Unavailable("not in a dial across runners"),
+                      "server_wheel": su.Unavailable("not in a dial across runners"),
+                      "agent_wheel": su.Unavailable("not in a dial across runners"), "topology": "",
                       "known_red_flag": "", "port_lo": "", "port_hi": ""}
             passed: set = set()
             for s in su.from_spec(spec):

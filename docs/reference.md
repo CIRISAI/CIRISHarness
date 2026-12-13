@@ -59,3 +59,64 @@ ciris-harness install --work /tmp/h --server-bin target/debug/ciris-server     #
 
 `mesh` reads the `local` binary that `install` recorded in `<work>/installed.json` (or `HARNESS_SERVER_BIN`).
 `suite` (or `HARNESS_SUITE`) runs one mesh suite and the suites it `needs`, so one scenario does not also run a roll.
+
+## What `resolve` imports of yours
+
+The `resolve` job runs with the harness and PyYAML installed, and nothing of the consumer's. It reads the manifest,
+the run spec and the `platforms` input (the platform list never comes from the adapters), and it imports the
+consumer's `adapters` module for ONE thing: `pins()`, the consumer's answer to what `pin` means for the server and
+the client. It imports it only when
+
+- the run uses the server or the client (the client only when the run has platform legs), given as `pin`, and
+- the manifest's `pins` member does not say that component's pin.
+
+So a consumer whose adapters module imports its own dependencies (CIRISAgent's) declares `pins` and resolve never
+imports it:
+
+```json
+"pins": {
+  "server": "requirements.txt:^ciris-server==([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "client": "requirements.txt:^ciris-client==([0-9]+\\.[0-9]+\\.[0-9]+)"
+}
+```
+
+Each value is `"<path>:<regex>"`: a file relative to the manifest and a regex with one group, the X.Y.Z version,
+matched line by line. The version is the release tag `vX.Y.Z`, looked up to its commit in CIRISServer or
+CIRISClient. No match, two different versions, something that is not X.Y.Z, or a tag that does not exist is refused
+by name. A component not in `pins` still asks the adapters' `pins()`, as before. The jobs that drive (`gate` for
+`consumer_gate`, `mesh`, `platform`) import the adapters module, and need the consumer's dependencies installed.
+
+## Callers: running before the caller is on the default branch
+
+`workflow_dispatch` answers 404 for a caller workflow that is not yet on the repository's default branch: GitHub only
+dispatches workflows it knows from the default branch. A caller's first runs, before it merges, therefore need a
+`pull_request` trigger. In a `pull_request` run every `inputs.*` is empty (a string is `''`, a boolean `false`), so
+give each input its default with `||`:
+
+```yaml
+name: harness
+on:
+  workflow_dispatch:
+    inputs:
+      platforms: {type: string, default: linux}
+      target:    {type: string, default: new_id_with_agent}
+      model:     {type: string, default: "mock:llm"}
+  pull_request:
+    paths: [ciris-harness.json, "tools/qa_runner/harness_*", ".github/workflows/harness-five-platform.yml"]
+permissions: {contents: read}
+jobs:
+  qa:
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.6.0
+    permissions: {contents: read}
+    with:
+      mode: run
+      spec: five_platform_modular
+      platforms: ${{ inputs.platforms || 'linux' }}               # a PR run: linux
+      target: ${{ inputs.target || 'new_id_with_agent' }}
+      model: ${{ inputs.model || 'mock:llm' }}                     # a PR run: the mock model, no secret
+      agent: ${{ github.event_name == 'pull_request' && 'build' || 'pin' }}   # a PR tests its own build
+```
+
+The `pull_request` run is the one that proves the caller before it merges; once it is on the default branch,
+dispatch works too. A pull request from a fork gets no secrets, so a with-AI run on a real provider is
+`unimplemented` there, by name; `mock:<name>` needs none.

@@ -26,6 +26,13 @@ as JSON: component, ref, cmd, output, ...). The workflow checks the consumer out
      `build` (the execute bit restored, the sha256 checked against build.json, the version asked again);
   5. writes `build-<component>.json` in --records, so the merged run record names the build's ref, command,
      duration, output sha256 and version, and a failed build is the run's `fail`, by name.
+
+A WHEEL (`"kind": "wheel"`, `"output": "dist/*.whl"`). The agent's build is a wheel the leg installs, not an
+executable. Then step 2 is: the glob matches exactly one file (none, or several, is a FAIL naming them), whose name
+parses as a wheel's (PEP 427) and whose `*.dist-info/METADATA` names the same version as the file name; step 3
+records the wheel's own version, its tags, and whether it is pure Python (`py*-none-any`: usable on a runner of any
+OS) instead of asking `--version`. The runner's OS is recorded for every build, so install.py can say by name that a
+platform wheel built on one OS is `unimplemented` on another.
 """
 
 from __future__ import annotations
@@ -34,6 +41,8 @@ import argparse
 import hashlib
 import json
 import os
+import platform as _platform
+import re
 import shlex
 import shutil
 import signal
@@ -41,6 +50,8 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
+from email.parser import HeaderParser
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -64,6 +75,41 @@ TIMED_OUT = 124
 SETUP_STEP_MIN = 40
 BUILD_STEP_MIN = hc.BUILD_MAX_MINUTES + 5
 JOB_TIMEOUT_MIN = 10 + 10 + 10 + SETUP_STEP_MIN + BUILD_STEP_MIN + 15 + 15
+
+
+#: A wheel's file name (PEP 427): name-version[-build]-python-abi-platform.whl
+WHEEL_FILE_RE = re.compile(r"^(?P<dist>[^-]+)-(?P<version>[^-]+)(?:-(?P<build>\d[^-]*))?-(?P<python>[^-]+)"
+                           r"-(?P<abi>[^-]+)-(?P<platform>[^-]+)\.whl$")
+
+
+def runner_os() -> str:
+    """The OS of the runner a build ran on, or an install runs on: Linux, Darwin or Windows."""
+    return _platform.system()
+
+
+def wheel_facts(path: Path) -> dict:
+    """What a wheel says about itself: {filename, dist, version, tags, any_os}; ValueError naming what is wrong.
+    `any_os` is a pure-Python wheel (every python tag `py*`, abi `none`, platform `any`): one file for every OS."""
+    m = WHEEL_FILE_RE.match(path.name)
+    if not m:
+        raise ValueError(f"`{path.name}` is not a wheel's file name (name-version-python-abi-platform.whl)")
+    try:
+        with zipfile.ZipFile(path) as z:
+            metas = [n for n in z.namelist() if re.fullmatch(r"[^/]+\.dist-info/METADATA", n)]
+            if len(metas) != 1:
+                raise ValueError(f"`{path.name}` has {len(metas)} *.dist-info/METADATA files; a wheel has one")
+            meta = HeaderParser().parsestr(z.read(metas[0]).decode("utf-8", errors="replace"))
+    except zipfile.BadZipFile as e:
+        raise ValueError(f"`{path.name}` is not a zip archive ({e})") from None
+    says = str(meta.get("Version") or "").strip()
+    if says != m.group("version"):
+        raise ValueError(f"`{path.name}` is version {m.group('version')} by its name, and its METADATA says "
+                         f"{says or 'no version'}")
+    py, abi, plat = m.group("python"), m.group("abi"), m.group("platform")
+    any_os = (all(t.startswith("py") for t in py.split(".")) and abi == "none"
+              and all(t == "any" for t in plat.split(".")))
+    return {"filename": path.name, "dist": m.group("dist"), "version": says,
+            "tags": {"python": py, "abi": abi, "platform": plat}, "any_os": any_os}
 
 
 class BuildError(ValueError):
@@ -158,22 +204,43 @@ def run_build(entry: dict, root: Path, out_dir: Path, *, runner: Optional[Callab
                                                      f"{'y' if res.retried == 1 else 'ies'}" if res.retried else "")
                + ")")
         return _doc("fail", f"{name}: {why}: {entry['cmd']}", b)
-    produced = Path(root) / entry["output"]
-    if not produced.is_file():
-        return _doc("fail", f"{name}: the build passed and `{entry['output']}` is not a file it produced", b)
-    if not os.access(produced, os.X_OK):
-        return _doc("fail", f"{name}: `{entry['output']}` is not executable", b)
+    b["os"] = runner_os()
+    if entry.get("kind") == "wheel":
+        b["kind"] = "wheel"
+        hits = sorted(p for p in Path(root).glob(entry["output"]) if p.is_file())
+        if len(hits) != 1:
+            got = (f"matched {len(hits)} files ({[p.relative_to(root).as_posix() for p in hits]})" if hits else
+                   "matched no file")
+            return _doc("fail", f"{name}: the build passed and `{entry['output']}` {got}; a wheel build makes "
+                                "exactly one wheel", b)
+        produced = hits[0]
+        try:
+            facts = wheel_facts(produced)
+        except ValueError as e:
+            return _doc("fail", f"{name}: {e}", b)
+        b["wheel"] = {**facts, "any_os_says": (
+            f"a pure-Python wheel ({facts['tags']['python']}-none-any): usable on a runner of any OS" if facts["any_os"]
+            else f"a {facts['tags']['platform']} wheel: usable only on a {b['os']} runner like the one it was built on")}
+        b["version"] = facts["version"]
+    else:
+        produced = Path(root) / entry["output"]
+        if not produced.is_file():
+            return _doc("fail", f"{name}: the build passed and `{entry['output']}` is not a file it produced", b)
+        if not os.access(produced, os.X_OK):
+            return _doc("fail", f"{name}: `{entry['output']}` is not executable", b)
     b["sha256"] = _sha256(produced)
     b["size"] = produced.stat().st_size
-    b["version"] = inst.version_of(str(produced))
+    if entry.get("kind") != "wheel":
+        b["version"] = inst.version_of(str(produced))
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     staged = out_dir / produced.name
     shutil.copy2(produced, staged)
     b["file"] = produced.name
     (out_dir / STATE).write_text(json.dumps(b, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    note = "" if b["version"] else f"; `{entry['output']} --version` said nothing"
-    print(f"{name}: built {entry['output']} in {b['duration_s']} s, sha256 {b['sha256'][:16]}, version "
+    note = ("" if b["version"] else f"; `{entry['output']} --version` said nothing") if "wheel" not in b else (
+        f"; {b['wheel']['any_os_says']}")
+    print(f"{name}: built {b['file']} in {b['duration_s']} s, sha256 {b['sha256'][:16]}, version "
           f"{b['version'] or '-'}{note}", file=out or sys.stdout, flush=True)
     return _doc("pass", None, b)
 

@@ -87,7 +87,7 @@ on:
       server:            {type: string,  default: pin, description: "pin | vX.Y.Z | test-X.Y.Z-<8hex> | pypi:X.Y.Z | wheel:<url>#sha256=<hex> | build | build:<ref>"}
       agent:             {type: string,  default: none, description: "as server, plus none"}
       edge:              {type: string,  default: pin, description: "pin | <CIRISEdge rev>"}
-      model:             {type: string,  default: mock, description: "mock | <provider>:<model id>"}
+      model:             {type: string,  default: mock, description: "mock (no with-AI leg) | mock:<name> (with-AI, the mock model) | <provider>:<model id>"}
       faults:            {type: string,  default: "", description: "a schedule name in the spec, or an inline form"}
       seed:              {type: string,  default: "", description: "empty: drawn and recorded"}
       duration_minutes:  {type: number,  default: 20, description: "minutes the mesh is held; clamped to 60"}

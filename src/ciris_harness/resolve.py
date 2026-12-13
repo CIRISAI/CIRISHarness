@@ -16,8 +16,15 @@ BUILDS. A component given as `build` or `build:<ref>` is the consumer's own buil
 the output `build` lists one entry per such component (component, ref, cmd, output, runs_on, setup_action,
 timeout_minutes), the workflow's `build` job runs each, and the mesh and platform jobs install what it uploaded.
 
-PINS. A component's `pin` is the consumer's: its adapters module (the manifest's `adapters`) may define `pins()`
-returning {component: (label, commit)}. CIRISClient's returns its VENDORING.md §1 server pin and its own commit.
+PINS. A component's `pin` is the consumer's. The manifest member `pins` says it as data, `{component:
+"<path>:<regex>"}`: the X.Y.Z read from that file is the release tag vX.Y.Z, looked up to its commit. Without it,
+the adapters module (the manifest's `adapters`) may define `pins()` returning {component: (label, commit)};
+CIRISClient's returns its VENDORING.md §1 server pin and its own commit.
+
+THE ADAPTERS MODULE IS IMPORTED HERE FOR ONE THING ONLY: `pins()`, and only when the run needs a pin (a used `server`
+or `client` given as `pin`) that the manifest's `pins` does not give. This job has only the harness and PyYAML
+installed, so a consumer whose adapters import its own dependencies declares `pins` and resolve never imports it.
+The platform list is the `platforms` input; nothing else here reads the adapters (the jobs that drive do).
 """
 
 from __future__ import annotations
@@ -136,7 +143,7 @@ def check_choices(i: dict) -> None:
     if not LANES_RE.match(str(i["lanes"])):
         raise ResolveFailure(f"input `lanes` is <n> or pool:<n>, not {i['lanes']!r}")
     if not MODEL_RE.match(str(i["model"])):
-        raise ResolveFailure(f"input `model` is mock or <provider>:<model id>, not {i['model']!r}")
+        raise ResolveFailure(f"input `model` is mock, mock:<name> or <provider>:<model id>, not {i['model']!r}")
     if i["reach"] and not REACH_RE.match(str(i["reach"])):
         raise ResolveFailure(f"input `reach` is canonical, local or a registered provider's name, not {i['reach']!r}")
     for b in ("include_known_red", "attest"):
@@ -158,6 +165,10 @@ def pick(i: dict, spec: dict, name: str, spec_value):
     return i.get(name)
 
 
+#: The components whose `pin` the consumer says (the manifest's `pins`, else the adapters' `pins()`).
+PINNED_BY_HOST = hc.PINNABLE
+
+
 #: Inputs this engine accepts and validates but cannot act on yet: input -> (is it asked for, why not).
 NOT_YET = {
     "attest": (lambda v: v is True, "Sigstore provenance over the record is H12"),
@@ -173,12 +184,38 @@ def not_yet(inputs: dict) -> list[str]:
     return [f"{k}={inputs[k]!r}: unimplemented ({why})" for k, (asked, why) in NOT_YET.items() if asked(inputs[k])]
 
 
-def host_pins(cfg: hc.HarnessConfig) -> dict:
-    if not cfg.adapters:
-        return {}
+def host_pins(cfg: hc.HarnessConfig, need=PINNED_BY_HOST, reads: Optional[comp.Reads] = None) -> dict:
+    """{component: (label, commit)} for the components in `need` whose `pin` the run uses. The manifest's `pins`
+    (data, read from a file) first; the adapters module's `pins()` only for a component still missing, and not
+    imported at all when nothing is (module docstring: this job has the harness and PyYAML, nothing else)."""
+    need = [n for n in need if n in PINNED_BY_HOST]
+    out: dict = {}
+    for name in need:
+        pin = (cfg.pins or {}).get(name)
+        if pin is None:
+            continue
+        version = hc.pinned_version(name, pin)
+        tag = f"v{version}"
+        try:
+            sha = (reads or comp.Reads()).commit(comp.REPOS[name], tag)
+        except Exception as e:  # noqa: BLE001 — the lookup's own failure, named
+            raise ResolveFailure(f"pins.{name}: {pin['from']!r} names {version}, and the tag {tag} of "
+                                 f"{comp.REPOS[name]} could not be looked up ({type(e).__name__}: {e})") from None
+        if not sha:
+            raise ResolveFailure(f"pins.{name}: {pin['from']!r} names {version}, and {comp.REPOS[name]} has no tag "
+                                 f"{tag}")
+        out[name] = (tag, sha)
+    if not cfg.adapters or all(n in out for n in need):
+        return out
     mod = hc.import_adapters(cfg)
     fn = getattr(mod, "pins", None)
-    return dict(fn()) if fn is not None else {}
+    return {**(dict(fn()) if fn is not None else {}), **out}
+
+
+def pins_needed(specs: dict, used: list) -> list:
+    """The components whose `pin` this run resolves and the consumer says (server, client): given as `pin` and
+    used (resolve_all records an unused one without resolving it)."""
+    return [n for n in PINNED_BY_HOST if n in used and comp.form_of(n, str(specs.get(n) or ""))[0] == "pin"]
 
 
 def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optional[comp.Reads] = None,
@@ -219,7 +256,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     consumer_repo, consumer_ref = consumer(inputs, env)
     # a hand dispatch without @ref checks out the default branch, which `HEAD` names
     consumer_ref = consumer_ref or ("HEAD" if inputs.get("consumer") else "")
-    pins = host_pins(cfg) if pins is None else pins
+    pins = host_pins(cfg, pins_needed(specs, used), reads) if pins is None else pins
     resolved = comp.resolve_all(specs, reads, pins,
                                 # GITHUB_SHA is the consumer's only when it called; a hand dispatch names a ref
                                 consumer_commit=consumer_commit, used=used, builds=cfg.build,
@@ -283,7 +320,8 @@ def builds_of(resolved: dict) -> list:
         d = c.detail
         out.append({"component": c.name, "ref": c.commit, "cmd": d["cmd"], "output": d["output"],
                     "runs_on": d.get("runs_on") or hc.BUILD_RUNS_ON, "setup_action": d.get("setup_action") or "",
-                    "timeout_minutes": d.get("timeout_minutes") or hc.BUILD_DEFAULT_MINUTES})
+                    "timeout_minutes": d.get("timeout_minutes") or hc.BUILD_DEFAULT_MINUTES,
+                    **({"kind": d["kind"]} if d.get("kind") else {})})
     return out
 
 

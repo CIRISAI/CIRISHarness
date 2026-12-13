@@ -18,7 +18,8 @@ and only the version-1 members are known. `"harness": 2` requires only `host`: t
 a command that plans cards (`need_cards()`, which names every one missing), so a consumer with no cards (the
 server's suites, edge, RATCHET) loads a configuration without vendoring the client's. Version 2 adds the flat path
 members in `V2_MEMBERS`; naming one in a version-1 manifest fails by name and says to bump the version. One of
-them is not a path: `build` maps a component to how the consumer builds it (builds_of, BUILD_KEYS; build.py).
+them are not paths: `build` maps a component to how the consumer builds it (builds_of, BUILD_KEYS; build.py), and
+`pins` maps the server or the client to the file and regex its `pin` is read from (pins_of; resolve.host_pins).
 
 THE CARD BUNDLE. `cards_bundle` (version 2) names another repository's release that publishes the card members
 (cards_bundle.py): resolve fetches it (or takes it from the runner's cache), verifies every file, and sets the members
@@ -120,6 +121,7 @@ MEMBERS: dict[str, str] = {
     "platform_legs": "file",      # the platform legs: per platform, the build command and limits (platform_leg.py)
     "build": "builds",            # component -> how the consumer builds it ({cmd, output, ...}; see BUILD_KEYS)
     "cards_bundle": "bundle",     # the card members from another repository's release ({repo, version, pin_from})
+    "pins": "pins",               # component -> "<path>:<regex>": its `pin` read from a file, never from the adapters
 }
 #: Members a manifest of each version knows.
 V1_MEMBERS = ("host", "cards", "registry", "card_model", "overlays", "destinations", "cases", "dials", "source_root",
@@ -165,6 +167,8 @@ class HarnessConfig:
     build: dict | None = field(default=None, hash=False)   # component -> its build (builds_of)
     #: the card bundle taken (cards_bundle.py): repo, version, commit, the zip's sha256, ... ; None without one
     cards_bundle: dict | None = field(default=None, hash=False)
+    #: component -> {"from": "<path>:<regex>", "path": Path, "regex": str} (pins_of); None without one
+    pins: dict | None = field(default=None, hash=False)
     manifest: Path | None = None
     #: the manifest version the configuration was read as (the current one when there is no manifest)
     version: int = MANIFEST_VERSION
@@ -278,6 +282,8 @@ class HarnessConfig:
             return p.as_posix()
         # Version-1 members always (a record cut before version 2 compares like with like); later ones when set.
         out = {k: rel(getattr(self, k)) for k in MEMBERS if k in V1_MEMBERS or getattr(self, k) is not None}
+        if self.pins is not None:
+            out["pins"] = {n: v["from"] for n, v in self.pins.items()}
         out["manifest"] = self.manifest.as_posix() if self.manifest is not None else None
         out["harness"] = self.version
         out["origin"] = dict(self.origin)
@@ -331,7 +337,14 @@ def load_manifest(path: Path) -> dict:
 #: The components a consumer may build itself: the ones a mesh job installs (install.INSTALLABLE).
 BUILDABLE = ("server", "agent")
 #: The keys of one build; `cmd` and `output` are required.
-BUILD_KEYS = ("cmd", "output", "runs_on", "setup_action", "timeout_minutes")
+BUILD_KEYS = ("cmd", "output", "runs_on", "setup_action", "timeout_minutes", "kind")
+#: What a build produces (`kind`): one executable that answers `--version` (the default, and the only kind before
+#: wheels), or one wheel, named by a glob that must match exactly one `.whl` (build.py, install.py). A build of the
+#: default kind is written without `kind`, as before.
+BUILD_KINDS = ("executable", "wheel")
+BUILD_KIND_DEFAULT = "executable"
+#: The components whose build may be a wheel: the server is booted by the engine (native.py) from one executable.
+WHEEL_BUILDABLE = ("agent",)
 #: The ONE setup action the workflow can call: `uses:` takes no expression, so the path is fixed, as the platform
 #: job's `.github/actions/harness-platform` is. It is resolved against the consumer's checkout.
 SETUP_ACTION = "./.github/actions/harness-build-setup"
@@ -379,10 +392,21 @@ def builds_of(raw, base: Path, where: str) -> dict:
             shlex.split(cmd)
         except ValueError as e:
             raise HarnessError(f"{at}: `cmd` does not split into words ({e})") from None
+        kind = body.get("kind", BUILD_KIND_DEFAULT)
+        if kind not in BUILD_KINDS:
+            raise HarnessError(f"{at}: `kind` is one of {list(BUILD_KINDS)} (default {BUILD_KIND_DEFAULT}), not "
+                               f"{kind!r}")
         o = Path(body["output"])
         if o.is_absolute() or ".." in o.parts:
             raise HarnessError(f"{at}: `output` is a path relative to the consumer's root, inside it, not "
                                f"{body['output']!r}")
+        if kind == "wheel" and name not in WHEEL_BUILDABLE:
+            raise HarnessError(f"{at}: `kind: wheel` is for {' or '.join(WHEEL_BUILDABLE)} (a wheel the leg's host "
+                               f"installs); the {name} is booted by the harness itself, so its build is one "
+                               "executable")
+        if kind == "wheel" and not o.name.endswith(".whl"):
+            raise HarnessError(f"{at}: a `kind: wheel` build's `output` is a glob ending in `.whl` (for example "
+                               f"`dist/*.whl`) that matches the one wheel the build makes, not {body['output']!r}")
         runs_on = body.get("runs_on", BUILD_RUNS_ON)
         if not isinstance(runs_on, str) or not RUNNER_LABEL_RE.match(runs_on):
             raise HarnessError(f"{at}: `runs_on` is one runner label, not {runs_on!r}")
@@ -399,12 +423,74 @@ def builds_of(raw, base: Path, where: str) -> dict:
                                f"workflow's build step is bounded just above it), not {t!r}")
         out[name] = {"cmd": cmd, "output": o.as_posix(), "runs_on": runs_on, "setup_action": setup,
                      "timeout_minutes": t}
+        if kind != BUILD_KIND_DEFAULT:
+            out[name]["kind"] = kind
     return out
+
+
+# ─── the `pins` member: what `pin` means, read from a file ───────────────────
+
+#: The components whose `pin` is the consumer's to say (components.resolve_component reads pins for these).
+PINNABLE = ("server", "client")
+PIN_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+
+
+def pins_of(raw, base: Path, where: str) -> dict:
+    """The `pins` member, validated: {component: {"from", "path", "regex"}}. `"<path>:<regex>"` names a file of the
+    consumer's (relative to the manifest, inside it) and a regex with one group, the X.Y.Z version, matched line by
+    line (as `cards_bundle.pin_from` is). resolve reads it and looks the release tag `vX.Y.Z` up, so a `pin` needs
+    no import of the adapters module (resolve.host_pins)."""
+    if isinstance(raw, str):                       # from the environment: JSON
+        try:
+            raw = json.loads(raw)
+        except ValueError as e:
+            raise HarnessError(f"harness member `pins` ({where}) is not JSON ({e})") from None
+    if not isinstance(raw, dict) or not raw:
+        raise HarnessError(f"harness member `pins` ({where}) maps a component ({', '.join(PINNABLE)}) to "
+                           f"\"<path>:<regex>\", not {raw!r}")
+    out = {}
+    for name, val in raw.items():
+        at = f"harness member `pins.{name}` ({where})"
+        if name not in PINNABLE:
+            raise HarnessError(f"harness member `pins` ({where}) names {name!r}; a consumer pins "
+                               f"{' or '.join(PINNABLE)}")
+        if not isinstance(val, str) or ":" not in val:
+            raise HarnessError(f"{at} is \"<path>:<regex>\" (the file that names the version, and a regex with one "
+                               f"group), not {val!r}")
+        path, rx = val.split(":", 1)
+        pp = Path(path)
+        if not path or pp.is_absolute() or ".." in pp.parts:
+            raise HarnessError(f"{at}: the path is relative to the manifest and inside it, not {path!r}")
+        try:
+            groups = re.compile(rx).groups
+        except re.error as e:
+            raise HarnessError(f"{at}: the regex {rx!r} does not compile ({e})") from None
+        if groups != 1:
+            raise HarnessError(f"{at}: the regex {rx!r} has {groups} groups; it has exactly one, the version")
+        out[name] = {"from": val, "path": base / pp, "regex": rx}
+    return out
+
+
+def pinned_version(name: str, pin: dict) -> str:
+    """The X.Y.Z a `pins` entry reads from its file; HarnessError naming the file when it names none, or two."""
+    f = Path(pin["path"])
+    if not f.is_file():
+        raise HarnessError(f"pins.{name}: {f} is not a file (pins.{name} {pin['from']!r})")
+    found = sorted({m.group(1) for m in re.finditer(pin["regex"], f.read_text(encoding="utf-8"), re.MULTILINE)})
+    if not found:
+        raise HarnessError(f"pins.{name}: no line of {f} matches {pin['regex']!r}")
+    if len(found) > 1:
+        raise HarnessError(f"pins.{name}: {pin['regex']!r} matches {found} in {f}; it names one version")
+    if not PIN_VERSION_RE.match(found[0]):
+        raise HarnessError(f"pins.{name}: {f} names {found[0]!r}, not X.Y.Z")
+    return found[0]
 
 
 def _value(name: str, kind: str, raw, base: Path, where: str):
     if kind == "builds":
         return builds_of(raw, base, where)
+    if kind == "pins":
+        return pins_of(raw, base, where)
     if kind == "bundle":
         from ciris_harness import cards_bundle as cb  # noqa: PLC0415 - it imports this module
         return cb.parse_spec(raw, where)

@@ -21,6 +21,24 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   the bundle's commit) instead of running the producer's gate, which needs its whole tree; `pass` only when the
   bundle verified. A consumer's own gate, `consumer_gate(cfg, target)` in its adapters module, runs beside it (and
   beside a local card gate), its verdict joined.
+- An agent build may be a wheel (CIRISAgent#1452): `build.agent` takes `kind: wheel` with `output` a glob ending in
+  `.whl` (`dist/*.whl`). The glob must match exactly one file, whose name parses as a wheel's and whose METADATA
+  names the same version, or the build fails by name; `--version` is not asked. The record names the wheel's file,
+  version, tags, the runner's OS and `any_os` (a pure-Python `py*-none-any` wheel, usable on any OS). `install`
+  checks it and hands its path over instead of running it: `HARNESS_<NAME>_WHEEL`, `leg.builds` and the record's
+  `builds`, and the suites' `{<name>_wheel}`; the host installs it. A platform wheel on a runner of another OS is
+  `unimplemented` on the leg, by name, before bring-up. Every build record now names its runner's `os`. An
+  executable build is unchanged and is written without `kind`.
+- The mock model is a with-AI provider when asked for by name: `model: mock:<name>` drives the with-AI destination
+  with no secret and no key check, in card mode `agent`, with the host's `ai` part told provider `mock`; the record's
+  `model` member (`mock: true`, `says`), the `model` row and the board line say the leg ran against the mock model.
+  Bare `mock` is still a node run, and a real provider with no key is still `unimplemented`, never mock.
+- Manifest member `pins: {server|client: "<path>:<regex>"}` (harness 2): what `pin` means, read from a file and
+  looked up as the tag vX.Y.Z. `resolve` imports the adapters module only for `pins()`, and only when a used `pin`
+  is not in `pins`, so a consumer whose adapters need its own dependencies is resolved with the harness and PyYAML
+  alone. Without `pins`, nothing changes. examples/agent/ciris-harness.json declares it.
+- docs/reference.md: a caller not yet on the default branch cannot be dispatched (404); its first runs need a
+  `pull_request` trigger, with the defaults a PR run gets.
 - A test fetches CIRISClient's real 0.6.8 bundle and plans `new_id` (28 steps) and `new_id_with_agent` (35);
   marked `network`, skipped offline, never skipped in CI.
 
