@@ -12,5 +12,10 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+    # This repository's own action (.github/actions/runtime-env) is pinned by a commit of this repository, which has
+    # no version of the action's own. Its pin moves by hand, with the test that holds it to the action in the tree
+    # (tests/test_artifact_mailbox.py).
+    ignore:
+      - dependency-name: "CIRISAI/CIRISHarness*"
     commit-message:
       prefix: ci

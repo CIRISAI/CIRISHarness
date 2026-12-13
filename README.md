@@ -204,12 +204,12 @@ version without telling you.
 |---|---|---|
 | `gate`, `plan` | Checks the cards; prints the plan without starting anything. | Works |
 | `run` | Drives an app or a node to a destination, then runs the suites. | Works |
-| `dial` | Several devices and people, across platforms, to a shared state. With a `topology`, on one runner; without one, across runners: apps on their legs, nodes on runners of their own. | Works; across runners it needs the secret `HARNESS_RENDEZVOUS_TOKEN` |
+| `dial` | Several devices and people, across platforms, to a shared state. With a `topology`, on one runner; without one, across runners: apps on their legs, nodes on runners of their own. | Works; across runners it needs no secret (the places talk through the run's own artifacts) |
 | `suite` | Your own test commands, against the pinned components. | Works |
 | `roll` | The upgrade rehearsal: an old version's data, booted by the new version; or, on a platform leg, the new version installed over the old one while it runs. | Works; on a leg proven against fakes only |
 | `cover`, `chaos` | Every case of a card; restarts and kills during a run. | Works from the command line |
 | `replay` | Runs a record again, and refuses if a card has changed the plan. | Works from the command line |
-| `scene` | A scripted scene for recordings: beats cut from the cards' plan, paced, with set texts and media. | Works on legs; a scene with two devices runs across runners and needs the secret `HARNESS_RENDEZVOUS_TOKEN` |
+| `scene` | A scripted scene for recordings: beats cut from the cards' plan, paced, with set texts and media. | Works on legs; a scene with two devices runs across runners, and needs no secret |
 
 ## Limits that protect shared infrastructure
 
@@ -248,6 +248,9 @@ A mesh started in CI reaches real networks, so every mesh has a time limit:
 - Secrets are passed one by one, by name: three optional model API keys and one media token. It never uses
   `secrets: inherit`. The model keys reach only the step that runs a platform leg, the one mesh step that runs
   the suites, and a lane's suite step and its teardown (which replaces them in the lane's evidence before upload).
+- A dial or scene across runners needs no secret. Its places talk through the run's own artifacts, with the
+  credential every job already holds for them, which reaches only the four steps that use the mailbox. What
+  travels is not encrypted, so it is never a secret.
 - A fixture a run makes (`fixture_out`) is a node's home and is not redacted: make it only from a throwaway
   identity.
 - Nothing a person types into an input is pasted into a shell line.
@@ -270,8 +273,9 @@ These inputs are accepted, and a run that uses one ends `unimplemented` and name
 | `record` | Replaying a record through the workflow. |
 
 Also not built: a droppable link in a topology, building CIRISEdge
-on its own. A scene or dial across runners without the secret `HARNESS_RENDEZVOUS_TOKEN` ends `unimplemented`, naming
-it.
+on its own. A scene or dial across runners needs no secret: its mailbox is the run's own artifacts
+([docs/cross-runner.md](docs/cross-runner.md)). If GitHub's artifact service does not answer and the caller did not
+pass the optional fallback secret `HARNESS_RENDEZVOUS_TOKEN`, it ends `unimplemented`, saying why.
 Capture is taken on platform legs only: `capture` on a run with no legs, or in a mode with no card steps, ends
 `unimplemented`. A display name, a still or a clip needs the host's part for it; without the part it is
 `unimplemented`, by name. A clip is verified only where the runner has `ffprobe` or `ffmpeg` (or the host names one

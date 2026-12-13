@@ -19,10 +19,9 @@ on:
 jobs:
   qa:
     uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.7.2
-    # contents: read is all the harness asks for. A scene across runners (crossrun.py) needs a mailbox issue in this
-    # repository; its token is the secret HARNESS_RENDEZVOUS_TOKEN below (a fine-grained token: Issues read and write
-    # on this repository only), handed only to the steps that open, use and close that issue. Leave it unset and a
-    # cross-runner scene ends `unimplemented`, naming it; nothing else needs it.
+    # contents: read is all the harness asks for. A scene or dial across runners needs no secret: its mailbox is the
+    # run's own artifacts (docs/cross-runner.md). HARNESS_RENDEZVOUS_TOKEN is an optional fallback and is not passed
+    # here.
     permissions: {contents: read}
     with:
       spec: five_platform
@@ -35,4 +34,3 @@ jobs:
       duration_minutes: 20
     secrets:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-      HARNESS_RENDEZVOUS_TOKEN: ${{ secrets.HARNESS_RENDEZVOUS_TOKEN }}

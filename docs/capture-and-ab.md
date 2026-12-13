@@ -402,10 +402,10 @@ device from one process instead.
 
 ### A scene across runners
 
-A scene whose beats drive two devices on two runners uses the mailbox, the barrier and the secret
-`HARNESS_RENDEZVOUS_TOKEN`, as a dial across runners does. The device of the first beat coordinates; each other
-device's leg is a worker that takes its own stills and clip. All of it, including why the token is a named secret
-and not `issues: write`, is in [cross-runner.md](cross-runner.md).
+A scene whose beats drive two devices on two runners uses the mailbox and the barrier, as a dial across runners
+does. It needs no secret: the mailbox is the run's own artifacts. The device of the first beat coordinates; each
+other device's leg is a worker that takes its own stills and clip. All of it is in
+[cross-runner.md](cross-runner.md).
 
 ## Clips
 

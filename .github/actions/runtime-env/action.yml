@@ -1,0 +1,33 @@
+# The job's runtime credential, handed to the steps that name it.
+#
+# GitHub gives every job a credential for the run's own artifacts: ACTIONS_RUNTIME_TOKEN and ACTIONS_RESULTS_URL. It
+# is what actions/upload-artifact and actions/download-artifact use. The runner puts the two in the environment of an
+# action (JavaScript or container) and not of a `run:` step, so a process a `run:` step starts cannot see them. This
+# action reads them and returns them as step outputs, and a later step takes them through its own `env:`:
+#
+#     - id: rt
+#       uses: CIRISAI/CIRISHarness/.github/actions/runtime-env@<commit>
+#     - env:
+#         ACTIONS_RUNTIME_TOKEN: ${{ steps.rt.outputs.token }}
+#         ACTIONS_RESULTS_URL: ${{ steps.rt.outputs.results_url }}
+#       run: ciris-harness mailbox probe
+#
+# OUTPUTS, NOT $GITHUB_ENV: an output reaches only the steps that name it. Written to $GITHUB_ENV the token would be
+# in every later step of the job, including the ones that run a consumer's build and suites.
+#
+# The token is registered as a mask before it is written. It is the job's own credential, scoped to this run, and
+# it ends with the job. It needs no permission from the caller: a job granted only `contents: read` has it.
+#
+# No dependencies: index.js uses Node's standard library only, so there is nothing to install, bundle or audit.
+name: runtime-env
+description: Returns the job's runtime credential for the run's own artifacts as step outputs.
+outputs:
+  token:
+    description: ACTIONS_RUNTIME_TOKEN (masked), or empty when the runner gave none.
+  results_url:
+    description: ACTIONS_RESULTS_URL, or empty when the runner gave none.
+  present:
+    description: "'true' when both were given, else 'false'."
+runs:
+  using: node24
+  main: index.js

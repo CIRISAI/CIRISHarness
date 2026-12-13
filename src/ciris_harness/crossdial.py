@@ -55,6 +55,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+from ciris_harness import artifact_mailbox as am
 from ciris_harness import capture as cap
 from ciris_harness import crossrun as xr
 from ciris_harness import run_record as rr
@@ -212,7 +213,11 @@ def publish(rv, run: str, device: str, out_dir: Path, names: list, secrets=()) -
         if why:
             bad.append(f"output {why}; not published")
             continue
-        rv.put(f"{run}/value/{n}/{device}", {"name": n, "value": v, "from": device, "t": time.time()})
+        try:
+            rv.put(f"{run}/value/{n}/{device}", {"name": n, "value": v, "from": device, "t": time.time()})
+        except am.MailboxError as e:           # said by name; the suite's row becomes an error
+            bad.append(f"output {n}: not published: {e}")
+            continue
         done[n] = v
     return done, bad
 
@@ -221,24 +226,31 @@ def collect(rv, run: str, names: list, devices: list, me: str, in_dir: Path, tim
             poll_s: float = 2.0, now: Callable[[], float] = time.monotonic,
             sleep: Callable[[float], None] = time.sleep) -> tuple[dict, list]:
     """Wait for each name from any other device; write `<name>` (the first device's, by name) and `<name>.<device>`
-    into in_dir. ({name: {device: value}}, [names never published])."""
+    into in_dir. ({name: {device: value}}, [names never published]). A mailbox that cannot be read ends the wait,
+    and each missing name then says so (`contact (the mailbox ... HTTP 403 ...)`)."""
     in_dir = Path(in_dir)
     in_dir.mkdir(parents=True, exist_ok=True)
     others = [d for d in devices if d != me]
     got: dict = {}
     end = now() + timeout_s
+    broke = None
     while True:
-        for n in names:
-            for d in others:
-                if d in got.get(n, {}):
-                    continue
-                doc = rv.get(f"{run}/value/{n}/{d}", 0)
-                if doc is not None and check_value(n, str(doc.get("value", ""))) is None:
-                    got.setdefault(n, {})[d] = str(doc["value"])
+        try:
+            for n in names:
+                for d in others:
+                    if d in got.get(n, {}):
+                        continue
+                    doc = rv.get(f"{run}/value/{n}/{d}", 0)
+                    if doc is not None and check_value(n, str(doc.get("value", ""))) is None:
+                        got.setdefault(n, {})[d] = str(doc["value"])
+        except am.MailboxError as e:
+            broke = str(e)
         missing = [n for n in names if not got.get(n)]
-        if not missing or now() >= end:
+        if not missing or broke or now() >= end:
             break
         sleep(min(poll_s, max(0.0, end - now())))
+    if broke:
+        missing = [f"{n} ({broke})" for n in missing]
     for n, by in got.items():
         for d, v in sorted(by.items()):
             (in_dir / f"{n}.{d}").write_text(v, encoding="utf-8")
@@ -325,10 +337,14 @@ def node_chunk(chunk: dict, spec: dict, clock, work: Path, root: Path, env: dict
                                    for r in rows + out["suites"] if r["verdict"] != "pass") or None
         return out
     try:
-        rv = rendezvous or xr.mailbox(json.loads(env.get(xr.ADDRESS_ENV) or "{}"), env.get(xr.TOKEN_ENV))
+        rv = rendezvous or xr.mailbox(json.loads(env.get(xr.ADDRESS_ENV) or "{}"), env.get(xr.TOKEN_ENV), env, d)
     except (ValueError, KeyError, TypeError) as e:
         rows.append({"name": "mailbox", "verdict": "error", "detail": f"{xr.ADDRESS_ENV} is not a mailbox address: {e}"})
         return done()
+    except am.MailboxError as e:
+        rows.append({"name": "mailbox", "verdict": "error", "detail": str(e)})
+        return done()
+    out["mailbox"] = getattr(rv, "kind", type(rv).__name__)
     installed = installer(comp.from_env(env) or {}, work, local=ms._local(env, work))
     out["installed"] = {k: v.as_dict() for k, v in installed.items()}
     server = installed.get("server")
@@ -341,7 +357,7 @@ def node_chunk(chunk: dict, spec: dict, clock, work: Path, root: Path, env: dict
         said = xr.barrier(rv, x["run"], d, sorted(x["devices"]),
                           barrier_s if barrier_s is not None else capped.BRINGUP_MINUTES * 60)
         rows.append({"name": "barrier", "verdict": "pass", "detail": said, "seconds": round(time.monotonic() - t0, 1)})
-    except TimeoutError as e:
+    except (TimeoutError, am.MailboxError) as e:
         rows.append({"name": "barrier", "verdict": "error", "detail": str(e), "seconds": round(time.monotonic() - t0, 1)})
         return done()
     watchdog: list = []
@@ -424,6 +440,8 @@ def node_chunk(chunk: dict, spec: dict, clock, work: Path, root: Path, env: dict
             rows.append(row)
     except native.NativeError as e:
         rows.append({"name": "node", "verdict": "error", "detail": f"NativeError: {e}"})
+    except am.MailboxError as e:               # the mailbox stopped answering mid-run: an error, by name and status
+        rows.append({"name": "mailbox", "verdict": "error", "detail": str(e)})
     finally:
         out["nodes"] = mesh.state_doc()
         mesh.stop_all()
