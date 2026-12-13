@@ -15,6 +15,11 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   record and on each missing, duplicate or extra case name, and a skipped case is `unimplemented`. In mode `suite`,
   `server: none` (and `edge`) are not used, so `server: none` resolves. `lanes` other than 1 elsewhere stays
   `unimplemented`; `pool:<n>` is H13b. examples/ratchet/ is the worked example.
+  A lane's evidence is scrubbed of the secret-named environment values (replaced by `[redacted]`) after the suite
+  and again by teardown, which stops the suite's processes first and has the lane's three model keys for that alone,
+  so a lane cancelled mid-suite uploads no key; evidence never scrubbed whose secrets teardown lacks is removed.
+  Symlinks and special files are removed from it. A case reported by a lane it was not dealt to is an `error`; a
+  plan carrying the deal over 64 KB of JSON is refused; `server: none` with platform legs is refused by name.
 
 ## 0.6.1 (2026-12-12)
 

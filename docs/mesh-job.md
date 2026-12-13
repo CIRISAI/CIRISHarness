@@ -79,7 +79,7 @@ repository's mesh group, pass `server: none` (and no topology) as workflow INPUT
 - **The deal.** A suite may declare `cases: <path>`, relative to the consumer's checkout: a JSON list of
   `{"name": "<case>", "weight": <number>}`. `weight` is optional (1 by default; the resolve record names which
   defaulted) and above 0; names are non-empty and unique; no other member. `resolve` reads it and refuses a bad
-  shape, a duplicate name, more lanes than cases (naming how many lanes would be used: no empty lane ever runs) and a
+  shape, a duplicate name, more lanes than cases (naming how many lanes would be used: no empty lane ever runs), a
   `format` whose report does not list every test it ran (`cases` needs `json`, `junit` or `agent`), and a plan whose
   JSON, slices included, would be over 64 KB (`lanes.MAX_PLAN_BYTES`: GitHub caps a job's outputs at 1 MB, and the
   verdict's command line carries the plan again). The deal is
