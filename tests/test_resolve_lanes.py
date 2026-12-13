@@ -189,3 +189,10 @@ def test_the_outputs_carry_the_lane_plan(consumer, tmp_path):
     r.write_outputs(gh, out)
     assert dict(x.split("=", 1) for x in gh.read_text(encoding="utf-8").splitlines())["lanes"] == "[]"
     assert ln.MAX_LANES == 32
+
+
+def test_a_spec_only_server_none_with_platform_legs_is_refused_by_name(consumer):
+    """A leg starts the app against the run's server: with the server dropped as unused it would run with no server
+    version at all. With legs, `server: none` is refused; without them it is not used."""
+    with pytest.raises(r.ResolveFailure, match="server none with platform legs"):
+        go(consumer, spec="m4", mode="suite", agent="none", platforms="linux")

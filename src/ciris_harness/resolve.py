@@ -28,7 +28,8 @@ recomputes that same condition here, and a run that took the group and whose pla
 run holds no mesh: its cap is capped.SUITE_CAP_MINUTES, the output `lanes` is the `suite` job's matrix (one entry per
 lane, `lanes: <n>`, 1..32), and `mesh` is empty. A spec that says `server: none` while the input is left at `pin`
 keeps the repository's mesh group: it runs as a mesh run (one runner, the mesh cap, `lanes` 1). In mode `suite` a
-`server: none` (input or spec) is not used, and neither is `edge`, which is the server's own pin.
+`server: none` (input or spec) is not used, and neither is `edge`, which is the server's own pin; with platform legs
+it is refused by name (a leg brings its app up against the run's server).
 
 THE ADAPTERS MODULE IS IMPORTED HERE FOR ONE THING ONLY: `pins()`, and only when the run needs a pin (a used `server`
 or `client` given as `pin`) that the manifest's `pins` does not give. This job has only the harness and PyYAML
@@ -317,6 +318,9 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     if mode == "roll":                      # a long jump uses the component that rolls, and nothing else
         used = [engine["roll_component"]]
     if mode == "suite" and str(specs.get("server") or "") == "none":   # no server; edge is the server's own pin
+        if legs:
+            raise ResolveFailure(f"server none with platform legs ({' '.join(legs)}): a leg brings its app up against "
+                                 "the run's server, so it needs one; give `server` a form, or drop `platforms`")
         used = [n for n in used if n not in ("server", "edge")]
     consumer_commit = "" if inputs.get("consumer") else env.get("GITHUB_SHA", "")
     consumer_repo, consumer_ref = consumer(inputs, env)
