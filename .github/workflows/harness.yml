@@ -146,14 +146,12 @@ env:
   PYTHONPATH: ${{ github.workspace }}
   # The engine this file runs. Held to ciris_harness.__version__ by a test; a release tags the two together.
   HARNESS_VERSION: "0.7.2"
-  # The ONE install every job runs (`run: eval "$HARNESS_INSTALL"`), so the jobs cannot drift apart. The dogfood
-  # consumer (CIRISClient) carries the engine it tests under harness/ and runs THAT one, so a run of the consumer's
-  # commit tests the consumer's engine; every other consumer installs the released engine.
+  # The ONE install every job runs (`run: eval "$HARNESS_INSTALL"`), so the jobs cannot drift apart: the released
+  # engine at HARNESS_VERSION, for every consumer. It used to prefer a `harness/` directory in the consumer's
+  # checkout, for CIRISClient while it carried the engine it tested. CIRISClient carries none now, no other consumer
+  # ever did, and this repository's own CI (tests.yml) never ran that branch, so a checkout cannot swap the engine.
   HARNESS_INSTALL: >-
-    if [ -f harness/pyproject.toml ] && grep -q '^name = "ciris-harness"' harness/pyproject.toml;
-    then python3 -m pip install --quiet ./harness;
-    else python3 -m pip install --quiet "ciris-harness @ git+https://github.com/CIRISAI/CIRISHarness@v${HARNESS_VERSION}";
-    fi
+    python3 -m pip install --quiet "ciris-harness @ git+https://github.com/CIRISAI/CIRISHarness@v${HARNESS_VERSION}"
   HARNESS_WORK: ${{ github.workspace }}/../harness-work
 
 jobs:

@@ -269,11 +269,15 @@ def mesh_problems(wf: dict) -> list[str]:
 
 def install_problems(wf: dict) -> list[str]:
     """Every job installs the engine through the one shared snippet, and the snippet is the only place that names
-    the release: four copies of an install drift (one used the consumer's harness/, three did not)."""
+    the release: four copies of an install drift (one used the consumer's harness/, three did not). The snippet
+    installs the release at HARNESS_VERSION and nothing from the consumer's checkout: no consumer carries the engine
+    (CIRISClient did, under harness/), so a directory in a checkout cannot swap the engine a run uses."""
     out = []
     snippet = str((wf.get("env") or {}).get("HARNESS_INSTALL", ""))
-    if "./harness" not in snippet or "CIRISHarness@v${HARNESS_VERSION}" not in snippet:
-        out.append("HARNESS_INSTALL does not prefer the consumer's harness/ and fall back to the release")
+    if "CIRISHarness@v${HARNESS_VERSION}" not in snippet:
+        out.append("HARNESS_INSTALL does not install the release at HARNESS_VERSION")
+    if re.search(r"pip install[^;]*\s\.{0,2}/", snippet) or "pyproject.toml" in snippet:
+        out.append("HARNESS_INSTALL installs an engine from the consumer's checkout")
     for jname, job in (wf.get("jobs") or {}).items():
         runs = [str(s.get("run", "")) for s in job.get("steps") or []]
         if not any(r.strip() == 'eval "$HARNESS_INSTALL"' for r in runs):
@@ -292,7 +296,10 @@ def test_every_job_installs_the_engine_one_way(wf):
         "job verdict installs the engine its own way" in got
     w = copy.deepcopy(wf)
     w["env"]["HARNESS_INSTALL"] = 'python3 -m pip install "ciris-harness @ git+https://x@v${HARNESS_VERSION}"'
-    assert any("prefer the consumer's harness/" in p for p in install_problems(w))
+    assert install_problems(w) == ["HARNESS_INSTALL does not install the release at HARNESS_VERSION"]
+    w["env"]["HARNESS_INSTALL"] = ("if [ -f harness/pyproject.toml ]; then python3 -m pip install --quiet ./harness; "
+                                   "else " + wf["env"]["HARNESS_INSTALL"] + "; fi")
+    assert install_problems(w) == ["HARNESS_INSTALL installs an engine from the consumer's checkout"]
 
 
 def test_the_mesh_job_runs_the_provider_and_hands_teardown_its_work(wf):

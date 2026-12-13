@@ -28,9 +28,9 @@ harness with that in mind. In particular, do not call it from `pull_request_targ
 Any other owner is refused in `resolve`, because the dispatched run would run that repository's code with this
 repository's token and secrets.
 
-**If your repository carries the engine.** When the checkout has `harness/pyproject.toml` naming `ciris-harness`,
-the jobs install that copy instead of the released one. That is how CIRISClient tests its own engine. It also
-means the engine code that runs is whatever that commit contains.
+**The engine that runs.** Every job installs the released engine at the workflow's `HARNESS_VERSION`, which is the
+tag you pinned. Nothing in your checkout replaces it. (Up to v0.7.2 a `harness/pyproject.toml` naming
+`ciris-harness` in the checkout was installed instead; no consumer carries one now, and that branch is gone.)
 
 **Secrets.** The workflow never uses `secrets: inherit`. It declares four optional secrets by name
 (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPINFRA_API_KEY`, `MEDIA_TOKEN`) and receives only the ones your
