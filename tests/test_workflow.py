@@ -112,7 +112,7 @@ def test_each_rule_is_shown_red_once(wf):
     w["jobs"]["mesh"]["timeout-minutes"] = 75
     plants.append((w, text, "job mesh timeout-minutes is 75"))
     w = copy.deepcopy(wf)
-    next(s for s in w["jobs"]["platform"]["steps"] if "teardown" in str(s.get("run")))["if"] = "success()"
+    next(s for s in w["jobs"]["platform"]["steps"] if "ciris-harness teardown" in str(s.get("run")))["if"] = "success()"
     plants.append((w, text, "job platform has no teardown under if: always()"))
     w = copy.deepcopy(wf)
     del w["jobs"]["mesh"]["env"][capped.IDENTITY_TTL_ENV]
@@ -357,7 +357,7 @@ def suite_problems(wf: dict) -> list[str]:
             out.append(f"the suite step does not receive {k} as its own named secret")
     if sorted(set(named) - set(MODEL_KEYS)):
         out.append(f"the suite step receives secrets other than the model keys: {sorted(set(named) - set(MODEL_KEYS))}")
-    tear = [s for s in steps if "ciris-harness teardown" in str(s.get("run", ""))]
+    tear = [s for s in steps if "ciris-harness teardown" in str(s.get("run", "")) and "--gate" not in str(s["run"])]
     if len(tear) != 1 or steps.index(tear[0]) < steps.index(h):
         return out + ["the suite job has no single teardown after its lane step"]
     t = tear[0]

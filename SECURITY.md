@@ -38,9 +38,8 @@ caller passes. The model provider keys are set in the environment of these steps
 that runs the leg (for your app, your node, the with-AI first run's key check and its `api_key` text, which is
 read from the environment and never put on a command line), the `mesh` step that runs your suites (a suite's
 `{model}` names the provider), and, in a lane of a suite run that starts no node, the step that runs the lane's
-suites and the lane's teardown. Teardown runs only the harness's own code and has the keys for one thing: to
-replace them in the suites' evidence before the upload, which runs even when the lane was cancelled mid-suite. No
-other step has them, and a test holds the workflow to that. The with-AI key
+suites and the lane's teardown; and the platform leg's engine teardown. Teardown runs only the harness's own code and
+has the keys for one thing: to replace them in the evidence before the upload. No other step has them, and a test holds the workflow to that. The with-AI key
 check sends the key only to its own provider's key endpoint (OpenRouter, Anthropic).
 
 **Fixtures are not redacted.** A fixture a run makes (`fixture_out`) is the node's home: its keys, its owner's
@@ -78,5 +77,24 @@ is not a plain file or directory from it, and replaces each secret-named environ
 - A secret that is not in the environment of a secret-named variable is not known to the harness.
 
 Write no secret to your evidence.
+
+**Evidence is uploaded only after a successful scrub; evidence the harness cannot scrub is deleted, never
+uploaded.** This holds for every evidence artifact the workflow uploads (`harness-evidence-suite-<lane>` and
+`harness-evidence-platform-<leg>`):
+
+- The scrub never stops at a file it cannot open, read or rewrite (a suite's container running as root wrote it with
+  mode 600, say). It makes a file or directory the runner user owns readable and scrubs it. Anything it still cannot
+  scrub it removes, and the record names it as `removed: could not scrub (<reason>)`.
+- If teardown raises, at the scrub or anywhere before it (including a cancel), it deletes every evidence directory
+  it knows of and writes the deletion to `teardown.json`.
+- A scrub that finishes leaves `.harness-scrubbed` in the directory. That file holds the scrub's summary and a hash
+  of every file the scrub left. Before each evidence upload, a gate step (`ciris-harness teardown --gate`) deletes
+  every evidence directory whose marker is missing or no longer matches its files. The upload runs only when the gate
+  answers `ship == 'true'`. So a run cancelled before teardown uploads no evidence at all. Neither does a teardown
+  that died, or evidence a process wrote after the scrub. A file the runner user can neither scrub nor delete keeps
+  that directory's whole upload off.
+
+The platform leg's teardown has the three model keys for the same reason as the suite lane's: to replace them in the
+leg's `evidence/` before the gate.
 
 **Third-party actions.** Every action the workflow uses is pinned to a full commit SHA.
