@@ -4,7 +4,7 @@ Back to the [README](../README.md).
 
 ## Commands
 
-ciris-harness plan new_id --mode node                     # the card runner: plan, run, cover, chaos, dial, replay
+    ciris-harness plan new_id --mode node                     # the card runner: plan, run, cover, chaos, dial, replay
     ciris-harness dial plan dials/five_devices.yaml
     ciris-harness components server=pin agent=none client=none
     ciris-harness resolve --github-output "$GITHUB_OUTPUT"    # the reusable workflow's resolve job
@@ -71,7 +71,7 @@ that cannot be undone, the still is taken all the same and the manifest records 
 
 ## Local iteration against your own build
 
-ciris-harness install --work /tmp/h --server-bin target/debug/ciris-server     # recorded as `local`
+    ciris-harness install --work /tmp/h --server-bin target/debug/ciris-server     # recorded as `local`
     ciris-harness mesh --kind mesh --work /tmp/h --records /tmp/h/records \
         --chunk '{"mode": "suite", "spec": "harness/runs/native.yaml", "target": "add_device_away", "suite": "native"}'
     ciris-harness verdict --merge /tmp/h/records
