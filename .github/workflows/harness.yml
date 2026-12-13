@@ -394,7 +394,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
         run: ciris-harness teardown --work "$HARNESS_WORK" --evidence "$HARNESS_WORK/evidence"
-      # ONLY SCRUBBED EVIDENCE SHIPS: a successful scrub leaves `.harness-scrubbed` (its summary and a hash of the
+      # ONLY SCRUBBED EVIDENCE SHIPS: a successful scrub leaves `harness-scrubbed.json` (its summary and a hash of the
       # files) in each evidence directory; this deletes every directory without one that still matches its files, and
       # the upload runs only on ship == 'true'. A run cancelled before teardown, or a teardown that died, uploads none
       # (RATCHET run 49057347349 uploaded 45 MB of unscrubbed evidence after the scrub and teardown both raised).
@@ -542,7 +542,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
         run: ciris-harness teardown --work "$HARNESS_WORK" --evidence evidence
-      # ONLY SCRUBBED EVIDENCE SHIPS, as in the suite job: no matching `.harness-scrubbed`, no upload.
+      # ONLY SCRUBBED EVIDENCE SHIPS, as in the suite job: no matching `harness-scrubbed.json`, no upload.
       - id: evgate
         name: Ship only scrubbed evidence (what has no scrub marker is deleted)
         if: always()

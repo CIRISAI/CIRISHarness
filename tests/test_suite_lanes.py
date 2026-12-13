@@ -214,7 +214,7 @@ def test_symlinks_and_special_files_are_removed_from_evidence_before_upload(tmp_
     os.mkfifo(ev / "pipe")
     got = td.scrub_evidence(ev, [SECRET])
     assert got["removed"] == ["dirlink", "ep/link.log", "pipe"] and got["files"] == 1 and got["secrets_replaced"] == 1
-    assert sorted(p.relative_to(ev).as_posix() for p in ev.rglob("*")) == [td.MARKER, "ep", "ep/a.log"]
+    assert sorted(p.relative_to(ev).as_posix() for p in ev.rglob("*")) == sorted([td.MARKER, "ep", "ep/a.log"])
     assert (outside / "keys.txt").read_text(encoding="utf-8") == f"key={SECRET}\n"     # never touched outside
     # the evidence directory itself a link: removed, nothing of it uploaded
     ev2 = tmp_path / "suites" / "m5" / "evidence"

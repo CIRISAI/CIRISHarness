@@ -87,7 +87,7 @@ uploaded.** This holds for every evidence artifact the workflow uploads (`harnes
   scrub it removes, and the record names it as `removed: could not scrub (<reason>)`.
 - If teardown raises, at the scrub or anywhere before it (including a cancel), it deletes every evidence directory
   it knows of and writes the deletion to `teardown.json`.
-- A scrub that finishes leaves `.harness-scrubbed` in the directory. That file holds the scrub's summary and a hash
+- A scrub that finishes leaves `harness-scrubbed.json` in the directory. That file holds the scrub's summary and a hash
   of every file the scrub left. Before each evidence upload, a gate step (`ciris-harness teardown --gate`) deletes
   every evidence directory whose marker is missing or no longer matches its files. The upload runs only when the gate
   answers `ship == 'true'`. So a run cancelled before teardown uploads no evidence at all. Neither does a teardown

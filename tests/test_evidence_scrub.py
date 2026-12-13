@@ -7,7 +7,7 @@ scrub, running as the runner user, raised PermissionError in the suite step; tea
      removes and names what it still cannot scrub (`removed: could not scrub (<reason>)`);
   2. teardown never leaves raw evidence on any exception: a scrub that raises, or anything before it, deletes the
      evidence directory and says so;
-  3. the scrub writes a marker (`.harness-scrubbed`, its summary and a hash of the files) only on success, and the
+  3. the scrub writes a marker (`harness-scrubbed.json`, its summary and a hash of the files) only on success, and the
      workflow's evidence uploads run only after a gate step that deletes every evidence directory without a marker
      matching its files (test_workflow_evidence_gate below).
 
