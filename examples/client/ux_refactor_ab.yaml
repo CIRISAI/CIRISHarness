@@ -5,6 +5,13 @@
 #
 # Each arm's legs hold their mesh for 25 minutes, under the per-mesh cap of 60 like any leg. On three platforms that is
 # 25 x 2 arms x 3 legs = 150 mesh-minutes, which the resolve summary states.
+#
+# Noise and change. Each still is taken in two frames 0.4 s apart (`stills_floor`, shown here at its default). What
+# moves between them is the arm's noise floor at that moment, and the page reads each difference against it:
+# "differs: 18.30% of pixels (noise floor 0.20%)" or "4.43% of pixels, within the noise floor (4.60%)". The You step
+# has a focused, empty name field, so its caret is masked: the rectangle is left out of every figure and drawn on the
+# page. To measure the noise between two runs of the same client on real runners, dispatch with `ab: aa`: arm B is
+# then arm A's client, and this spec's variant is set aside (the resolve summary says so).
 harness_run: 1
 run: ux_refactor_ab
 says: "the first run to a new ID, before and after the UX refactor, side by side"
@@ -14,9 +21,15 @@ capture: stills
 devices:
   app: {destination: new_id}          # no platform: this is the app on every leg
 stills:
-  - {name: you_step, device: app, after: 3, caption: "the You step, before anything is typed"}
+  - name: you_step
+    device: app
+    after: 3
+    caption: "the You step, before anything is typed"
+    mask:                               # fractions of the image, 0 to 1; at most 8, each with a `why`
+      - {x: 0.08, y: 0.31, w: 0.84, h: 0.06, why: "the name field: its caret blinks"}
   - {name: security, device: app, after: 9, caption: "after the You step: keeping the ID safe"}
   - {name: review, device: app, after: 14, caption: "the review before Apply"}
   - {name: done, device: app, caption: "where the first run ends"}
+stills_floor: {frames: 2, interval_s: 0.4}   # the default; `frames: 1` takes one frame and measures no floor
 ab:
   variant: "CIRIS_VARIANT_ONBOARDING=refactor"   # read by the refactor build in test mode; arm A runs without it

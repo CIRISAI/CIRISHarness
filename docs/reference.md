@@ -28,7 +28,7 @@ ciris-harness plan new_id --mode node                     # the card runner: pla
 | module | what it is |
 |---|---|
 | `harness_config` | the manifest (`ciris-harness.json`, versions 1 and 2), the engine list |
-| `harness_ports` | the protocols a host implements (`Screen`, `Navigator`, `NodeReader`, ...) and `register()` |
+| `harness_ports` | the protocols a host implements (`Screen`, `Navigator`, `NodeReader`, ...) and `register()`; the optional parts are listed below |
 | `csd_engine` | the one door to the card model (`check_csd5.py`, loaded by path from the manifest) |
 | `cards_bundle` | the card members fetched from another repository's release (`cards_bundle`), every file verified, extracted safely, cached per runner |
 | `card_plan`, `card_drive`, `card_dial`, `card_coordinator`, `card_reach`, `api_device`, `case_proxy` | planning and driving |
@@ -39,10 +39,10 @@ ciris-harness plan new_id --mode node                     # the card runner: pla
 | `capped` | the cap: `duration_minutes` clamped to 60 (330 for a suite run that starts no node), job timeouts, identity TTL, the run's deadline |
 | `lanes` | lanes (H13): suite runs that start no node of their own (private, or on the network with `reach: canonical`), the deal of a suite's `cases` over `lanes`, the slices, completeness at the merge |
 | `resolve`, `mesh`, `teardown`, `verdict` | the bodies of the reusable workflow's jobs |
-| `stills` | stills at named moments, through the `Screen` seam, with a manifest |
+| `stills` | stills at named moments, through the `Screen` seam, with a manifest; each still in several frames for its noise floor, masks, the pixel figures, the host's `quiet` part |
 | `capture` | what `capture` asks for, which device a leg is, clips through the host's `record` part, the cut list, the contact sheet |
 | `scene` | mode `scene`: beats cut from the cards' plan, pace, content, media by URL and sha256, display names |
-| `ab` | A/B: two client arms of one spec, the comparison record and the side-by-side page |
+| `ab` | A/B: two client arms of one spec, the comparison record and the side-by-side page; each difference read against the arms' noise floor; `ab: aa`, the same client twice |
 | `platform_leg` | the platform port (H11): one app up on one runner, in the engine's order and limits, then the mode |
 | `suite` | the suite port (H4): a consumer's command against the pinned components, its report ingested and redacted |
 | `install` | the components `resolve` decided, installed in venvs on the runner and checked (a `build` from the build job's artifact) |
@@ -51,6 +51,23 @@ ciris-harness plan new_id --mode node                     # the card runner: pla
 | `peer_churn` | the native provider's built-in case `seat_peer_memory` (CIRISEdge#1117): throwaway peers against one seat, its heap read; under `reach: canonical` against the production canonical, with the seat's readings attached afterwards (`churn attach`) |
 | `fetch_retry` | `retry-on-fetch`: a build retried only when its output names a fetch failure, never on a compile error |
 | `build` | the `build` job: the consumer's own build of a component, run, checked, hashed and handed to the mesh and platform jobs |
+
+## The host's optional parts
+
+A host's adapters module calls `harness_ports.register(name, **parts)` once. An unknown part is refused by name.
+`screen`, `navigator`, `failure`, `node_reader` and `platform` are the driving parts. The capture parts are all
+optional ([capture-and-ab.md](capture-and-ab.md) has each in full):
+
+| part | signature | without it |
+|---|---|---|
+| `still` | `(device, screen, path) -> bool`: write a PNG of a Screen that has no `screenshot()` | that device's stills are `unimplemented` |
+| `quiet` | `(device, screen) -> restore`: hold the app still for a still's frames (freeze animations, hide the caret). `restore` is a callable or a context manager, undone after the last frame, or `None` | nothing happens; the manifest says `quiet: "absent"` |
+| `record` | `(device, screen, path) -> recording`, with `recording.stop() -> bool` | that device's clip is `unimplemented` |
+| `display_name` | `(device, screen, name) -> bool` | the name is `unimplemented` |
+
+`quiet` is the one part that cannot fail a still. If it raises, if its undo raises, or if it returns something
+that cannot be undone, the still is taken all the same and the manifest records `quiet: "error"` with the text in
+`quiet_why`.
 
 ## Local iteration against your own build
 
@@ -87,6 +104,37 @@ matched line by line. The version is the release tag `vX.Y.Z`, looked up to its 
 CIRISClient. No match, two different versions, something that is not X.Y.Z, or a tag that does not exist is refused
 by name. A component not in `pins` still asks the adapters' `pins()`, as before. The jobs that drive (`gate` for
 `consumer_gate`, `mesh`, `platform`) import the adapters module, and need the consumer's dependencies installed.
+
+## Concurrency: one mesh runs, and only one run waits
+
+> **At most one run waits per repository in the mesh group. A newer dispatch replaces the run that is waiting, and
+> the replaced run ends `cancelled` with no failing step.** Nothing in its jobs says why.
+
+The reusable workflow puts every run that holds a mesh in one concurrency group per repository
+(`harness-mesh-<owner>/<repo>`, `cancel-in-progress: false`), so that one mesh holds the repository's network at a
+time. GitHub keeps one pending run per concurrency group, not a queue. So:
+
+- the first run runs;
+- a second run, dispatched while the first is running, waits;
+- a third run, dispatched while the second is still waiting, takes the second's place. The second is cancelled.
+
+How to recognise it: the run, or its leg, shows `cancelled`; no step failed; and another harness run was dispatched
+in the same repository while it waited. A run that is already running is never cancelled this way
+(`cancel-in-progress` is false). Only the one waiting is.
+
+What to do:
+
+- **Serialize dispatches.** Wait for the waiting run to start before dispatching the next, or have one person or
+  one job dispatch them in turn. Several agents dispatching into one repository within the same hour is how this
+  was first seen (CIRISHarness#23: an iOS leg `cancelled` after 27 minutes with no failing step).
+- **Use a lane that holds no mesh**, when the run can. These take a group of their own caller run, so they never
+  wait behind a mesh and two separate dispatches never replace each other: mode `gate` or `plan`, and a suite run
+  that starts no node of its own (`mode: suite`, `server: none`, no topology, and a reach other than `canonical`,
+  all as workflow inputs; see [mesh-job.md](mesh-job.md)).
+- **Dispatch the replaced run again**, once nothing else is waiting.
+
+The harness does not yet label a run that was replaced this way; the verdict of a cancelled run says nothing about
+why (CIRISHarness#23).
 
 ## Callers: running before the caller is on the default branch
 

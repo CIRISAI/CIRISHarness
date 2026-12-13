@@ -50,6 +50,69 @@ def test_stills_name_a_device_and_a_step():
     rs.validate(spec(stills=[{"name": "code_shown", "device": "a", "after": 7}, {"name": "done", "device": "b"}]))
 
 
+def still(**kw):
+    return {**BASE, "stills": [{"name": "x", "device": "a", **kw}]}
+
+
+def mask(**kw):
+    m = {"x": 0.1, "y": 0.2, "w": 0.3, "h": 0.05, "why": "the clock", **kw}
+    return still(mask=[{k: v for k, v in m.items() if v is not None}])
+
+
+def test_a_still_may_mask_rectangles_and_the_spec_may_set_the_frames():
+    rs.validate(mask())
+    rs.validate(mask(x=0, y=0, w=1, h=1))
+    rs.validate(mask(x=0.7, w=0.3))                       # 0.7 + 0.3 is 1 in fractions, whatever the float says
+    rs.validate(still(mask=[]))
+    rs.validate(still(mask=[{"x": 0, "y": i / 8, "w": 1, "h": 0.1, "why": f"row {i}"} for i in range(8)]))
+    for floor in ({}, {"frames": 1}, {"frames": 4, "interval_s": 2}, {"interval_s": 0},
+                  {"frames": 2, "interval_s": 0.4}):
+        rs.validate({**BASE, "stills_floor": floor})
+    assert "stills_floor" not in rs.unused({**BASE, "stills_floor": {}})
+
+
+@pytest.mark.parametrize("doc, want", [
+    (still(mask={"x": 0}), r"stills\[0\] \(x\): `mask` is a list of \{x, y, w, h, why\}"),
+    (still(mask=[{"x": 0, "y": 0, "w": 0.1, "h": 0.1, "why": "w"}] * 9), r"`mask` has 9 rectangles; at most 8"),
+    (still(mask=["top"]), r"mask\[0\] is a mapping \{x, y, w, h, why\}, not 'top'"),
+    (mask(tag="caret"), r"mask\[0\]: unknown member\(s\) \['tag'\]"),
+    (mask(x=1.2), r"mask\[0\]: `x` is a fraction of the image from 0 to 1, not 1.2"),
+    (mask(y=-0.1), r"mask\[0\]: `y` is a fraction of the image from 0 to 1, not -0.1"),
+    (mask(w="30%"), r"mask\[0\]: `w` is a fraction of the image from 0 to 1, not '30%'"),
+    (mask(h=None), r"mask\[0\]: `h` is a fraction of the image from 0 to 1, not None"),
+    (mask(x=True), r"mask\[0\]: `x` is a fraction of the image from 0 to 1, not True"),
+    (mask(w=float("nan")), r"mask\[0\]: `w` is a fraction of the image from 0 to 1, not nan"),
+    (mask(w=0), r"mask\[0\] has no area \(w 0, h 0.05\)"),
+    (mask(h=0.0), r"mask\[0\] has no area \(w 0.3, h 0.0\)"),
+    (mask(x=0.8), r"mask\[0\] reaches past the image \(x \+ w is 1.1, more than 1\)"),
+    (mask(y=0.99), r"mask\[0\] reaches past the image \(y \+ h is 1.04, more than 1\)"),
+    (mask(why=None), r"mask\[0\]: `why` says what is masked \(a non-empty string\), not None"),
+    (mask(why="  "), r"mask\[0\]: `why` says what is masked \(a non-empty string\), not '  '"),
+    (mask(why=7), r"mask\[0\]: `why` says what is masked \(a non-empty string\), not 7"),
+    (mask(why="x" * 201), r"mask\[0\]: `why` is one line of at most 200 characters"),
+    (mask(why="the clock\nand the caret"), r"mask\[0\]: `why` is one line of at most 200 characters"),
+])
+def test_a_malformed_mask_is_refused_by_name(doc, want):
+    with pytest.raises(rs.SpecError, match=want):
+        rs.validate(doc)
+
+
+@pytest.mark.parametrize("floor, want", [
+    (2, r"`stills_floor` is \{frames, interval_s\}, not 2"),
+    ({"frames": 2, "gap": 1}, r"`stills_floor` is \{frames, interval_s\}"),
+    ({"frames": 0}, r"stills_floor.frames is a whole number from 1 \(no noise floor\) to 4, not 0"),
+    ({"frames": 5}, r"stills_floor.frames is a whole number from 1 \(no noise floor\) to 4, not 5"),
+    ({"frames": 2.0}, r"stills_floor.frames is a whole number from 1 \(no noise floor\) to 4, not 2.0"),
+    ({"frames": True}, r"stills_floor.frames is a whole number from 1 \(no noise floor\) to 4, not True"),
+    ({"interval_s": -0.1}, r"stills_floor.interval_s is seconds from 0 to 2, not -0.1"),
+    ({"interval_s": 2.5}, r"stills_floor.interval_s is seconds from 0 to 2, not 2.5"),
+    ({"interval_s": "0.4"}, r"stills_floor.interval_s is seconds from 0 to 2, not '0.4'"),
+])
+def test_a_malformed_stills_floor_is_refused_by_name(floor, want):
+    with pytest.raises(rs.SpecError, match=want):
+        rs.validate({**BASE, "stills_floor": floor})
+
+
 @pytest.mark.parametrize("doc, want", [
     ({"run": "x"}, r"`harness_run` is 1 .*not None"),
     ({**BASE, "harness_run": 2}, r"`harness_run` is 1 .*not 2"),

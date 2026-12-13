@@ -60,6 +60,39 @@ def test_the_contact_sheet_is_self_contained_and_names_what_is_missing(tmp_path)
         "opens", "clip a", "opened"]
 
 
+def test_the_sheet_says_each_still_s_noise_floor_draws_its_masks_and_names_a_quiet_hook_that_broke(tmp_path,
+                                                                                                  monkeypatch):
+    from ciris_harness import stills
+
+    from test_ab import FakePil, png
+    d = tmp_path / "capture"
+    rows = []
+    for name, first, second in (("caret", "AAAA", "AAAB"), ("calm", "AAAA", "AAAA"), ("one", "AAAA", None)):
+        (d / "stills" / name).mkdir(parents=True)
+        (d / "stills" / name / "a.png").write_bytes(png(first))
+        row = {"name": name, "device": "a", "step": 1, "status": "pass", "path": f"{name}/a.png", "sha256": first,
+               "frames": [], "floor_why": "one frame per still (stills_floor.frames: 1)"}
+        if second:
+            (d / "stills" / name / "a.frame2.png").write_bytes(png(second))
+            row["frames"] = [{"path": f"{name}/a.frame2.png", "sha256": second}]
+        rows.append(row)
+    rows[1].update(mask=[{"x": 0.5, "y": 0, "w": 0.5, "h": 0.1, "why": "the <clock>"}], quiet="error",
+                   quiet_why="RuntimeError: no hooks")
+    rows.append({"name": "old", "device": "a", "step": 1, "status": "pass", "path": "calm/a.png"})
+    (d / "stills" / "manifest.json").write_text(json.dumps({"stills": rows}), encoding="utf-8")
+    monkeypatch.setattr(stills, "image_lib", lambda: FakePil.lib)
+    text = cap.contact_sheet(d).read_text(encoding="utf-8")
+    assert text.count("noise floor 25.00%") == 1 and text.count("noise floor 0.00%") == 1
+    assert "no noise floor (one frame per still (stills_floor.frames: 1))" in text
+    assert text.count("noise floor") == 3, "a manifest row from before there were frames says nothing about one"
+    assert ('<span class="mask" title="the &lt;clock&gt;" style="left:50%;top:0%;width:50%;height:10%"></span>'
+            in text and "not compared: the &lt;clock&gt;" in text and "quiet: error (RuntimeError: no hooks)" in text)
+    monkeypatch.setattr(stills, "image_lib", lambda: None)
+    text = cap.contact_sheet(d).read_text(encoding="utf-8")
+    assert "no noise floor (no image library (Pillow) could be imported where the comparison ran)" in text
+    assert text.count("noise floor 0.00%") == 1, "frames with the still's hash need no library"
+
+
 def test_stills_past_the_sheet_s_budget_are_referenced_in_the_same_artifact(tmp_path, monkeypatch):
     monkeypatch.setattr(cap, "SHEET_EMBED_MAX_BYTES", 3)
     text = cap.contact_sheet(capture_dir(tmp_path)).read_text(encoding="utf-8")

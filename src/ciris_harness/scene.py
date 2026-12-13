@@ -459,7 +459,8 @@ def run(sp: ScenePlan, spec: dict, executors: dict, screens: dict, out: Path, re
         names = {d: (b or {}).get("display_name") for d, b in (spec.get("devices") or {}).items()
                  if (b or {}).get("display_name")}
         wanted = [m for m in stills.moments(spec) if only is None or m.device == only]
-        camera = stills.Camera(Path(out) / cap.STILLS_DIR, wanted, screens, display_names=names) if wanted else None
+        camera = stills.Camera(Path(out) / cap.STILLS_DIR, wanted, screens, display_names=names,
+                               **stills.floor_settings(spec)) if wanted else None
     director = Director(sp, tl, hooks=[h for h in (camera.after_step if camera else None,
                                                    recorder.after_step if recorder else None) if h],
                         sleep=sleep, deadline=deadline)

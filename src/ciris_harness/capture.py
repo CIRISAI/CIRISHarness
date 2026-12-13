@@ -355,7 +355,8 @@ SHEET_CSS = """
 "Segoe UI",Roboto,sans-serif}main{max-width:1100px;margin:0 auto;padding:16px}h1{font-size:1.3rem}h2{font-size:1.05rem;
 margin-top:1.5rem}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
 figure{margin:0;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px;min-width:0}
-figure img{width:100%;height:auto;display:block;border-radius:4px}figcaption{font-size:.8rem;color:var(--muted);
+figure img{width:100%;height:auto;display:block;border-radius:4px}.shot{position:relative}.mask{position:absolute;
+border:2px dashed var(--bad);opacity:.75}figcaption{font-size:.8rem;color:var(--muted);
 word-break:break-word}.bad{color:var(--bad)}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;
 font-size:.85rem}td,th{border-bottom:1px solid var(--line);padding:4px;text-align:left;vertical-align:top}
 """
@@ -387,7 +388,9 @@ def write_cuts_csv(capture_dir: Path) -> Optional[Path]:
 def contact_sheet(capture_dir: Path, title: str = "Contact sheet") -> Path:
     """`contact.html` in the capture directory: every still as a tile (name, device, step, display name, caption,
     or why it is missing), the clips with their sha256 and duration, and the cut list. Self-contained: no external
-    asset; stills embedded up to SHEET_EMBED_MAX_BYTES, past that referenced by their path in the same artifact."""
+    asset; stills embedded up to SHEET_EMBED_MAX_BYTES, past that referenced by their path in the same artifact.
+    A still taken in several frames says its noise floor (stills.floor_of, computed here when an image library can
+    be imported, else why not); its masks are drawn on it and listed; a quiet hook that broke is named."""
     import base64  # noqa: PLC0415
     import html  # noqa: PLC0415
     d = Path(capture_dir)
@@ -412,10 +415,25 @@ def contact_sheet(capture_dir: Path, title: str = "Contact sheet") -> Path:
                 img = f'<img alt="" src="data:image/png;base64,{base64.b64encode(data).decode("ascii")}">'
             else:
                 img = f'<img alt="" src="{e((Path(STILLS_DIR) / s["path"]).as_posix())}">'
+        mask = s.get("mask") or []
+        if img:
+            img = '<div class="shot">' + img + "".join(
+                f'<span class="mask" title="{e(m.get("why"))}" style="left:{float(m["x"]) * 100:.4g}%;'
+                f'top:{float(m["y"]) * 100:.4g}%;width:{float(m["w"]) * 100:.4g}%;height:{float(m["h"]) * 100:.4g}%">'
+                "</span>" for m in mask) + "</div>"
         body = img or f'<p class="bad">{e(s.get("status"))}: {e(s.get("why"))}</p>'
         cap_ = " · ".join(str(x) for x in (s.get("device"), f"step {s.get('step')}", s.get("display_name")) if x)
+        notes = []
+        if img and "frames" in s:                        # a manifest from before there were frames says nothing
+            floor, why = stills.floor_of(s, d / STILLS_DIR)
+            notes.append(f"noise floor {stills.percent(floor)}" if floor is not None else f"no noise floor ({why})")
+        if mask:
+            notes.append("not compared: " + "; ".join(str(m.get("why")) for m in mask))
+        if s.get("quiet") == "error":
+            notes.append(f"quiet: error ({s.get('quiet_why')})")
         parts.append(f"<figure>{body}<figcaption><strong>{e(s.get('name'))}</strong> {e(cap_)}"
-                     + (f"<br>{e(s.get('caption'))}" if s.get("caption") else "") + "</figcaption></figure>")
+                     + (f"<br>{e(s.get('caption'))}" if s.get("caption") else "")
+                     + "".join(f"<br>{e(n)}" for n in notes) + "</figcaption></figure>")
     parts.append("</div>")
     clips_ = cl.get("clips") or []
     if clips_:
