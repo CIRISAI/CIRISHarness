@@ -388,8 +388,11 @@ Resolve plans the scene from your cards before any node starts. It refuses, by n
 
 ### Pace, content, media, display names
 
-- **Pace.** `step_s` is held after every step and `beat_s` after every beat, each at most 30 seconds. Holds stop at
-  the mesh deadline. A run that films can set `step_s` too ([Pacing a filmed run](#pacing-a-filmed-run)).
+- **Pace.** `step_s` is held after each step the person takes, and never after a step the app takes by itself or
+  an answer of the node ([Where a hold falls](#where-a-hold-falls)). `beat_s` is held after every beat. Each is at
+  most 30 seconds, and holds stop at the mesh deadline. A beat's hold and a `wait` fall where the spec puts them:
+  cut a beat after a step the person takes, not inside the app's own chain. A run that films can set `step_s` too
+  ([Pacing a filmed run](#pacing-a-filmed-run)).
 - **Content** maps a text the cards type to the words typed, on every device. A device's own `texts` win. At most
   2,000 characters each, and no control characters except a newline.
 - **Media** is fetched by URL (https only) and checked by sha256 before the mesh clock starts. On a platform leg
@@ -533,7 +536,7 @@ run: first_run_film
 capture: clips
 devices:
   app: {destination: new_id}
-pace: {step_s: 1.5}            # seconds held after each step, 0 to 30
+pace: {step_s: 1.5}            # seconds held after each step the person takes, 0 to 30
 ```
 
 - The pace is the spec's. There is no workflow input for it.
@@ -541,16 +544,65 @@ pace: {step_s: 1.5}            # seconds held after each step, 0 to 30
   its record says so: `pace: {held: false, why: ...}`.
 - Holds stop at the mesh deadline, as a scene's do.
 - `beat_s` is a scene's. In a `run:` or `dial:` spec it is refused by name.
-- Resolve plans the run from your cards to count its steps. It refuses, by name, a paced run whose holds alone
-  reach the mesh's minutes, or the 30 minutes a leg gives its first run. The count is the longer of the plans for
-  the two card modes (`node`, `agent`), because the leg's mode is its build's. It also refuses a paced run the
-  cards cannot plan, because its holds cannot be counted.
-- The resolve summary states the pace and the holds: "pace: 1.5 s held after each step; 21 planned steps hold 32 s".
-  For a filmed run with no pace it says the clip is a record, not footage.
+- Resolve plans the run from your cards to count its holds. Only the steps that hold are counted. It refuses, by
+  name, a paced run whose holds alone reach the mesh's minutes, or the 30 minutes a leg gives its first run. The
+  count is the most over the two card modes (`node`, `agent`), because the leg's mode is its build's. It also
+  refuses a paced run the cards cannot plan, because its holds cannot be counted.
+- The resolve summary states the pace and the holds: "pace: 1 s held after each step the person takes; 15 of 28
+  planned steps hold 15 s (none after the app's own steps or the node's answers)". Its record has
+  `pace: {step_s, held, why, steps, held_steps, holds_s}`. For a filmed run with no pace it says the clip is a
+  record, not footage.
 - The run record has `pace: {step_s, held, why, holds, held_s}`.
 
-A pace holds the screen after each step. It does not make a step itself slower: a transition the app draws in 200
+A pace holds the screen after a step. It does not make a step itself slower: a transition the app draws in 200
 milliseconds still takes 200 milliseconds.
+
+#### Where a hold falls
+
+`ciris-harness plan <target>` prints who takes each step: `you`, `app` or `node`.
+
+- **A hold follows a `you` step**: a press, a pick, a type. In a scene it also follows what the engine does in
+  the person's place, such as a navigation or a read.
+- **No hold follows an `app` step or a `node` step, and none falls between them.** The app runs that chain by
+  itself, in real time, whatever the engine is doing. It is filmed at its real speed, which is what a viewer
+  should see.
+
+The reason is a failure, not a preference. With a hold after every step, the app finishes its own chain and leaves
+the screen while the engine is still holding, and the engine then looks for a screen that is gone. The first paced
+run on real apps failed its last step on all five platforms that way (below).
+
+So a first run of 28 steps with `step_s: 1.0` holds about 15 seconds, not 28. To slow the app's own chain down
+there is nothing to set: it is the app's.
+
+#### The end of a chain the app can overtake
+
+A pace is not the only thing that can make the engine late. A slow runner can.
+
+Before a step the person takes, the engine requires the control to be drawn, and after the last step before the
+person acts it checks the whole screen. The app waits for the person there, so neither check can be overtaken.
+Before a step of the app's own or an answer of the node, the engine requires nothing: it passes over the chain and
+checks the screen where the chain ends.
+
+One such end can be overtaken: a chain whose last step is the app's own act that **leaves the screen**
+(CIRISClient's `auto_open`, which opens the app once Apply's writes are done). The card's state after that act is
+the screen as it was before it, and the app shows that screen only until it leaves by itself. So after such a step
+the engine accepts either of two things:
+
+- the screen the card draws. The engine was in time;
+- a screen that draws none of what the card draws there, read twice running. The app had already left.
+
+The second is written on the step in the run record: `"observed": "left"`, with `"screen"`, the screen the app is
+on. The engine saw the act done. It did not see the state before it, and the record says so.
+
+What the engine does not accept:
+
+- a screen that still draws part of the card and not what the card says (a row that failed). That is a failure,
+  as before;
+- an empty tree, which is a screen between two screens;
+- another screen in place of a step the **person** takes. Those checks are unchanged.
+
+What the app left *to* is not checked on the screen. The destination's post-condition, read from the node next,
+is what says the first run arrived.
 
 ## The cut list and the contact sheet
 
@@ -614,7 +666,8 @@ as `HARNESS_FFMPEG`.
 ## Proven by tests, and proven only against fakes
 
 The tests drive every rule above with fakes: a fake host, fake legs and subprocesses, fake recorders, a fake clip
-probe, a fake image library, fake media fetches and a fake card planner.
+probe, a fake image library, fake media fetches, a fake card planner, and a fake app that runs its own chain on a
+clock the engine does not control.
 
 **Filming has run on real apps once.** CIRISClient filmed its first run to `new_id` on five platforms at harness
 v0.5.1 (`capture: clips`, mode `run`):
@@ -634,18 +687,40 @@ v0.5.1 (`capture: clips`, mode `run`):
 - **Linux, macOS, Windows:** an H.264 clip each, about 64 seconds and 320 frames, from a hash-pinned `ffmpeg` the
   consumer installs on a filming leg.
 
-None of those runs was paced, so every clip is still a record of a run that is over in seconds.
+Neither of those runs was paced, so their clips are records of a run that is over in seconds.
 
-Verification, the recorder's notes and the pace were built from the first run (CIRISHarness#38). None of the three
-has run on a real runner yet:
+**A paced run has run on real apps once, and every leg failed.** CIRISClient ran the same first run at harness
+v0.8.0 with `pace: {step_s: 1.0}` on five platforms:
+<https://github.com/CIRISAI/CIRISClient/actions/runs/49151365763>. What it showed:
 
-- the probe on a device's clip. Both sets of arguments were run by hand once, on a Mac, with `ffmpeg` 9.0 and
-  `ffprobe` 9.1, over a test pattern `ffmpeg` generated, a two-frame clip and a file that is not a video. What
-  they printed is kept in the tests as text, beside two lines of `ffmpeg` output from a device's clip, and the
-  parsers are tested on it. No test runs `ffmpeg` or `ffprobe`, and neither has read a clip on a runner;
-- whether 5 frames and 20% sit in the right place. They are chosen from one run, not measured across platforms;
-- a paced run on a device, and how its clip reads;
-- a recorder that sets `notes`. CIRISClient's recorders had notes on that run; the engine did not read them then.
+- **The clips are footage.** Every leg left a clip of 41 to 94 seconds, and each was verified by `ffmpeg`. So
+  the probe has now read device clips on real runners, and a paced clip is long enough to watch.
+- **Every leg failed at its last step.** "step 28 on app (CSD-147 press auto_open): the card says `apply` is
+  drawn here ...; the app drew: btn_contact_code_open, ... contacts_empty". The app was already on People. Steps
+  16 to 28 of that plan are the app's own acts and the node's answers, and the engine held a second after each.
+  The app finished the chain and left while the engine was still holding.
+- **The unpaced run passes on the same five platforms** (the second run above), because the engine keeps up.
+
+Two things were changed for it, and neither has run on a real app yet:
+
+- the pace is held only after a step the person takes ([Where a hold falls](#where-a-hold-falls));
+- the app's own act that leaves the screen is accepted when the app has already left
+  ([The end of a chain the app can overtake](#the-end-of-a-chain-the-app-can-overtake)). The unpaced run was
+  passing that check by being quick: on a runner slow enough to miss the last screen it would have failed the
+  same way. No real run has failed that way unpaced; the tests show it with a fake app on its own clock.
+
+Still not shown on a real runner:
+
+- whether 5 frames and 20% sit in the right place. They are chosen from two runs, not measured across platforms;
+- how a paced clip reads to a person. The clips of the paced run exist; nobody has said whether one second is
+  the right hold;
+- a recorder that sets `notes`. CIRISClient's recorders had notes on the first run; the engine did not read them
+  then.
+
+The probe's two sets of arguments were also run by hand once, on a Mac, with `ffmpeg` 9.0 and `ffprobe` 9.1, over
+a test pattern `ffmpeg` generated, a two-frame clip and a file that is not a video. What they printed is kept in
+the tests as text, beside two lines of `ffmpeg` output from a device's clip, and the parsers are tested on it. No
+test runs `ffmpeg` or `ffprobe`.
 
 These parts have not run against a real app at all:
 

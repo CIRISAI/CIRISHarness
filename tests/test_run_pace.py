@@ -213,14 +213,17 @@ def go(consumer, steps=21, **inputs):
 
 def test_a_paced_run_is_counted_from_its_plan_and_said_in_the_summary(consumer):
     out = go(consumer, duration_minutes=11)
-    assert out["pace"] == {"step_s": 30.0, "held": True, "why": "", "steps": 21, "holds_s": 630.0}
-    assert "- pace: 30 s held after each step; 21 planned steps hold 630 s" in r.summary(out)
+    assert out["pace"] == {"step_s": 30.0, "held": True, "why": "", "steps": 21, "held_steps": 21,
+                           "holds_s": 630.0}, "a counter that gives one number counts every step as held"
+    assert ("- pace: 30 s held after each step the person takes; 21 of 21 planned steps hold 630 s (none after the "
+            "app's own steps or the node's answers)") in r.summary(out)
     assert not out["unimplemented"] and out["platform"][0]["capture"] == "clips"
 
 
 def test_a_paced_run_whose_holds_alone_reach_the_mesh_s_minutes_is_refused(consumer):
-    with pytest.raises(r.ResolveFailure, match="pace: the run to new_id plans 21 steps, and 30 s held after each is "
-                                               "630 s of holds alone, not less than the mesh's 10 min"):
+    with pytest.raises(r.ResolveFailure, match="pace: the run to new_id plans 21 steps, 21 of them the person's, "
+                                               "and 30 s held after each of those is 630 s of holds alone, not "
+                                               "less than the mesh's 10 min"):
         go(consumer, duration_minutes=10)
     with pytest.raises(r.ResolveFailure, match="600 s of holds alone, not less than the mesh's 10 min"):
         go(consumer, steps=20, duration_minutes=10)            # exactly the mesh's minutes is refused, as a scene's is

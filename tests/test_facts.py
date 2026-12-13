@@ -712,7 +712,7 @@ def test_the_default_count_plans_with_the_answers_it_is_given(monkeypatch):
     monkeypatch.setattr(fr.cp, "plan", plan)
     assert fr.planned_steps("CFG", "new_id") == 21 and fr.planned_steps("CFG", "new_id", answers=PHONE) == 30
     assert seen == [("node", None), ("agent", None), ("node", PHONE), ("agent", PHONE)]
-    assert r.card_run_steps("CFG")("new_id", PHONE) == 30
+    assert r.card_run_steps("CFG")("new_id", PHONE) == (30, 30)
 
 
 # ─── what a reader is told ───────────────────────────────────────────────────

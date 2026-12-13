@@ -199,9 +199,10 @@ class ScenePlan:
     texts: dict = field(default_factory=dict, repr=False)
 
     def holds_s(self) -> float:
-        """Seconds the scene holds on purpose: the pace after each step and beat, and the waits."""
+        """Seconds the scene holds on purpose: the pace after each step that is held (capture.held_after: not the
+        app's own steps, not the node's answers) and after each beat, and the waits."""
         p = self.pace
-        return round(len(self.steps) * float(p.get("step_s", 0)) + sum(
+        return round(sum(1 for s in self.steps if cap.held_after(s)) * float(p.get("step_s", 0)) + sum(
             1 for b in self.beats if b.kind != "wait") * float(p.get("beat_s", 0)) + sum(
             float(b.want) for b in self.beats if b.kind == "wait"), 3)
 
@@ -416,7 +417,8 @@ class Director:
         for h in self.hooks:
             h(step)
         self._n += 1
-        self._hold(float(self.sp.pace.get("step_s", 0)))
+        if cap.held_after(step):            # never inside the app's own chain, which runs at its own speed
+            self._hold(float(self.sp.pace.get("step_s", 0)))
         if self.i < len(self.sp.beats) and step.n == self.sp.beats[self.i].last:
             b = self.sp.beats[self.i]
             self.tl.mark(b.name, "beat", b.device, edge="end")
