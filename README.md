@@ -92,7 +92,8 @@ jobs:
       target: all
 ```
 
-Complete, working versions for each repository are in [`examples/`](examples/): client, server, agent and edge.
+Complete, working versions for each repository are in [`examples/`](examples/): client, server, agent, edge and
+RATCHET (a suite run that starts no node, over five lanes).
 A caller that is not on the default branch yet cannot be dispatched (GitHub answers 404); give it a `pull_request`
 trigger for its first runs, with each input's default after `||` ([docs/reference.md](docs/reference.md#callers-running-before-the-caller-is-on-the-default-branch)).
 A consumer whose adapters module needs its own dependencies declares `pins`, so `resolve` never imports it
@@ -165,6 +166,7 @@ The reusable workflow runs these jobs in order:
 
 ```
 resolve ──► gate ──► build ──► mesh ──────► verdict
+                         ├───► suite ─────┤
                          └───► platform ──┘
 ```
 
@@ -174,6 +176,7 @@ resolve ──► gate ──► build ──► mesh ──────► verd
 | `gate` | Runs your card checks, so a broken card stops the run before anything is started. |
 | `build` | Only when you asked for your own commit: builds it with the command in your manifest, and records its hash. |
 | `mesh` | Starts the nodes, runs the suites or the scenario, and tears everything down. |
+| `suite` | Only for a suite run that starts no node: one lane per runner, each running its share of the suites' cases. |
 | `platform` | One job per platform: brings one app up on Linux, Windows, macOS, Android or iOS and drives it. |
 | `verdict` | Merges every job's record into one, and gives the one verdict. |
 
@@ -219,13 +222,20 @@ A mesh started in CI reaches real networks, so every mesh has a time limit:
 - Teardown always runs, even when the run failed or was cancelled.
 - One mesh per repository runs at a time. Others wait in a queue. A run in mode `gate` or `plan` holds no mesh and
   does not wait.
+- A suite run that starts no node holds no mesh either. To run lanes in parallel without holding the repository's
+  mesh group, pass `server: none` (and no topology) as workflow INPUTS, with `mode: suite`. Such a run takes a group
+  of its own run (GitHub keeps one pending run per group and silently cancels the queued ones, CIRISHarness#23; a
+  group per run avoids it), is capped at **330 minutes**, and runs on `lanes: <n>` runners at once (1 to 32). A spec
+  that says `server: none` while the input is left at `pin` stays in the mesh group and runs as a mesh run. `resolve`
+  refuses a run that took the group of its own and would start a node anyway. See
+  [docs/mesh-job.md](docs/mesh-job.md#lanes-a-suite-run-that-starts-no-node).
 
 ## Security
 
 - The reusable workflow asks for `contents: read` and nothing more.
 - Secrets are passed one by one, by name: three optional model API keys and one media token. It never uses
-  `secrets: inherit`. The model keys reach only the step that runs a platform leg and the one mesh step that runs
-  the suites.
+  `secrets: inherit`. The model keys reach only the step that runs a platform leg, the one mesh step that runs
+  the suites, and the step that runs a lane's suites.
 - A fixture a run makes (`fixture_out`) is a node's home and is not redacted: make it only from a throwaway
   identity.
 - Nothing a person types into an input is pasted into a shell line.
@@ -243,7 +253,7 @@ These inputs are accepted, and a run that uses one ends `unimplemented` and name
 | input | what is missing |
 |---|---|
 | `faults` | Fault schedules: cutting, delaying and flapping links. Killing and restarting nodes works today. |
-| `lanes` | Spreading one mesh of bare nodes over a pool of runners. Platform legs already run on one runner each. |
+| `lanes` | Lanes are built for a suite run that starts no node (`mode: suite`, `server: none`, no topology). On any other run, `lanes` other than 1 is `unimplemented`; `pool:<n>` (a claim pool, which needs a write token) is H13b, `unimplemented` everywhere. |
 | `attest` | Signed provenance for the run record. |
 | `record` | Replaying a record through the workflow. |
 
@@ -287,7 +297,8 @@ Some tools go further than the harness at one job:
 
 1. Fault schedules.
 2. Signed provenance for records.
-3. Spreading one mesh of bare nodes over a pool of runners (`lanes`).
+3. Spreading one mesh of bare nodes over runners, and the claim pool (`lanes: pool:<n>`, H13b). Static lanes for a
+   suite run that starts no node are built.
 
 A scene or a dial is driven across runners from the workflow (each device on a runner of its own, an issue as their
 mailbox, values carried between them, a joint check over all their evidence); see

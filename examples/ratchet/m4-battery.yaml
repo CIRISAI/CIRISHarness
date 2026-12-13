@@ -1,0 +1,23 @@
+harness_run: 1
+run: m4_battery
+says: "the Market 4 battery: independent episodes, each on a local agent in a container of its own against a live model; no ciris-server node and no mesh"
+# A suite run that starts no node (lanes.py): pass `mode: suite`, `server: none` and no `topology` as workflow
+# INPUTS as well (harness-caller.yml), or the run waits in the repository's mesh group and runs on one runner.
+components: {server: none, client: none, agent: v3.0.3}
+duration_minutes: 150
+suites:
+  m4:
+    # {slice}: the JSON list of the episodes this lane runs, dealt by the harness from `cases`, heaviest first
+    cmd: >-
+      python3 harness/lane.py --slice {slice} --lane {lane} --lanes {lanes} --model {model} --work {work}
+      --agent-python {agent_python}
+    report: "{work}/report.json"
+    # every test it ran, passing ones too: the merge checks the lanes' names against `cases`
+    format: json
+    # [{"name": "<episode>", "weight": <its expected minutes>}, ...]; weight 1 when left out
+    cases: harness/m4-cases.json
+    # each episode's agent runs in a container carrying this label: removed after the suite and by teardown
+    containers: ["label=ratchet.m4=1"]
+    timeout_minutes: 145
+# Raw per-episode logs go in {work}/evidence/: uploaded as harness-evidence-suite-<lane> (14 days), never in the
+# records, and scored after the run.

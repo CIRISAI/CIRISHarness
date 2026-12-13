@@ -1,0 +1,32 @@
+# RATCHET: the Market 4 battery (spec: examples/ratchet/m4-battery.yaml) as a suite run that starts no node, dealt
+# over five lanes. `mode: suite`, `server: none` and an empty `topology` are passed as INPUTS: the concurrency group
+# is chosen from the inputs alone, so this run takes a group of its own and does not wait in the repository's mesh
+# group (where GitHub keeps one pending run and cancels the queued ones, CIRISHarness#23). Its time is capped at 330
+# minutes, not the mesh's 60, and each lane is a runner of its own (the `suite` job, 360 minutes).
+#
+# Neither a client nor an edge is used by a run with no node and no platform leg: `client: none`, and `edge` is not
+# used when the server is `none` (any value is recorded unused; `none` says so).
+name: m4-battery
+on:
+  workflow_dispatch:
+    inputs:
+      model: {type: string, default: "openrouter:qwen/qwen3.6-35b-a3b", description: "mock | openrouter:<model id>"}
+      lanes: {type: string, default: "5", description: "1..32; no more than the battery's cases"}
+permissions: {contents: read}
+jobs:
+  m4:
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.6.1
+    permissions: {contents: read}
+    with:
+      spec: m4-battery
+      mode: suite
+      target: all
+      server: none
+      topology: ""
+      agent: v3.0.3
+      client: none
+      edge: none
+      model: ${{ inputs.model || 'openrouter:qwen/qwen3.6-35b-a3b' }}
+      lanes: ${{ inputs.lanes || '5' }}
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}

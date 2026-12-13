@@ -182,7 +182,7 @@ CALLERS = sorted(EXAMPLES.glob("*/harness-caller.yml"))
 
 
 def test_there_is_a_caller_for_each_consumer():
-    assert [p.parent.name for p in CALLERS] == ["agent", "client", "edge", "server"]
+    assert [p.parent.name for p in CALLERS] == ["agent", "client", "edge", "ratchet", "server"]
 
 
 @pytest.mark.parametrize("path", CALLERS, ids=lambda p: p.parent.name)
@@ -203,7 +203,7 @@ def test_each_caller_uses_the_workflow_with_known_inputs_and_named_secrets(wf, p
 @pytest.mark.parametrize("path", sorted(EXAMPLES.glob("*/ciris-harness.json")), ids=lambda p: p.parent.name)
 def test_each_manifest_is_a_version_2_manifest_the_engine_reads(path):
     doc = hc.load_manifest(path)
-    assert doc["harness"] == 2 and doc["host"].startswith("CIRIS")
+    assert doc["harness"] == 2 and (doc["host"].startswith("CIRIS") or doc["host"] == "RATCHET")
 
 
 @pytest.mark.parametrize("path", sorted(EXAMPLES.glob("*/*.yaml")), ids=lambda p: p.name)
@@ -467,3 +467,29 @@ def test_a_suite_run_that_starts_no_node_takes_a_group_of_its_own_run_from_the_i
         assert not r.no_node_inputs(i(**k)), k
     # the spec cannot reach the group: no `spec`, no step output, only inputs
     assert "spec" not in cond and "steps." not in cond and "needs." not in cond
+
+
+def test_the_ratchet_example_is_a_no_node_suite_run_over_five_lanes(tmp_path):
+    """examples/ratchet: the caller passes mode suite, server none and an empty topology as inputs; its spec,
+    resolved in a checkout laid out as its manifest says, holds no mesh and deals its cases over five lanes."""
+    from ciris_harness import components as c
+    (job,) = load(EXAMPLES / "ratchet" / "harness-caller.yml")["jobs"].values()
+    w = job["with"]
+    assert (w["mode"], w["server"], w["topology"], w["agent"], w["client"]) == ("suite", "none", "", "v3.0.3", "none")
+    assert set(job["secrets"]) == {"OPENROUTER_API_KEY"}
+    (tmp_path / "harness" / "runs").mkdir(parents=True)
+    (tmp_path / "ciris-harness.json").write_bytes((EXAMPLES / "ratchet" / "ciris-harness.json").read_bytes())
+    (tmp_path / "harness" / "runs" / "m4-battery.yaml").write_bytes((EXAMPLES / "ratchet" / "m4-battery.yaml")
+                                                                    .read_bytes())
+    (tmp_path / "harness" / "m4-cases.json").write_text(
+        json.dumps([{"name": f"ep-{i:03d}", "weight": 1 + i % 5} for i in range(158)]), encoding="utf-8")
+    inputs = {k: v for k, v in w.items() if "${{" not in str(v)} | {"model": "openrouter:qwen/x", "lanes": "5"}
+    reads = c.Reads(tags=lambda repo: [], is_release=lambda repo, t: False, latest=lambda repo: "v3.0.3",
+                    commit=lambda repo, ref: "f" * 40, pypi=lambda n, v: {"info": {"version": v, "requires_dist": ["ciris-server==0.6.2"]}},
+                    fetch=lambda u: b"")
+    out = r.resolve(r.inputs_from(json.dumps(inputs)), tmp_path, env={}, reads=reads, pins={})
+    assert r.no_node_inputs(r.inputs_from(json.dumps(inputs)))
+    assert out["mesh"] == [] and len(out["lanes"]) == 5 and out["minutes"] == 150 and out["unimplemented"] == []
+    assert {k: x["status"] for k, x in out["components"].items()} == {
+        "server": c.UNUSED, "client": c.UNUSED, "edge": c.UNUSED, "agent": c.RESOLVED}
+    assert sum(len(e["slices"]["m4"]["names"]) for e in out["lanes"]) == 158

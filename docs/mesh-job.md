@@ -25,6 +25,8 @@ an undeclared `build` and `edge:` are `unimplemented` by name), then by mode:
   suite is an `error` by name and does not run.
   The record is redacted by key (token, secret, password, authorization, api key, the suite's `redact:`) and by
   value (every such string, and every secret-named environment value, wherever it appears; CIRISServer#977).
+  `{lane}` and `{lanes}` are this lane's number (from 1) and the lane count: 1 and 1 outside lanes. `{slice}` is for
+  a suite with `cases:` only (refused by name otherwise): see "Lanes" below.
 - **`run`/`dial`** with a `topology`: the native provider boots it (canonical first, a bootstrap per node, the console
   claim per person, `hidden`; `droppable` and `fold` unimplemented), ports 5100-5299 (never a suite's or
   card_reach's), every home under the runner temp, registered with its process group and owner session for
@@ -42,6 +44,60 @@ an undeclared `build` and `edge:` are `unimplemented` by name), then by mode:
   is `contents: read`. Downloading an artifact needs `actions: read`, and a called workflow that asks for it fails
   to start for every caller that grants only `contents: read`. The engine itself still has those forms, for a run
   whose token has `actions: read`. A fixture by URL runs: see "Fixtures" below.
+
+## Lanes: a suite run that starts no node
+
+A suite run whose suites need no ciris-server node (RATCHET's Market 4 battery: independent episodes, each on a local
+agent against a live model) can run on several runners at once. **To run lanes in parallel without holding the
+repository's mesh group, pass `server: none` (and no topology) as workflow INPUTS**, with `mode: suite`:
+
+```yaml
+    with: {spec: m4-battery, mode: suite, server: none, topology: "", agent: v3.0.3, client: none, lanes: "5"}
+```
+
+- **Why inputs.** The workflow's concurrency group is chosen from its inputs alone, before any job runs. With those
+  three inputs the run takes a group of its own run, as `gate` and `plan` do, so it never waits behind a mesh; and,
+  because GitHub keeps one pending run per group and silently cancels the queued ones (CIRISHarness#23), a group per
+  run is also what keeps two such runs from cancelling each other. A spec that says `server: none` while the input is
+  left at `pin` stays in the repository's mesh group: it runs as a mesh run (one runner, the mesh cap of 60 minutes,
+  `lanes` 1). That is safe, only slower.
+- **Refused when it would start a node.** `resolve` recomputes the same condition and refuses, by name, a run that
+  took the group of its own and whose plan would start a node anyway: `components.server` in the spec other than
+  `none`, a `topology` or `schedule` in the spec, `faults`, a `scenario:`, or platform legs.
+- **Its own cap.** Nothing holds a mesh, so `duration_minutes` is clamped to **330** (`capped.SUITE_CAP_MINUTES`), not
+  60, and each lane's job has `timeout-minutes: 360` (bring-up 15 + 330 + teardown 15, `capped.SUITE_JOB_TIMEOUT_MIN`,
+  held by a test). The watchdog still ends the suites at the deadline, and teardown always runs. In mode `suite`, a
+  `server: none` is not used, and neither is `edge` (it is the server's own pin): both are recorded unused.
+- **Lanes.** `lanes: <n>`, 1 to 32 (more is refused by name). The `suite` job runs one lane per runner, on
+  `ubuntu-latest`, with the same checkout, install and build steps as `mesh` and the three model keys on its run
+  step only; the `mesh` job does not run. A lane is `ciris-harness mesh --kind suite --chunk <lane>`, and its record
+  (command `suite`, `suite-lane-<n>.json`) is uploaded as `harness-records-suite-<n>`. The verdict job hears the
+  job's result and the plan: a planned lane that left no record, or a job that failed or was cancelled without a red
+  record, is an `error` by name. Every suite runs in every lane; a suite without `cases` gets `{lane}` and `{lanes}`
+  to share the work itself.
+- **The deal.** A suite may declare `cases: <path>`, relative to the consumer's checkout: a JSON list of
+  `{"name": "<case>", "weight": <number>}`. `weight` is optional (1 by default; the resolve record names which
+  defaulted) and above 0; names are non-empty and unique; no other member. `resolve` reads it and refuses a bad
+  shape, a duplicate name, more lanes than cases (naming how many lanes would be used: no empty lane ever runs) and a
+  `format` whose report does not list every test it ran (`cases` needs `json`, `junit` or `agent`). The deal is
+  deterministic: weight descending, ties by the sha256 of the name (hex, ascending), each case to the lane with the
+  least total weight so far (ties to the lowest lane). The resolve record carries the whole deal; each lane writes
+  its slice, a JSON list of names, to `{work}/slice.json` and passes that path as `{slice}`. A lane checks that the
+  cases file in its own checkout has the sha256 resolve dealt from, or the suite is an `error`.
+- **Completeness.** Each lane's record names its lane, the lane count, its slices' names and the sha256 of the cases
+  file and of each slice. At the merge, for a suite with `cases`, the names the lanes' reports give must be the cases
+  list exactly: each missing name, duplicate (in two lanes, or twice in one) or extra name is an `error`, named. A
+  case reported as skipped counts as present and is `unimplemented`, never a pass.
+- **Evidence.** A suite writes what is to be kept beside the run (RATCHET's raw per-episode logs, about 180 MB a
+  battery, scored after the run) to `{work}/evidence/`, its own work directory's. Each lane uploads every suite's
+  `{work}/evidence/`, with the harness's redacted logs of the suites, as `harness-evidence-suite-<n>` (14 days;
+  a warning, not a failure, when there is none). The files are the suite's own; the one change the harness makes is
+  to replace every secret-named environment value in them, byte for byte, and the record counts the files. Nothing
+  of it goes into the records, and the verdict merges `harness-records-*` only.
+- **Not built.** `lanes: pool:<n>` (a claim pool, which needs a write token) is H13b, `unimplemented` everywhere;
+  `lanes` other than 1 on any run that starts a node is `unimplemented`.
+
+[`examples/ratchet/`](../examples/ratchet/) is the worked example: a manifest, the run spec and the caller.
 
 ## Fixtures
 
