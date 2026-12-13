@@ -18,7 +18,7 @@ on:
   schedule: [{cron: "30 3 * * *"}]
 jobs:
   qa:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.7.2
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.8.0
     # contents: read is all the harness asks for. A scene or dial across runners needs no secret: its mailbox is the
     # run's own artifacts (docs/cross-runner.md). HARNESS_RENDEZVOUS_TOKEN is an optional fallback and is not passed
     # here.
