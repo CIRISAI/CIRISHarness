@@ -512,6 +512,8 @@ class LegRun:
         comps = comp.from_env()
         if comps is not None:
             doc["components"] = comps
+        if hc.bundle_named() is not None:
+            doc["cards_bundle"] = hc.bundle_named()
         if self.req.arm:
             doc.update(arm=self.req.arm, leg=self.req.name or f"{self.leg.platform}-{self.req.arm}",
                        client=self.req.client, variant=self.req.variant, seed=self.req.seed)
@@ -1102,6 +1104,8 @@ def _write(records: Path, platform: str, verdict: str, why: str, extra: Optional
     comps = comp.from_env()
     if comps is not None:
         doc["components"] = comps
+    if hc.bundle_named() is not None:
+        doc["cards_bundle"] = hc.bundle_named()
     doc.setdefault("board", f"{platform}: {verdict.upper()} · {why}")
     records.mkdir(parents=True, exist_ok=True)
     (records / f"platform-{platform}.json").write_text(json.dumps(doc, indent=1, sort_keys=True, default=str) + "\n",

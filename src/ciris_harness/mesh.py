@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from ciris_harness import capped
+from ciris_harness import cards_bundle as cb
 from ciris_harness import components as comp
 from ciris_harness import fixture as fxm
 from ciris_harness import harness_config as hc
@@ -80,6 +81,9 @@ def _record(kind: str, verdict: str, why: Optional[str], extra: dict) -> dict:
     comps = comp.from_env()
     if comps is not None:
         doc["components"] = comps
+    bundle = hc.bundle_named()
+    if bundle is not None:
+        doc["cards_bundle"] = bundle
     doc.update(extra)
     return doc
 
@@ -93,6 +97,8 @@ def gate(target: str = "", cfg: Optional[hc.HarnessConfig] = None) -> Optional[d
     j = cp.Journey(cfg=cfg)
     r = cp.check_exits(j)
     extra: dict = {"problems": r.problems, "reached": r.reached}
+    if cfg.cards_bundle:
+        extra["cards_bundle"] = hc.bundle_named(cfg)
     if r.problems:
         return _record("gate", "fail", "; ".join(r.problems[:5]), extra)
     if target and target in j.ov.destinations:
@@ -351,6 +357,8 @@ def gate_row(spec: dict, root: Path, env: dict, place: str, values: dict, secret
     try:
         try:
             manifest_gate = hc.HarnessConfig.resolve(cwd=root, env=dict(env)).log_gate
+        except cb.BundleError as e:       # never a skipped gate because the card bundle could not be taken
+            return {"name": lg.NAME, "verdict": "error", "detail": str(e), "place": place}
         except hc.HarnessError:
             manifest_gate = None
         gate = lg.for_run(manifest_gate, spec, root)
@@ -409,6 +417,8 @@ def run_case(case: dict, spec: dict, chunk: dict, clock: capped.MeshClock, work:
     try:
         cfg = hc.HarnessConfig.resolve(cwd=root, env=dict(env))
         manifest_red = cfg.known_red
+    except cb.BundleError as e:           # never a run without its known-red marks because the bundle failed
+        return {**out, "verdict": "error", "failure": f"BundleError: {e}"}
     except hc.HarnessError:
         manifest_red = None
     try:

@@ -101,15 +101,19 @@ def take(fx: dict, home: Path, fetcher: Optional[Callable] = None) -> dict:
     return {"kind": "url", "url": fx["url"], "sha256": got, "bytes": len(data), **out}
 
 
-def safe_extract(data: bytes, home: Path) -> dict:
-    """Every entry checked first, then written: plain files and directories inside `home` only."""
+def safe_extract(data: bytes, home: Path, what: str = "fixture", max_entries: Optional[int] = None,
+                 max_bytes: Optional[int] = None) -> dict:
+    """Every entry checked first, then written: plain files and directories inside `home` only. `what` names the
+    archive in a refusal (a fixture; the card bundle, cards_bundle.py, with its own caps; the fixture's by default)."""
+    max_entries = MAX_ENTRIES if max_entries is None else max_entries
+    max_bytes = EXTRACT_MAX_BYTES if max_bytes is None else max_bytes
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as e:
-        raise FixtureError(f"the fixture is not a zip ({e})") from None
+        raise FixtureError(f"the {what} is not a zip ({e})") from None
     infos = z.infolist()
-    if len(infos) > MAX_ENTRIES:
-        raise FixtureError(f"the fixture has {len(infos)} entries, more than {MAX_ENTRIES}")
+    if len(infos) > max_entries:
+        raise FixtureError(f"the {what} has {len(infos)} entries, more than {max_entries}")
     total = 0
     home = Path(home)
     root = home.resolve()
@@ -117,14 +121,14 @@ def safe_extract(data: bytes, home: Path) -> dict:
         name = i.filename
         parts = Path(name.replace("\\", "/")).parts
         if name.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", name) or ".." in parts:
-            raise FixtureError(f"the fixture entry {name!r} leaves the home")
+            raise FixtureError(f"the {what} entry {name!r} leaves the home")
         if stat.S_ISLNK(i.external_attr >> 16):
-            raise FixtureError(f"the fixture entry {name!r} is a symlink")
+            raise FixtureError(f"the {what} entry {name!r} is a symlink")
         if not (root / name).resolve().is_relative_to(root) and (root / name).resolve() != root:
-            raise FixtureError(f"the fixture entry {name!r} leaves the home")
+            raise FixtureError(f"the {what} entry {name!r} leaves the home")
         total += i.file_size
-        if total > EXTRACT_MAX_BYTES:
-            raise FixtureError(f"the fixture unpacks to more than {EXTRACT_MAX_BYTES} bytes")
+        if total > max_bytes:
+            raise FixtureError(f"the {what} unpacks to more than {max_bytes} bytes")
     home.mkdir(parents=True, exist_ok=True)
     manifest = None
     files = 0
