@@ -35,6 +35,9 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   - The hold and the wait stop at the mesh deadline. For that the leg now passes `--spec`, `--device` and
     `--clip-limit-s` to the first run of a spec with cycles also when nothing is captured, with `--capture none`.
   - `examples/agent/sleep_resume.yaml` is the agent's spec. docs/platform-legs.md has the contract.
+
+## 0.8.0 (2026-12-13)
+
 - A run across runners needs no token. The mailbox of a dial or scene across runners is now the
   run's own artifacts, written and read by the running process with the credential every job already holds for
   them (the one actions/upload-artifact uses). No secret, nothing a person creates or rotates, and a caller grants
