@@ -6,7 +6,7 @@ what a leg reports about the stills its first run took.
 WHAT EACH VALUE TAKES. `stills`: the run spec's `stills` (stills.py), on every platform leg, through the device's
 `Screen.screenshot` or the host's `still` part. `clips`: a clip per device through the host's `record` part
 (`Clips`, below), each verified against the window the engine timed (`probe_clip`, `clip_problem`); a run spec's
-`pace: {step_s}` is held after each step of a filmed run (`Pace`). `marketing`: a scene (mode `scene`, scene.py) with its stills and its clips together; resolve
+`pace: {step_s}` is held after each step the person takes in a filmed run (`Pace`, `held_after`). `marketing`: a scene (mode `scene`, scene.py) with its stills and its clips together; resolve
 refuses it in any other mode. Every capture leaves, in the leg's capture directory, the cut list (`cuts.json`, and
 `cuts.csv` for an editor) and a contact sheet (`contact.html`). Editing is not the harness's job.
 
@@ -364,9 +364,24 @@ def run_pace(spec: Optional[dict], value: Optional[str]) -> Optional[dict]:
     return {"step_s": step_s, "held": True, "why": ""}
 
 
+def held_after(step) -> bool:
+    """Is the pace held after this step? After a step the person takes (a press, a pick, a type; in a scene also
+    what the engine does in the person's place: a navigation, a read), and never after a step of the app's own or
+    an answer of the node (card_plan.OWN).
+
+    The app runs its own chain in real time whatever the engine does. A hold between two of its steps lets it
+    finish and leave the screen while the engine stands still, and the engine then looks for a screen that is
+    gone: the first paced run on real apps failed its last step on all five platforms that way (CIRISClient run
+    49151365763, 13 holds inside a chain the app ran in a few seconds). The chain is filmed at its real speed,
+    which is also what a viewer should see."""
+    from ciris_harness import card_plan as cp  # noqa: PLC0415
+    return getattr(step, "kind", None) not in cp.OWN
+
+
 class Pace:
-    """A filmed run's `after_step` hold: `step_s` seconds after each step, cut short at the mesh deadline
-    (`deadline`, a monotonic time) and never past it, as a scene's holds are (scene.Director)."""
+    """A filmed run's `after_step` hold: `step_s` seconds after each step the person takes (`held_after`), cut
+    short at the mesh deadline (`deadline`, a monotonic time) and never past it, as a scene's holds are
+    (scene.Director)."""
 
     def __init__(self, step_s: float, deadline: Optional[float] = None, sleep: Optional[Callable] = None,
                  now: Optional[Callable] = None):
@@ -375,6 +390,8 @@ class Pace:
         self.holds, self.held_s = 0, 0.0
 
     def after_step(self, step=None) -> None:
+        if not held_after(step):
+            return
         s = self.step_s
         if self.deadline is not None:
             s = min(s, max(0.0, self.deadline - self.now()))

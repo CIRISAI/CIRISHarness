@@ -49,7 +49,8 @@ it is the input's, else the spec's, else `local`. A platform leg's node is start
 the engine hands no reach: with legs, `reach` is what was asked (or empty), and `reach_why` says no leg reads it.
 
 A PACED RUN (mode `run`, capture `clips`, `pace: {step_s}` in the spec) is planned here from the cards, to count
-its holds: one whose holds alone reach the mesh's minutes, or the first run's own limit on a leg, is refused by name.
+its holds. A hold follows a step the person takes, never the app's own or the node's, and only those are counted.
+One whose holds alone reach the mesh's minutes, or the first run's own limit on a leg, is refused by name.
 
 FACTS (facts.py). Resolve plans before any app exists, so it plans with the spec's answers and the cards' defaults.
 A host's `facts` part can change the plan on a leg. Resolve does not import the adapters, so it cannot tell whether
@@ -495,10 +496,18 @@ FACTS_NOTE = ("this plan is made with the spec's answers and the cards' defaults
 def card_run_steps(cfg) -> Callable:
     """The default count of a run's planned steps: the consumer's cards, through first_run.planned_steps, with the
     answers the spec gives a leg's device when it gives any. Looked up only when a paced run asks."""
-    def count(target: str, answers: Optional[dict] = None) -> int:
+    def count(target: str, answers: Optional[dict] = None) -> tuple:
         from ciris_harness import first_run  # noqa: PLC0415
-        return first_run.planned_steps(cfg, target, answers=answers)
+        return first_run.planned_counts(cfg, target, answers=answers)
     return count
+
+
+def _counts(v) -> tuple:
+    """(steps, held) from what a step counter answers: the pair, or one number from a counter that cannot tell
+    which steps hold (every step is then counted as held, the longer estimate)."""
+    if isinstance(v, (tuple, list)):
+        return int(v[0]), int(v[1])
+    return int(v), int(v)
 
 
 def leg_answers(spec: dict, legs: list) -> dict:
@@ -540,17 +549,20 @@ def pace_checks(inputs: dict, spec: dict, legs: list, minutes: int, run_steps) -
         by_leg = leg_answers(spec, legs)
         given = list({json.dumps(a, sort_keys=True, default=str): a for a in by_leg.values()}.values())
         plain = len(by_leg) < len(legs)                        # a leg with no answers of its own plans by default
-        n = max(([int(run_steps(target))] if plain else []) + [int(run_steps(target, a)) for a in given])
+        plans = ([_counts(run_steps(target))] if plain else []) + [_counts(run_steps(target, a)) for a in given]
+        n, held = max(p[0] for p in plans), max(p[1] for p in plans)
     except cp.PlanError as e:
         raise ResolveFailure(f"pace: a paced run's holds are counted from its plan, and the cards cannot plan "
                              f"{target!r}: {e}") from None
-    holds = round(n * step_s, 3)
+    # a hold follows a step the person takes, never the app's own or the node's (capture.held_after)
+    holds = round(held * step_s, 3)
     for limit, name in ((minutes * 60, f"the mesh's {minutes} min"),
                         (pl.FIRST_RUN_LIMIT_S, f"the first run's limit on a leg ({pl.FIRST_RUN_LIMIT_S // 60} min)")):
         if holds >= limit:
-            raise ResolveFailure(f"pace: the run to {target} plans {n} steps, and {step_s:g} s held after each is "
-                                 f"{holds:.0f} s of holds alone, not less than {name}")
-    return {**said, "steps": n, "holds_s": holds}
+            raise ResolveFailure(f"pace: the run to {target} plans {n} steps, {held} of them the person's, and "
+                                 f"{step_s:g} s held after each of those is {holds:.0f} s of holds alone, not less "
+                                 f"than {name}")
+    return {**said, "steps": n, "held_steps": held, "holds_s": holds}
 
 
 def cycle_checks(inputs: dict, spec: dict, legs: list, minutes: int, pace: Optional[dict]) -> Optional[dict]:
@@ -913,8 +925,9 @@ def summary(out: dict) -> str:
                      + "; ".join(sc_["beats"]))
     p = out.get("pace")
     if p and p["held"]:
-        lines.append(f"- pace: {p['step_s']:g} s held after each step"
-                     + (f"; {p['steps']} planned steps hold {p['holds_s']:.0f} s" if "steps" in p else ""))
+        lines.append(f"- pace: {p['step_s']:g} s held after each step the person takes"
+                     + (f"; {p['held_steps']} of {p['steps']} planned steps hold {p['holds_s']:.0f} s (none after "
+                        "the app's own steps or the node's answers)" if "steps" in p else ""))
     elif p:
         lines.append(f"- pace: not held ({p['why']})")
     elif out["mode"] == "run" and "clips" in cap.parts(out["capture"]) and out["platform"]:
