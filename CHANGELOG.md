@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.8.0 (2026-12-13)
 
 - A run across runners needs no token. The mailbox of a dial or scene across runners is now the
   run's own artifacts, written and read by the running process with the credential every job already holds for
