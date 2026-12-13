@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## 0.7.0 (2026-12-12)
+## 0.7.1 (2026-12-12)
 
 - A network no-node suite (H13 case c): mode `suite`, `server: none`, no topology and `reach: canonical`, as inputs.
   The suite's agents are nodes that dial the canonical; the run starts none of its own. It takes the repository's
@@ -12,6 +12,9 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   the canonical, for how long, from how many runners. `resolve` refuses a mismatch between the group and the plan
   both ways: a private no-node suite (a group of its own) whose reach is not `local`, and a network suite whose spec
   says another reach. A suite's record names its `identity_ttl_s`. examples/ratchet/ is now a network suite.
+
+## 0.7.0 (2026-12-12)
+
 - Static lanes for a suite run that starts no node (H13; lanes.py, docs/mesh-job.md "Lanes"): `mode: suite`,
   `server: none` and no `topology`, as workflow inputs, take a concurrency group of the run's own (CIRISHarness#23),
   are capped at 330 minutes (`capped.SUITE_CAP_MINUTES`; the mesh cap of 60 is unchanged) and run on `lanes: <n>`
