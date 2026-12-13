@@ -120,6 +120,8 @@ def test_a_variant_alone_keeps_arm_a_s_client_and_a_seed_is_drawn_once(consumer)
 
 def test_a_commit_arm_is_checked_out_beside_the_consumer(consumer):
     out = go(consumer, ab="sha:abcdef1", platforms="linux")
+    # one platform, two legs: the plan used to say reach `local` by counting the platforms, and no leg read it
+    assert out["reach"] == "" and "hands it no reach" in out["reach_why"]
     b = out["platform"][1]
     assert b["client_checkout"] == {"repository": "CIRISAI/CIRISClient", "ref": ("abcdef1" * 40)[:40]}
     assert "client_checkout" not in out["platform"][0]

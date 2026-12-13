@@ -14,7 +14,7 @@ The harness ships no media of its own.
 |---|---|---|
 | `none` | Nothing. | |
 | `stills` | The run spec's `stills`, one picture per named moment. | Modes `run` and `scene`, on platform legs. |
-| `clips` | One video per device, from the first step to the last. | Modes `run` and `scene`, on platform legs. |
+| `clips` | One video per device, from the first step to the last, each checked by a probe. A run is paced for it when its spec says so. | Modes `run` and `scene`, on platform legs. |
 | `marketing` | A scene's stills and clips together. | Mode `scene` only. Resolve refuses it in any other mode. |
 
 Every capture also leaves a cut list and a contact sheet (below).
@@ -381,7 +381,7 @@ Resolve plans the scene from your cards before any node starts. It refuses, by n
 ### Pace, content, media, display names
 
 - **Pace.** `step_s` is held after every step and `beat_s` after every beat, each at most 30 seconds. Holds stop at
-  the mesh deadline.
+  the mesh deadline. A run that films can set `step_s` too ([Pacing a filmed run](#pacing-a-filmed-run)).
 - **Content** maps a text the cards type to the words typed, on every device. A device's own `texts` win. At most
   2,000 characters each, and no control characters except a newline.
 - **Media** is fetched by URL (https only) and checked by sha256 before the mesh clock starts. On a platform leg
@@ -416,21 +416,133 @@ The host registers a `record` part:
 ```python
 def record(device: str, screen, path: str):
     ...                       # start recording this device's screen to `path`
-    return recording          # recording.stop() -> True once the file is written
+    return recording          # only once the device is really recording
+
+class Recording:
+    notes: list[str]          # optional: why it declined, that it began late
+    def stop(self) -> bool:   # True once the file at `path` is complete
+        ...
 ```
 
-The engine:
+### The `record` contract
 
-- starts every clip before the first step, after display names and media;
-- stops it after the last step, or at the time left on the mesh clock, whichever comes first. A clip never outlives
-  the mesh;
-- caps each clip at 500 MB. A larger clip is an `error`, and the file is deleted rather than uploaded;
-- writes `clips/manifest.json`: per device the file, sha256, bytes, duration, display name, and what stopped it.
-  The duration comes from `ffprobe` when that program is on the runner, and from the engine's own clock otherwise.
-  The manifest says which.
+- **`record` returns once the device is recording.** The engine marks the clip's start when the part returns and
+  drives the first step next. A part that returns when its recorder process has started, and not when frames are
+  being written, films a run that has already begun. On a phone the gap is a second or more. Wait for the
+  recorder's own sign: `adb shell pidof screenrecord` answering, `simctl io recordVideo` printing "Recording
+  started".
+- **`stop()` returns `True` once the file is complete.** Stop the recorder the way it expects (an interrupt, not a
+  kill), wait for it to exit, and pull the file to `path` before returning. `False` means the recorder declined:
+  the clip is an `error`.
+- **`notes` is optional.** If the recording has a `notes` attribute that is a list of strings, the engine reads
+  it after `stop()`. On a clip that is not a pass the notes follow the engine's own sentence in `why`: "the
+  recorder declined (stop returned false); the recorder says: no ffmpeg on this runner". On every clip they are in
+  the manifest's `notes`, so a recorder that began late can say so on a pass. At most 8 notes of 300 characters
+  each are kept, and 600 characters of them in a `why`. A `notes` of any other shape is ignored and never costs
+  the clip.
+
+### What the engine does
+
+- It starts every clip before the first step, after display names and media.
+- It stops it after the last step, or at the time left on the mesh clock, whichever comes first. A clip never
+  outlives the mesh.
+- It caps each clip at 500 MB. A larger clip is an `error`, and the file is deleted rather than uploaded.
+- It reads each clip with a probe and compares it with the window it timed (below).
+- It writes `clips/manifest.json`.
 
 A device with no recorder is `unimplemented`, by name. A recorder that fails to start, fails to stop, declines, or
 writes nothing is an `error`. Clips are uploaded as `harness-clips-<leg>`, apart from the stills.
+
+### A clip is verified
+
+A file that exists is not footage. On the first real filming run the iOS clip was one frame, 0.07 seconds long,
+for a 74 second recording, and the manifest said `pass`. So the engine reads each clip's own duration and frame
+count and compares them with the **window**: the time between the clip's start and its stop on the engine's clock.
+
+The probe is the first of these the runner has:
+
+1. `ffprobe` on the `PATH`;
+2. the `ffmpeg` named by the environment variable `HARNESS_FFMPEG`, for a host that installs a static binary;
+3. `ffmpeg` on the `PATH`.
+
+With `ffmpeg` the engine runs `ffmpeg -i <clip> -map 0:v -f null -` and reads the duration and the last `frame=`
+count from what it prints. `HARNESS_FFMPEG` is the only variable read. The engine has no general way to name host
+tools, so it does not read a consumer's own variable (CIRISClient's is `CIRIS_FFMPEG`): export
+`HARNESS_FFMPEG="$CIRIS_FFMPEG"` in the leg's setup. A `HARNESS_FFMPEG` that names nothing runnable is said in the
+manifest, not used and not dropped silently.
+
+A clip the probe read is an `error` when:
+
+- it has fewer than 5 frames; or
+- its window is at least 10 seconds and the clip lasts less than 20% of it.
+
+The `why` gives both numbers and the likely cause: "the clip has 1 frame(s) and lasts 0.07 s by its own timeline,
+for a recording window of 74.06 s; fewer than 5 frames is not footage. Likely cause: the recording began late or
+the screen stood still: a device recorder writes a frame only when the display changes". The file is kept, to be
+looked at.
+
+**A clip shorter than its window is normal.** A device recorder writes a frame only when the display changes, so
+a screen that stands still at the end of a run adds nothing to the clip. That is why the line is as low as 20%, and
+why a short window is not compared at all. The rule catches a clip that is nearly empty. It does not say a clip
+that passes shows every step: watch it, or read the cut list against it.
+
+A clip the probe could not read at all (no duration and no frames) is an `error` too, with the probe's own last
+line. The usual cause is a recorder killed before it finished writing the file.
+
+A clip is **not verified**, and keeps its status, when:
+
+- the runner has no `ffprobe` and no `ffmpeg`;
+- the probe could not be started, or did not finish in 120 seconds;
+- the probe gave a duration and no frame count. The duration rule is still applied.
+
+The manifest then says `verified: false` and why, and the leg's `clips` row says "1 of 1 clip(s), not verified (no
+ffprobe or ffmpeg on this runner)". A verified leg's row says "1 of 1 clip(s), verified by ffmpeg".
+
+The manifest, per clip:
+
+| member | value |
+|---|---|
+| `file`, `sha256`, `bytes` | the clip |
+| `window_s` | seconds from the clip's start to its stop, on the engine's clock |
+| `clip_duration_s` | the clip's own duration from the probe, or `null` |
+| `frames` | the clip's frame count from the probe, or `null` |
+| `verified` | `true` when a probe read the clip's frames and the rule held; else `false` |
+| `verified_by` | `ffprobe`, `ffmpeg`, or `null` with no probe |
+| `verified_why` | why it is not verified, else `""` |
+| `notes` | the recorder's notes, `[]` when it gave none |
+| `duration_s`, `duration_from` | as before: the clip's own duration when a probe gave one (`ffprobe` or `ffmpeg`), else the window (`engine clock`) |
+| `status`, `why`, `stopped_by`, `display_name`, `device` | as before |
+
+### Pacing a filmed run
+
+Mode `run` drives at machine speed. The first filming run drove 21 steps in 4.8 seconds, and its one correct clip
+cannot be watched. **An unpaced filmed run is a record of the run, not footage.** To film something a person can
+follow, give the run spec a pace:
+
+```yaml
+harness_run: 1
+run: first_run_film
+capture: clips
+devices:
+  app: {destination: new_id}
+pace: {step_s: 1.5}            # seconds held after each step, 0 to 30
+```
+
+- The pace is the spec's. There is no workflow input for it.
+- It is held only when the run films (`capture: clips`). A run that takes stills, or nothing, is not slowed, and
+  its record says so: `pace: {held: false, why: ...}`.
+- Holds stop at the mesh deadline, as a scene's do.
+- `beat_s` is a scene's. In a `run:` or `dial:` spec it is refused by name.
+- Resolve plans the run from your cards to count its steps. It refuses, by name, a paced run whose holds alone
+  reach the mesh's minutes, or the 30 minutes a leg gives its first run. The count is the longer of the plans for
+  the two card modes (`node`, `agent`), because the leg's mode is its build's. It also refuses a paced run the
+  cards cannot plan, because its holds cannot be counted.
+- The resolve summary states the pace and the holds: "pace: 1.5 s held after each step; 21 planned steps hold 32 s".
+  For a filmed run with no pace it says the clip is a record, not footage.
+- The run record has `pace: {step_s, held, why, holds, held_s}`.
+
+A pace holds the screen after each step. It does not make a step itself slower: a transition the app draws in 200
+milliseconds still takes 200 milliseconds.
 
 ## The cut list and the contact sheet
 
@@ -456,7 +568,8 @@ built. What the footage still needs is on the consumer's side:
 - the app applying a display name in test mode (the `display_name` part);
 - the app reading `CIRIS_VARIANT_*`, and switches for ground and locale;
 - the ring un-muted, and keyframes in the app at scene cuts;
-- the recorders themselves (`adb screenrecord`, `simctl io recordVideo`, a desktop capture) behind `record`.
+- the recorders themselves (`adb screenrecord`, `simctl io recordVideo`, a desktop capture) behind `record`, kept
+  to [the `record` contract](#the-record-contract).
 
 Titles, music and the edit are not the harness's job.
 
@@ -471,19 +584,50 @@ harness_ports.register(
     screen=...,                                  # as today
     still=lambda device, screen, path: bool,     # a still of a Screen without screenshot()
     quiet=lambda device, screen: restore,        # hold the app still for a still's frames; restore() undoes it
-    record=lambda device, screen, path: rec,     # rec.stop() -> bool
+    record=lambda device, screen, path: rec,     # returns once the device is recording; rec.stop() -> bool
     display_name=lambda device, screen, name: bool,
     platform=...,                                # as today
 )
 ```
 
+`record` has a contract, in full under [Clips](#the-record-contract):
+
+- it returns once the device is really recording, not when its recorder process has started;
+- `rec.stop()` returns `True` once the file is complete;
+- `rec.notes`, optional, is a list of strings the engine carries into the manifest.
+
+To have clips verified on a runner without `ffprobe`, the host's setup puts an `ffmpeg` there and exports its path
+as `HARNESS_FFMPEG`.
+
 ## Proven by tests, and proven only against fakes
 
-The tests drive every rule above with fakes: a fake host, fake legs and subprocesses, fake recorders, a fake image
-library, fake media fetches and a fake card planner. These parts have not run against a real app yet:
+The tests drive every rule above with fakes: a fake host, fake legs and subprocesses, fake recorders, a fake clip
+probe, a fake image library, fake media fetches and a fake card planner.
 
-- the real `still`, `record`, `display_name` and `quiet` parts (CIRISClient's host adapter). No host registers
-  `quiet` yet;
+**Filming has run on real apps once.** CIRISClient filmed its first run to `new_id` on five platforms at harness
+v0.5.1 (`capture: clips`, mode `run`):
+<https://github.com/CIRISAI/CIRISClient/actions/runs/49129619161>. What it showed:
+
+- **Android:** a real clip of the run. It is correct and cannot be watched: 21 steps in 4.8 seconds.
+- **Linux, Windows, macOS:** no clip. Each recorder declined because the runner had no `ffmpeg`, and the manifest
+  did not carry that reason. The consumer has since installed one.
+- **iOS:** a clip of one frame, 0.07 seconds, for a 74 second recording. The manifest said `pass`. The recorder
+  returned before the simulator was recording. The consumer now waits for `simctl`'s "Recording started".
+
+Verification, the recorder's notes and the pace were built from that run (CIRISHarness#38). None of the three has
+run on a real runner yet:
+
+- the probe on a device's clip. Both sets of arguments were run by hand once, on a Mac, with `ffmpeg` 9.0 and
+  `ffprobe` 9.1, over a test pattern `ffmpeg` generated, a two-frame clip and a file that is not a video. What
+  they printed is kept in the tests as text, beside two lines of `ffmpeg` output from a device's clip, and the
+  parsers are tested on it. No test runs `ffmpeg` or `ffprobe`, and neither has read a clip on a runner;
+- whether 5 frames and 20% sit in the right place. They are chosen from one run, not measured across platforms;
+- a paced run on a device, and how its clip reads;
+- a recorder that sets `notes`. CIRISClient's recorders had notes on that run; the engine did not read them then.
+
+These parts have not run against a real app at all:
+
+- the real `still`, `display_name` and `quiet` parts (CIRISClient's host adapter). No host registers `quiet` yet;
 - an arm B client built from `HARNESS_CLIENT_TREE` on a runner;
 - the noise floor, the masks and `beyond_noise` on real screenshots. Every frame, floor and mask in the tests is a
   fake screen read by a fake image library that answers the calls Pillow does. One test runs the masked figure on

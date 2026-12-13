@@ -11,6 +11,7 @@
       - {name: add_code_shown, device: a, after: 7}     # after step 7, or `end`
       - {name: done, device: a, mask: [{x: 0, y: 0, w: 1, h: 0.04, why: "the status bar's clock"}]}
     stills_floor: {frames: 2, interval_s: 0.4}          # the frames of each still (stills.py); frames: 1 is one
+    pace: {step_s: 1.5}                                 # held after each step of a filmed run (capture: clips)
     schedule: []
 
 Validated strictly, like the manifest: an unknown key, a key of the wrong shape, or a still naming a device the spec
@@ -26,6 +27,11 @@ label that marks a device as a CI device on the network (`qa-<run>-<platform>-<d
 not changed by it. The name is validated here and written into the run record and the stills manifest. A run that
 drives the device applies it through the host's optional `display_name` part (capture.apply_display_names); before
 the run, and without the part, `display_names()` reports it `unimplemented` with that reason.
+
+PACE. `pace: {step_s}` is seconds held after each step, 0 to 30 (scene.PACE_MAX_S). A scene holds it always, and
+`beat_s` after each beat. A `run:` holds `step_s` only when it films (capture `clips`, capture.run_pace): mode `run`
+drives at machine speed, and an unpaced clip of it is over in seconds. `beat_s` outside a scene is refused by name:
+nothing but a scene has beats.
 """
 
 from __future__ import annotations
@@ -143,6 +149,9 @@ def validate(doc, where: str = "run spec") -> dict:
         scene.validate(doc, where)
     except scene.SceneError as e:
         raise SpecError(str(e)) from None
+    if "scene" not in doc and "beat_s" in (doc.get("pace") or {}):
+        raise SpecError(f"{where}: pace.beat_s is a scene's (held after each beat), and a `{names[0]}:` spec has no "
+                        "beats; outside a scene `pace` is {step_s}")
     from ciris_harness import crossdial  # noqa: PLC0415
     try:
         crossdial.validate(doc, where)

@@ -25,7 +25,8 @@ scenarios, its topologies and its build commands. The harness holds only the eng
 - **Tests your own commit.** A pull request can build its own server and test that, not the last release.
 - **Rehearses upgrades.** It boots an old version's data with the new version and checks what survived.
 - **Photographs, films and compares.** Stills and clips of the real app on every platform, scripted scenes, and
-  two clients run side by side on one page. See [docs/capture-and-ab.md](docs/capture-and-ab.md).
+  two clients run side by side on one page. A clip is checked for frames and length before it passes, and a filmed
+  run can be paced so it can be watched. See [docs/capture-and-ab.md](docs/capture-and-ab.md).
 - **Records every run.** The record names the engine version, every component's exact identity and the seed, so a
   run can be replayed and two runs can be compared.
 
@@ -273,7 +274,8 @@ on its own. A scene or dial across runners without the secret `HARNESS_RENDEZVOU
 it.
 Capture is taken on platform legs only: `capture` on a run with no legs, or in a mode with no card steps, ends
 `unimplemented`. A display name, a still or a clip needs the host's part for it; without the part it is
-`unimplemented`, by name.
+`unimplemented`, by name. A clip is verified only where the runner has `ffprobe` or `ffmpeg` (or the host names one
+in `HARNESS_FFMPEG`); elsewhere it keeps its status and the manifest says `verified: false`.
 
 ## The harness and the status quo
 

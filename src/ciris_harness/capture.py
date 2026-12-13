@@ -5,7 +5,8 @@ what a leg reports about the stills its first run took.
 
 WHAT EACH VALUE TAKES. `stills`: the run spec's `stills` (stills.py), on every platform leg, through the device's
 `Screen.screenshot` or the host's `still` part. `clips`: a clip per device through the host's `record` part
-(`Clips`, below). `marketing`: a scene (mode `scene`, scene.py) with its stills and its clips together; resolve
+(`Clips`, below), each verified against the window the engine timed (`probe_clip`, `clip_problem`); a run spec's
+`pace: {step_s}` is held after each step of a filmed run (`Pace`). `marketing`: a scene (mode `scene`, scene.py) with its stills and its clips together; resolve
 refuses it in any other mode. Every capture leaves, in the leg's capture directory, the cut list (`cuts.json`, and
 `cuts.csv` for an editor) and a contact sheet (`contact.html`). Editing is not the harness's job.
 
@@ -22,8 +23,11 @@ should have written a manifest and did not is an `error`, by name.
 from __future__ import annotations
 
 import json
+import os
+import re
+import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from ciris_harness import stills
 
@@ -183,20 +187,204 @@ CLIP_NO_PART = ("the host registers no `record` part (harness_ports.register(rec
                 "device")
 
 
-def _probe_duration(path: Path) -> Optional[float]:
-    """The clip's own duration from `ffprobe`, when that executable is on PATH (argv, no shell); else None."""
+#: A host names its ffmpeg here when the runner's PATH has none (a static binary a setup step put down). This is the
+#: one variable the probe reads: the engine has no general table of host tool paths, so it reads no consumer's name.
+FFMPEG_ENV = "HARNESS_FFMPEG"
+#: A clip with fewer frames than this is not footage.
+CLIP_MIN_FRAMES = 5
+#: A clip's own duration is compared with the window only when the window is at least this long, and it must then
+#: last at least CLIP_MIN_SHARE of it. The share is generous on purpose: a device recorder writes a frame only when
+#: the display changes, so a still tail is dropped and a correct clip is often shorter than its window.
+CLIP_WINDOW_MIN_S = 10.0
+CLIP_MIN_SHARE = 0.2
+CLIP_LIKELY_CAUSE = ("the recording began late or the screen stood still: a device recorder writes a frame only "
+                     "when the display changes")
+NO_PROBE = "no ffprobe or ffmpeg on this runner"
+#: The most one probe may take. It reads the whole clip, so a clip near the size cap can reach it; the clip is then
+#: not verified, and says so.
+PROBE_TIMEOUT_S = 120
+#: A recorder's notes: at most this many, each cut to this length, and this much of them in a clip's `why`.
+NOTES_MAX = 8
+NOTE_MAX_CHARS = 300
+NOTES_WHY_MAX_CHARS = 600
+
+_FFMPEG_DURATION = re.compile(r"Duration:\s*(\d+):(\d{1,2}):(\d{1,2}(?:\.\d+)?)")
+_FFMPEG_FRAME = re.compile(r"\bframe=\s*(\d+)")
+
+
+def _which(name: str) -> Optional[str]:
     import shutil  # noqa: PLC0415
-    import subprocess  # noqa: PLC0415
-    exe = shutil.which("ffprobe")
-    if not exe:
-        return None
+    return shutil.which(name)
+
+
+def parse_ffmpeg(stderr: str) -> tuple[Optional[float], Optional[int]]:
+    """(duration in seconds, frames) from what `ffmpeg -i <clip> -map 0:v -f null -` writes to stderr: the input's
+    `Duration: HH:MM:SS.ss` and the last `frame=  N` of the progress lines. Either is None when it is not there
+    (`Duration: N/A`, a file ffmpeg could not open)."""
+    d = _FFMPEG_DURATION.search(stderr or "")
+    duration = round(int(d.group(1)) * 3600 + int(d.group(2)) * 60 + float(d.group(3)), 3) if d else None
+    frames = _FFMPEG_FRAME.findall(stderr or "")
+    return duration, (int(frames[-1]) if frames else None)
+
+
+def parse_ffprobe(stdout: str) -> tuple[Optional[float], Optional[int]]:
+    """(duration in seconds, frames) from ffprobe's `key=value` lines (`nb_read_frames`, `duration`); `N/A` is
+    None."""
+    got: dict = {}
+    for line in (stdout or "").splitlines():
+        k, eq, v = line.strip().partition("=")
+        if eq and k in ("nb_read_frames", "duration") and k not in got:
+            got[k] = v.strip()
     try:
-        out = subprocess.run([exe, "-v", "error", "-show_entries", "format=duration", "-of",
-                              "default=noprint_wrappers=1:nokey=1", str(path)], capture_output=True, text=True,
-                             timeout=30, check=False)
-        return round(float(out.stdout.strip()), 3)
-    except (OSError, ValueError, subprocess.SubprocessError):
+        duration = round(float(got["duration"]), 3)
+    except (KeyError, ValueError):
+        duration = None
+    try:
+        frames = int(got["nb_read_frames"])
+    except (KeyError, ValueError):
+        frames = None
+    return duration, frames
+
+
+def find_probe(env: Optional[dict] = None,
+               which: Optional[Callable] = None) -> tuple[Optional[str], Optional[str], str]:
+    """(kind, executable, note): `ffprobe` on PATH, else the ffmpeg the host names in $HARNESS_FFMPEG, else `ffmpeg`
+    on PATH; (None, None, note) when there is none. A $HARNESS_FFMPEG that names nothing runnable is said in the
+    note, never used and never silently dropped."""
+    env = os.environ if env is None else env
+    which = which or _which
+    exe = which("ffprobe")
+    if exe:
+        return "ffprobe", exe, ""
+    note = ""
+    named = str(env.get(FFMPEG_ENV) or "").strip()
+    if named:
+        exe = which(named)
+        if exe:
+            return "ffmpeg", exe, ""
+        note = f"${FFMPEG_ENV} names {named!r}, which is not a program this runner can run"
+    exe = which("ffmpeg")
+    if exe:
+        return "ffmpeg", exe, note
+    return None, None, note
+
+
+def probe_clip(path: Path, env: Optional[dict] = None, which: Optional[Callable] = None,
+               run: Optional[Callable] = None) -> dict:
+    """What a probe says of a clip: {by, answered, duration_s, frames, why}.
+
+    `by` is `ffprobe`, `ffmpeg`, or None when the runner has neither (`why` then says so). `answered` is False when
+    the program could not be started or did not finish in PROBE_TIMEOUT_S. `duration_s` and `frames` are the
+    clip's own, each None when the program did not give it; `why` then has its exit code and last line. Argv, no
+    shell."""
+    import subprocess  # noqa: PLC0415
+    kind, exe, note = find_probe(env, which)
+    out = {"by": kind, "answered": False, "duration_s": None, "frames": None, "why": ""}
+    if kind is None:
+        return {**out, "why": NO_PROBE + (f" ({note})" if note else "")}
+    if kind == "ffprobe":
+        argv = [exe, "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
+                "stream=nb_read_frames:format=duration", "-of", "default=noprint_wrappers=1", str(path)]
+    else:
+        argv = [exe, "-hide_banner", "-nostdin", "-i", str(path), "-map", "0:v", "-f", "null", "-"]
+    try:
+        done = (run or subprocess.run)(argv, capture_output=True, text=True, errors="replace",
+                                       timeout=PROBE_TIMEOUT_S, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {**out, "why": f"{kind} did not answer ({type(e).__name__}: {str(e)[:200]})"}
+    duration, frames = (parse_ffprobe(done.stdout) if kind == "ffprobe" else parse_ffmpeg(done.stderr))
+    why = ""
+    if frames is None:
+        last = next((x.strip() for x in reversed(str(done.stderr or "").replace("\r", "\n").splitlines())
+                     if x.strip()), "")
+        why = f"{kind} gave no frame count (exit {done.returncode}" + (f": {last[:200]}" if last else "") + ")"
+    return {**out, "answered": True, "duration_s": duration, "frames": frames, "why": why}
+
+
+def clip_problem(window_s: float, duration_s: Optional[float], frames: Optional[int]) -> str:
+    """Why a clip a probe read is not footage, or "". Fewer than CLIP_MIN_FRAMES frames; or, for a window of at
+    least CLIP_WINDOW_MIN_S, a clip lasting less than CLIP_MIN_SHARE of it. A clip that is merely shorter than its
+    window is not a problem. Both numbers are in the text, with the likely cause."""
+    lasts = f"{duration_s:g} s" if duration_s is not None else "an unknown time"
+    if frames is not None and frames < CLIP_MIN_FRAMES:
+        return (f"the clip has {frames} frame(s) and lasts {lasts} by its own timeline, for a recording window of "
+                f"{window_s:g} s; fewer than {CLIP_MIN_FRAMES} frames is not footage. Likely cause: "
+                + CLIP_LIKELY_CAUSE)
+    if duration_s is not None and window_s >= CLIP_WINDOW_MIN_S and duration_s < CLIP_MIN_SHARE * window_s:
+        return (f"the clip lasts {lasts} by its own timeline"
+                + (f" ({frames} frames)" if frames is not None else "")
+                + f", for a recording window of {window_s:g} s: less than {CLIP_MIN_SHARE:.0%} of it. Likely "
+                "cause: " + CLIP_LIKELY_CAUSE)
+    return ""
+
+
+def recorder_notes(recording) -> list[str]:
+    """The notes the host's recording carries: its `notes` attribute when that is a list, the strings in it, each
+    on one line and cut to NOTE_MAX_CHARS, at most NOTES_MAX. Anything else (no attribute, another type, an
+    attribute that raises) is no notes: a strange `notes` never costs a clip."""
+    try:
+        notes = getattr(recording, "notes", None)
+    except Exception:  # noqa: BLE001 — the host's object; whatever its attribute raises, there are no notes
+        return []
+    if not isinstance(notes, list):
+        return []
+    out = []
+    for n in notes:
+        if not isinstance(n, str):
+            continue
+        line = " ".join("".join(ch if ch.isprintable() else " " for ch in n).split())
+        if line:
+            out.append(line[:NOTE_MAX_CHARS])
+        if len(out) == NOTES_MAX:
+            break
+    return out
+
+
+def _with_notes(why: str, notes: list) -> str:
+    """The engine's own sentence, then what the recorder said."""
+    if not notes:
+        return why
+    said = "; ".join(notes)
+    if len(said) > NOTES_WHY_MAX_CHARS:
+        said = said[:NOTES_WHY_MAX_CHARS] + " ..."
+    return f"{why}; the recorder says: {said}"
+
+
+# ─── pace: a filmed run held after each step, so the clip can be watched ─────
+
+def run_pace(spec: Optional[dict], value: Optional[str]) -> Optional[dict]:
+    """A run's pace, from its spec and what it captures: {step_s, held, why}, or None when the spec sets no
+    `pace.step_s` above 0. A run is paced only when it films (`clips`): a hold changes nothing in a still."""
+    step_s = float(((spec or {}).get("pace") or {}).get("step_s") or 0)
+    if step_s <= 0:
         return None
+    if "clips" not in PARTS.get(value or "none", frozenset()):
+        return {"step_s": step_s, "held": False,
+                "why": f"a run is paced only when it films (capture `clips`); this one captures {value or 'none'!r}"}
+    return {"step_s": step_s, "held": True, "why": ""}
+
+
+class Pace:
+    """A filmed run's `after_step` hold: `step_s` seconds after each step, cut short at the mesh deadline
+    (`deadline`, a monotonic time) and never past it, as a scene's holds are (scene.Director)."""
+
+    def __init__(self, step_s: float, deadline: Optional[float] = None, sleep: Optional[Callable] = None,
+                 now: Optional[Callable] = None):
+        self.step_s, self.deadline = float(step_s), deadline
+        self.sleep, self.now = sleep or time.sleep, now or time.monotonic
+        self.holds, self.held_s = 0, 0.0
+
+    def after_step(self, step=None) -> None:
+        s = self.step_s
+        if self.deadline is not None:
+            s = min(s, max(0.0, self.deadline - self.now()))
+        if s > 0:
+            self.sleep(s)
+            self.holds += 1
+            self.held_s = round(self.held_s + s, 3)
+
+    def as_dict(self) -> dict:
+        return {"step_s": self.step_s, "held": True, "why": "", "holds": self.holds, "held_s": self.held_s}
 
 
 class Clips:
@@ -204,15 +392,26 @@ class Clips:
 
         record(device, screen, path) -> a recording; recording.stop() -> bool (True: it wrote the file at path)
 
+    THE CONTRACT. `record` returns once the device is really recording, not when its recorder process has started:
+    the engine marks the clip's start when the part returns and drives the first step next, so a part that returns
+    early films a run that has already begun. `stop()` returns True once the file at `path` is complete. The
+    recording may carry `notes`, a list of strings (why it declined, that it began late): they go into the clip's
+    `why` when it is not a pass, and into its `notes` either way (`recorder_notes`).
+
     The ENGINE owns when a clip starts (before the first step, after the display names and media) and stops (after
     the last step, or at `limit_s`, the time left on the mesh clock: a clip cannot outlive the mesh), the cut list
     (every step's end, every still, the clip's own start and stop, as offsets on one timeline), the manifest
-    (sha256, duration, device, display name) and the size cap. A device with no recorder is `unimplemented` by
-    name; a recorder that raises, declines, or writes nothing is an `error`; a clip over the size cap is an `error`
-    and is deleted, not uploaded."""
+    (sha256, the window, the clip's own duration and frames, device, display name) and the size cap. A device with
+    no recorder is `unimplemented` by name; a recorder that raises, declines, or writes nothing is an `error`; a
+    clip over the size cap is an `error` and is deleted, not uploaded.
+
+    VERIFIED. `probe(path)` (probe_clip) reads the clip's own duration and frames. A clip it read that is not
+    footage (clip_problem), or that it could not read at all, is an `error` saying the numbers. With no probe on
+    the runner, or one that did not answer, raised, or gave no frame count, the clip keeps its status and the
+    manifest says `verified: false` with `verified_why`."""
 
     def __init__(self, out_dir: Path, screens: dict, spec: Optional[dict] = None, limit_s: float = 3600.0,
-                 max_bytes: int = CLIP_MAX_BYTES, part=None, probe=_probe_duration):
+                 max_bytes: int = CLIP_MAX_BYTES, part=None, probe=probe_clip):
         self.out, self.screens, self.spec = Path(out_dir), dict(screens), spec or {}
         self.limit_s, self.max_bytes, self._part, self.probe = float(limit_s), int(max_bytes), part, probe
         self.rows: dict = {}
@@ -239,7 +438,9 @@ class Clips:
         for d, screen in self.screens.items():
             path = self.out / f"{d}.mp4"
             row = {"device": d, "display_name": self._display_name(d), "file": None, "sha256": None, "bytes": None,
-                   "duration_s": None, "duration_from": None, "status": "pass", "why": "", "stopped_by": None}
+                   "duration_s": None, "duration_from": None, "status": "pass", "why": "", "stopped_by": None,
+                   "window_s": None, "clip_duration_s": None, "frames": None, "verified": False,
+                   "verified_by": None, "verified_why": "", "notes": []}
             self.rows[d] = row
             if part is None:
                 row.update(status="unimplemented", why=CLIP_NO_PART)
@@ -275,9 +476,11 @@ class Clips:
                 row["stopped_t"] = self.tl.mark(f"clip {d}", "clip", d, edge="stop")["t"]
                 row["stopped_by"] = why
                 del self.handles[d]
-                if ok is None:
-                    continue
-                self._check(row, path, ok)
+                if ok is not None:
+                    self._check(row, path, ok)
+                row["notes"] = recorder_notes(h)      # read after stop: a recorder says by then what went wrong
+                if row["status"] != "pass":
+                    row["why"] = _with_notes(row["why"], row["notes"])
 
     def _check(self, row: dict, path: Path, ok: bool) -> None:
         if not ok:
@@ -292,13 +495,30 @@ class Clips:
             row.update(status="error", bytes=size,
                        why=f"{size} bytes, over the {self.max_bytes}-byte cap; deleted, not uploaded")
             return
-        engine_s = round(row["stopped_t"] - row["started_t"], 3)
-        probed = self.probe(path) if self.probe else None
-        row.update(file=path.name, sha256=_sha256(path), bytes=size,
-                   duration_s=probed if probed is not None else engine_s,
-                   duration_from="ffprobe" if probed is not None else "engine clock")
+        window = round(row["stopped_t"] - row["started_t"], 3)
+        try:
+            p = (self.probe(path) if self.probe else None) or {"by": None, "why": NO_PROBE}
+        except Exception as e:  # noqa: BLE001 — recorded: the clip is not verified and says why; the manifest is written
+            p = {"by": None, "why": f"the probe raised {type(e).__name__}: {str(e)[:200]}"}
+        by, own, frames = p.get("by"), p.get("duration_s"), p.get("frames")
+        row.update(file=path.name, sha256=_sha256(path), bytes=size, window_s=window, clip_duration_s=own,
+                   frames=frames, duration_s=own if own is not None else window,
+                   duration_from=by if own is not None else "engine clock", verified_by=by)
         if row["stopped_by"] == "limit":
             row["why"] = f"stopped at the mesh clock's limit ({self.limit_s:.0f} s)"
+        if by is None or not p.get("answered"):        # no probe, or one that never answered: nothing is known
+            row["verified_why"] = p.get("why") or NO_PROBE
+            return
+        problem = clip_problem(window, own, frames)
+        if not problem and own is None and frames is None:
+            problem = (f"{by} could not read the clip ({p.get('why')}), recorded over a window of {window:g} s; "
+                       "the file is likely incomplete: the recorder was stopped before it finished writing")
+        if problem:
+            row.update(status="error", why=problem, verified_why=problem)
+        elif frames is None:
+            row["verified_why"] = p.get("why") or f"{by} gave no frame count"
+        else:
+            row["verified"] = True
 
     def stop(self, tl: Optional[Timeline] = None) -> dict:
         """Stop every clip still running (the run ended) and write the manifest. Returns it."""
@@ -335,10 +555,19 @@ def clips_row(manifest_path: Path, run_verdict: str) -> dict:
         return {"name": "clips", "verdict": "error", "seconds": 0, "detail": f"the clips manifest is unreadable: {e}"}
     rows = doc.get("clips") or []
     ok = [c for c in rows if c.get("status") == "pass"]
-    detail = f"{len(ok)} of {len(rows)} clip(s)" + "".join(
-        f"; {c['device']}: {c['status']} ({c.get('why')})" for c in rows if c.get("status") != "pass")
+    blind = [c for c in ok if c.get("verified") is not True]
+    detail = f"{len(ok)} of {len(rows)} clip(s)"
+    if blind:                                   # a pass that no probe read is said, never left to look verified
+        whys = sorted({str(c["verified_why"]) for c in blind if c.get("verified_why")})
+        detail += (", not verified" if len(blind) == len(ok) else f", {len(blind)} not verified") + (
+            f" ({'; '.join(whys)})" if whys else "")
+    elif ok:
+        detail += ", verified by " + ", ".join(sorted({str(c.get("verified_by")) for c in ok}))
+    detail += "".join(f"; {c['device']}: {c['status']} ({c.get('why')})" for c in rows if c.get("status") != "pass")
+    detail += "".join(f"; {c['device']}: the recorder says: {'; '.join(c['notes'])}" for c in ok
+                      if isinstance(c.get("notes"), list) and c["notes"])
     return {"name": "clips", "verdict": doc.get("status") or "error", "seconds": 0, "detail": detail,
-            "manifest": str(manifest_path), "clips": len(ok)}
+            "manifest": str(manifest_path), "clips": len(ok), "verified": len(ok) - len(blind)}
 
 
 # ─── post-processing, kept small: the cut list as a table, and a contact sheet ─
@@ -438,11 +667,19 @@ def contact_sheet(capture_dir: Path, title: str = "Contact sheet") -> Path:
     clips_ = cl.get("clips") or []
     if clips_:
         parts.append('<h2>Clips</h2><div class="scroll"><table><tr><th>device</th><th>file</th><th>duration</th>'
-                     "<th>sha256</th><th>status</th></tr>")
+                     "<th>verified</th><th>sha256</th><th>status</th></tr>")
         for c in clips_:
+            if c.get("verified") is True:
+                seen = f"{c.get('frames')} frames, by {c.get('verified_by')}"
+            else:
+                seen = "not verified" + (f": {c['verified_why']}" if c.get("verified_why") else "")
+            if c.get("window_s") is not None:
+                seen += f"; window {c['window_s']} s"
+            said = "".join(f"<br>{e(n)}" for n in c.get("notes") or [] if c.get("status") == "pass")
             parts.append(f"<tr><td>{e(c.get('device'))}</td><td>{e(c.get('file'))}</td><td>{e(c.get('duration_s'))}"
-                         f" s ({e(c.get('duration_from'))})</td><td>{e((c.get('sha256') or '')[:16])}</td><td>"
-                         f"{e(c.get('status'))} {e(c.get('why'))}</td></tr>")
+                         f" s ({e(c.get('duration_from'))})</td><td>{e(seen)}</td>"
+                         f"<td>{e((c.get('sha256') or '')[:16])}</td><td>"
+                         f"{e(c.get('status'))} {e(c.get('why'))}{said}</td></tr>")
         parts.append("</table></div><p>The clips are their own artifact (harness-clips-&lt;leg&gt;).</p>")
     if cuts:
         parts.append('<h2>Cut list</h2><div class="scroll"><table><tr><th>t (s)</th><th>name</th><th>kind</th>'
