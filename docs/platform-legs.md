@@ -116,6 +116,9 @@ drives the with-AI destination against the consumer's mock model, for free:
   `model=<name>`;
 - the host's `ai` part is still required, and reads `leg.model` = `{asked: "mock:llm", provider: "mock", id: "llm",
   secret: null, required: false}`: it starts the agent with its mock LLM;
+- the `leg.agent_url` that part sets reaches the card run as `--agent-url`, as on a real provider, so the
+  destination's `host: agent` reads (`setup_required: false`, the identity anchored with no hand approval) are
+  checked against that agent: pass or fail, never "unreadable" when the part gave a URL;
 - the record's `model` member has `mock: true` and `says`: "the with-AI leg ran against the MOCK model (mock:llm),
   not a real provider: it shows the with-AI path works end to end, not what any real model answers". The board line
   says `model mock:llm (the mock model)`.

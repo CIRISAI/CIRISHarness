@@ -83,3 +83,82 @@ def test_resolve_takes_mock_by_name_as_a_model(model, ok):
     else:
         with pytest.raises(r.ResolveFailure, match=r"input `model` is mock, mock:<name> or <provider>:<model id>"):
             r.check_choices(i)
+
+
+# ─── the agent URL reaches the card run on the mock model (CIRISAgent#1452) ──
+
+def _card_args(argv, monkeypatch):
+    """The card runner's own parse of the leg's first-run argv (`ciris-harness run ...`), stopped before driving."""
+    from ciris_harness import first_run as fr
+    seen = {}
+    monkeypatch.setattr(fr, "cmd_run", lambda args: seen.setdefault("args", args) and 0)
+    assert argv[1:3] == ["-m", "ciris_harness"]
+    fr.main(argv[3:])
+    return seen["args"]
+
+
+def _journey(holds):
+    """The least of a Journey that card_drive.check_holds reads: one destination's holds, one card with no slots."""
+    from types import SimpleNamespace as NS
+    dest = NS(holds=holds, unreadable=[])
+    graph = NS(m=NS(slots=()), guard=lambda expr, where: (lambda s: True))
+    return NS(ov=NS(destinations={"new_id_with_agent": dest}), graph=lambda card: graph)
+
+
+AGENT_HOLDS = [{"read": "GET /v1/setup/status", "pick": "setup_required", "is": False, "host": "agent"},
+               {"read": "GET /v1/agent/identity", "pick": "approved_by", "is": "anchored", "host": "agent"}]
+
+
+def _agent(answers):
+    calls = []
+
+    def get(url, token):
+        calls.append(url)
+        for path, doc in answers.items():
+            if url.endswith(path):
+                return 200, doc
+        return 404, "no such route"
+    return get, calls
+
+
+def test_on_the_mock_model_the_agent_url_the_ai_part_set_reaches_the_card_run(tmp_path, monkeypatch):
+    doc, cmd = leg(tmp_path, monkeypatch, Host(), key=None, model=MOCK)
+    assert doc["verdict"] == "pass", doc["failure"]
+    (argv,) = cmd.argvs
+    assert argv[argv.index("--agent-url") + 1] == "http://127.0.0.1:8080"
+    args = _card_args(argv, monkeypatch)
+    assert args.agent_url == "http://127.0.0.1:8080" and args.mode == "agent"
+
+
+def test_the_agent_host_checks_are_evaluated_with_the_url_pass_and_fail_never_unreadable(tmp_path, monkeypatch):
+    from ciris_harness import card_drive as dr
+    _, cmd = leg(tmp_path, monkeypatch, Host(), key=None, model=MOCK)
+    args = _card_args(cmd.argvs[0], monkeypatch)
+    finals = {"CSD-147": {}}
+    right, calls = _agent({"/v1/setup/status": {"setup_required": False},
+                           "/v1/agent/identity": {"approved_by": "anchored"}})
+    got = dr.check_holds(_journey(AGENT_HOLDS), "new_id_with_agent", finals, "http://node", args.agent_url, get=right)
+    assert [h["result"] for h in got] == ["pass", "pass"]
+    assert all(u.startswith("http://127.0.0.1:8080/") for u in calls)      # read at the agent, not the node
+    wrong, _ = _agent({"/v1/setup/status": {"setup_required": True},
+                       "/v1/agent/identity": {"approved_by": "hand"}})
+    got = dr.check_holds(_journey(AGENT_HOLDS), "new_id_with_agent", finals, "http://node", args.agent_url, get=wrong)
+    assert [h["result"] for h in got] == ["fail", "fail"]
+    assert "setup_required is False, got True" in got[0]["why"]
+
+
+def test_without_the_agent_url_the_same_checks_are_unreadable(tmp_path, monkeypatch):
+    """The red path the fix closes: a mock leg whose card run had no --agent-url left every agent read unreadable."""
+    from ciris_harness import card_drive as dr
+
+    class NoUrl(Host):
+        def ai(self, leg, t):
+            return self._ok("ai", leg)
+    _, cmd = leg(tmp_path, monkeypatch, NoUrl(), key=None, model=MOCK)
+    assert "--agent-url" not in cmd.argvs[0]
+    args = _card_args(cmd.argvs[0], monkeypatch)
+    get, calls = _agent({})
+    got = dr.check_holds(_journey(AGENT_HOLDS), "new_id_with_agent", {"CSD-147": {}}, "http://node", args.agent_url,
+                         get=get)
+    assert [h["result"] for h in got] == ["unreadable", "unreadable"] and calls == []
+    assert got[0]["why"] == "no agent URL was given"

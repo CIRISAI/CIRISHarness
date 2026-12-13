@@ -65,7 +65,9 @@ what the key check found, and which model answered, or that the record carries o
 THE MOCK MODEL. `mock` alone (the default) is a node run: no with-AI leg. `mock:<name>` (for example `mock:llm`)
 asks for the with-AI first run against the consumer's mock model, for free: provider `mock`, no secret, no key
 check, card mode `agent`, the texts `api_key=mock`, `provider=mock` and `model=<name>`, and the host's `ai` part
-told `leg.model["provider"] == "mock"`. It must be asked for by name; a real provider whose key is missing is
+told `leg.model["provider"] == "mock"`. The `leg.agent_url` that part sets reaches the card run as `--agent-url`
+on the mock model as on a real one, so the destination's `host: agent` reads are checked, not left unreadable. It
+must be asked for by name; a real provider whose key is missing is
 still `unimplemented`, never quietly mock. The `model` row and the record's `model` member say plainly that the
 with-AI leg ran against the mock model.
 
@@ -705,8 +707,10 @@ class LegRun:
             elif ai:
                 argv += ["--text-env", f"api_key={self.leg.model['secret']}", "--text",
                          f"provider={self.leg.model['provider']}", "--text", f"model={self.leg.model['id']}"]
-                if self.leg.agent_url:
-                    argv += ["--agent-url", self.leg.agent_url]
+            # Whatever the provider, mock included: the agent the host's `ai` part readied is where the
+            # destination's `host: agent` reads are checked; without its URL they come back "unreadable".
+            if ai and self.leg.agent_url:
+                argv += ["--agent-url", self.leg.agent_url]
             if r.strictness != "strict":
                 argv.append("--lenient")
             stills_dir = None

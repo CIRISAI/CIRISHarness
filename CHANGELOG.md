@@ -3,6 +3,12 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- On the mock model (`model: mock:<name>`) the agent URL the host's `ai` part sets (`leg.agent_url`) reaches the
+  card first run as `--agent-url`, as it did only for a real provider, so the destination's `host: agent` reads are
+  checked against that agent instead of coming back "unreadable" (CIRISAgent#1452).
+
 ## 0.7.1 (2026-12-12)
 
 - A network no-node suite (H13 case c): mode `suite`, `server: none`, no topology and `reach: canonical`, as inputs.
