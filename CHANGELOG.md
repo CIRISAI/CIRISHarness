@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.9.0 (2026-12-13)
 
 - A device's own facts answer the plan. A card can declare an input that is a fact of the device and not a choice
   of the person (CIRISClient's `device.on_device`), and a phone leg planned without it follows a desktop's steps
