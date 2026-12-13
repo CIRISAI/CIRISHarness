@@ -734,5 +734,6 @@ def test_the_reference_the_docs_and_the_changelog_name_the_part(capsys):
     for source in fx.SOURCES:
         assert f"`{source}`" in legs, f"the source {source} is not in docs/platform-legs.md"
     assert "facts" in hc.ENGINE_MODULES
-    log = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split("## Unreleased", 1)[1]
-    assert "`facts`" in log.split("\n## ", 1)[0], "the entry is under Unreleased"
+    # The changelog names the part in SOME section. Not "under Unreleased": a release renames that heading, and
+    # this test failed the v0.9.0 release PR for exactly that (an IndexError on the split).
+    assert "`facts`" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), "the changelog names the part"

@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.9.0 (2026-12-13)
 
 - A pace hold follows a step the person takes, never the app's own. The first paced run on real apps (CIRISClient
   run 49151365763, v0.8.0, `pace: {step_s: 1.0}`, five platforms) left a verified clip on every leg and failed
