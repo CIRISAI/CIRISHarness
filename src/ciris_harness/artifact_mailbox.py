@@ -98,6 +98,8 @@ JOB_LIMIT = 500
 JOB_BUDGET = 450
 #: one message's `mail.json`, at most (a value is 4096 bytes, a step a few hundred)
 MAX_BYTES = 256 * 1024
+#: an artifact larger than this is not fetched: it is not a message (a message's zip is smaller than its JSON)
+MAX_ARTIFACT_BYTES = MAX_BYTES + 4096
 POLL_S = 1.0
 IDLE_POLL_S = 5.0
 #: how long the mailbox may fail to answer before a read or a write gives up (the toolkit's own total is 120 s)
@@ -547,6 +549,9 @@ class ArtifactMailbox:
                 continue                             # its own writes are in memory
             msg = self._docs.get(a["name"])
             if msg is None:
+                if a["size"] > MAX_ARTIFACT_BYTES:    # said before it is fetched: nothing that large is read in
+                    raise NotAMessage(f"{a['name']}: not a message: the artifact is {a['size']} bytes, more than "
+                                      f"{MAX_ARTIFACT_BYTES}")
                 try:
                     msg = unpack(self.r.download(a, deadline), a["name"])
                 except NotAMessage:

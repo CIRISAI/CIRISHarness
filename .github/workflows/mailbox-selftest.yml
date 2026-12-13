@@ -105,12 +105,17 @@ jobs:
           ACTIONS_RUNTIME_TOKEN: ${{ steps.rt.outputs.token }}
           ACTIONS_RESULTS_URL: ${{ steps.rt.outputs.results_url }}
         run: python -m ciris_harness mailbox probe --shapes
-      # three places wrote 10 messages each (a ready mark, 3 pings, 6 pongs); the called workflow swept its own
+      # Three places wrote 10 messages each (a ready mark, 3 pings, 6 pongs); the called workflow swept its own.
+      # The count is asked for only when the places passed: a run that was cancelled or failed still has its mail
+      # deleted here, and the last step says what went wrong.
       - name: Delete the run's mail and list again
         env:
           ACTIONS_RUNTIME_TOKEN: ${{ steps.rt.outputs.token }}
           ACTIONS_RESULTS_URL: ${{ steps.rt.outputs.results_url }}
-        run: python -m ciris_harness mailbox sweep --assert-empty --expect-at-least 30
+          PLACE: ${{ needs.place.result }}
+        run: |
+          if [ "$PLACE" = success ]; then EXPECT=30; else EXPECT=0; fi
+          python -m ciris_harness mailbox sweep --assert-empty --expect-at-least "$EXPECT"
       - name: The places and the called workflow all passed
         env:
           PLACE: ${{ needs.place.result }}

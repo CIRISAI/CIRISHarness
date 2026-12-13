@@ -63,10 +63,14 @@ jobs:
         run: python -m pip install --quiet -e .
       - id: rt
         uses: CIRISAI/CIRISHarness/.github/actions/runtime-env@7347de03cfc0473e7dc1cc973215826151234312 # runtime-env
-      # two places wrote 7 messages each (a ready mark, 3 pings, 3 pongs)
+      # Two places wrote 7 messages each (a ready mark, 3 pings, 3 pongs). The count is asked for only when the
+      # places passed: a run that was cancelled or failed still has its mail deleted here.
       - name: Delete this box's mail and list again
         env:
           ACTIONS_RUNTIME_TOKEN: ${{ steps.rt.outputs.token }}
           ACTIONS_RESULTS_URL: ${{ steps.rt.outputs.results_url }}
           BOX: ${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.box }}
-        run: python -m ciris_harness mailbox sweep --box "$BOX" --assert-empty --expect-at-least 14
+          PLACE: ${{ needs.place.result }}
+        run: |
+          if [ "$PLACE" = success ]; then EXPECT=14; else EXPECT=0; fi
+          python -m ciris_harness mailbox sweep --box "$BOX" --assert-empty --expect-at-least "$EXPECT"

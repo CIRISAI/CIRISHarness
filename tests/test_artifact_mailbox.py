@@ -280,6 +280,15 @@ def test_an_artifact_in_the_mailbox_s_names_that_is_not_a_message_is_refused_by_
         svc.mailbox("b").get("k")
 
 
+def test_an_artifact_too_large_to_be_a_message_is_refused_before_it_is_fetched(svc):
+    name = f"harness-mail-4881-2.x-000000.00001.{am.key_hash('k')}"
+    svc.results("job-x").upload(name, b"0" * (am.MAX_ARTIFACT_BYTES + 1))
+    with pytest.raises(am.NotAMessage, match=f"the artifact is {am.MAX_ARTIFACT_BYTES + 1} bytes"):
+        svc.mailbox("b").get("k")
+    assert svc.count("GET") == 0 and svc.count("GetSignedArtifactURL") == 0
+    assert len(am.pack({"key": "k", "doc": {"v": "x" * (am.MAX_BYTES - 100)}})) < am.MAX_ARTIFACT_BYTES
+
+
 # ─── writing: durable, counted ───────────────────────────────────────────────
 
 def test_a_put_that_returns_was_stored_and_one_that_was_not_raises_naming_the_status(svc):
