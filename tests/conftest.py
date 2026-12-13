@@ -6,6 +6,11 @@ failed with "Address already in use" (seen as flakes in test_native, test_roll a
 session claims one slice of that range with a lock file and sets $CIRIS_HARNESS_PORTS to it, which every PortPlan
 made without a range reads (in this process and in any `ciris-harness` it starts). A run that finds every slice
 taken uses the whole range, as before. Unset, the variable changes nothing: the production port plan is the same.
+
+THE CLIP PROBE. A clip is verified by whatever `ffprobe` or `ffmpeg` the machine has (capture.find_probe), and the
+clips these tests record are a few fake bytes no real probe can read. So every test starts on a machine with neither
+(`no_clip_probe` below): the suite gives the same answer on a laptop with ffmpeg and a runner without. The probe's
+own tests pass their `which` and `run`.
 """
 
 import sys
@@ -59,6 +64,13 @@ def own_port_slice():
         mp.setenv(native.PORTS_ENV, f"{lo}-{hi}")
         yield (lo, hi)
     fh.close()
+
+
+@pytest.fixture(autouse=True)
+def no_clip_probe(monkeypatch):
+    from ciris_harness import capture
+    monkeypatch.setattr(capture, "_which", lambda name: None)
+    monkeypatch.delenv(capture.FFMPEG_ENV, raising=False)
 
 
 def pytest_configure(config):

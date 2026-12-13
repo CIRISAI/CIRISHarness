@@ -88,10 +88,12 @@ def test_a_clip_is_recorded_hashed_timed_and_named_in_the_manifest(tmp_path):
     assert m["status"] == "pass" and m["clips"][0]["bytes"] == len(data)
 
 
-def test_ffprobe_s_duration_is_used_when_it_answers(tmp_path):
-    k, _ = clips(tmp_path, recorder(), probe=lambda p: 12.5)
+def test_the_probe_s_duration_is_used_when_it_answers(tmp_path):
+    k, _ = clips(tmp_path, recorder(), probe=lambda p: {"by": "ffprobe", "answered": True, "duration_s": 12.5,
+                                                        "frames": 450, "why": ""})
     (row,) = k.stop()["clips"]
     assert (row["duration_s"], row["duration_from"]) == (12.5, "ffprobe")
+    assert (row["verified"], row["verified_by"], row["clip_duration_s"], row["frames"]) == (True, "ffprobe", 12.5, 450)
 
 
 def test_a_device_with_no_recorder_is_unimplemented_by_name(tmp_path):

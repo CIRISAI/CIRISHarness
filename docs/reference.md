@@ -4,7 +4,7 @@ Back to the [README](../README.md).
 
 ## Commands
 
-ciris-harness plan new_id --mode node                     # the card runner: plan, run, cover, chaos, dial, replay
+    ciris-harness plan new_id --mode node                     # the card runner: plan, run, cover, chaos, dial, replay
     ciris-harness dial plan dials/five_devices.yaml
     ciris-harness components server=pin agent=none client=none
     ciris-harness resolve --github-output "$GITHUB_OUTPUT"    # the reusable workflow's resolve job
@@ -40,7 +40,7 @@ ciris-harness plan new_id --mode node                     # the card runner: pla
 | `lanes` | lanes (H13): suite runs that start no node of their own (private, or on the network with `reach: canonical`), the deal of a suite's `cases` over `lanes`, the slices, completeness at the merge |
 | `resolve`, `mesh`, `teardown`, `verdict` | the bodies of the reusable workflow's jobs |
 | `stills` | stills at named moments, through the `Screen` seam, with a manifest; each still in several frames for its noise floor, masks, the pixel figures, the host's `quiet` part |
-| `capture` | what `capture` asks for, which device a leg is, clips through the host's `record` part, the cut list, the contact sheet |
+| `capture` | what `capture` asks for, which device a leg is, clips through the host's `record` part and their verification by a probe (`ffprobe`, `HARNESS_FFMPEG`, `ffmpeg`), a filmed run's pace, the cut list, the contact sheet |
 | `scene` | mode `scene`: beats cut from the cards' plan, pace, content, media by URL and sha256, display names |
 | `ab` | A/B: two client arms of one spec, the comparison record and the side-by-side page; each difference read against the arms' noise floor; `ab: aa`, the same client twice |
 | `platform_leg` | the platform port (H11): one app up on one runner, in the engine's order and limits, then the mode |
@@ -62,7 +62,7 @@ optional ([capture-and-ab.md](capture-and-ab.md) has each in full):
 |---|---|---|
 | `still` | `(device, screen, path) -> bool`: write a PNG of a Screen that has no `screenshot()` | that device's stills are `unimplemented` |
 | `quiet` | `(device, screen) -> restore`: hold the app still for a still's frames (freeze animations, hide the caret). `restore` is a callable or a context manager, undone after the last frame, or `None` | nothing happens; the manifest says `quiet: "absent"` |
-| `record` | `(device, screen, path) -> recording`, with `recording.stop() -> bool` | that device's clip is `unimplemented` |
+| `record` | `(device, screen, path) -> recording`, returning once the device is really recording; `recording.stop() -> bool`, `True` once the file is complete; `recording.notes`, optional, a list of strings carried into the manifest | that device's clip is `unimplemented` |
 | `display_name` | `(device, screen, name) -> bool` | the name is `unimplemented` |
 
 `quiet` is the one part that cannot fail a still. If it raises, if its undo raises, or if it returns something
@@ -71,7 +71,7 @@ that cannot be undone, the still is taken all the same and the manifest records 
 
 ## Local iteration against your own build
 
-ciris-harness install --work /tmp/h --server-bin target/debug/ciris-server     # recorded as `local`
+    ciris-harness install --work /tmp/h --server-bin target/debug/ciris-server     # recorded as `local`
     ciris-harness mesh --kind mesh --work /tmp/h --records /tmp/h/records \
         --chunk '{"mode": "suite", "spec": "harness/runs/native.yaml", "target": "add_device_away", "suite": "native"}'
     ciris-harness verdict --merge /tmp/h/records

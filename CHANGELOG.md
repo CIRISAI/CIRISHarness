@@ -33,6 +33,40 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
     no secret.
   - Neither mailbox encrypts what travels, and the issue mailbox reads a comment whoever wrote it; the docs now say
     both. The artifact mailbox takes writes only from the run's own jobs.
+- A clip that passes is watchable (CIRISHarness#38). CIRISClient's first filming run on five platforms passed a
+  one-frame iOS clip, lost the reason three desktop recorders declined, and filmed 21 steps in 4.8 s.
+  - **A clip is verified.** A probe reads each clip's own duration and frame count: `ffprobe` on the `PATH`, else
+    the `ffmpeg` the host names in `HARNESS_FFMPEG`, else `ffmpeg` on the `PATH`. A clip with fewer than 5 frames,
+    or one that lasts less than 20% of a recording window of 10 s or more, is now an `error` whose `why` gives both
+    numbers. So is a clip the probe cannot read at all. **This can turn a clip that passed into an error on a runner
+    that has a probe.** A clip merely shorter than its window still passes: a device recorder writes a frame only
+    when the display changes.
+  - The clips manifest gains, per clip: `window_s` (the engine's clock), `clip_duration_s`, `frames`, `verified`,
+    `verified_by`, `verified_why` and `notes`. `duration_s` and `duration_from` are kept; `duration_from` can now
+    be `ffmpeg`. With no probe the clip keeps its status, the manifest says `verified: false` with
+    `verified_why: "no ffprobe or ffmpeg on this runner"`, and the leg's `clips` row says "N of N clip(s), not
+    verified". The row gains `verified`, a count. The contact sheet has a `verified` column.
+  - **The recorder's notes are carried.** If the object `record` returned has `notes`, a list of strings, they
+    follow the engine's sentence in the clip's `why` when it is not a pass ("the recorder declined (stop returned
+    false); the recorder says: no ffmpeg on this runner") and are in the clip's `notes` either way. Capped; a
+    `notes` of another shape is ignored.
+  - **A filmed run can be paced.** A `run:` spec's `pace: {step_s}` (0 to 30 s) is held after each step in mode
+    `run` when the capture is `clips`, and stops at the mesh deadline. It was accepted and ignored before. Resolve
+    plans the run from the cards to count its holds and refuses one whose holds alone reach the mesh's minutes or
+    the first run's 30 minutes on a leg; its record gains `pace`, and so does the run record. `pace.beat_s` outside
+    a scene is now refused by name. The resolve summary says when a filmed run is not paced.
+  - docs/capture-and-ab.md states the `record` contract: the part returns once the device is really recording,
+    `stop()` returns `True` once the file is complete, `notes` is optional.
+- `ciris-harness --help` lists every tool and every command the reusable workflow calls, then the card runner's
+  help. It printed the card runner's alone, which names no `resolve`, `teardown` or other job command.
+- Resolve no longer prints a reach that nothing reads. With platform legs the record's `reach` was `canonical` for
+  two legs or more and `local` for one, a guess by leg count (an A/B run on one platform was told `local`). A leg's
+  node is started by the host's bring-up, which is handed no reach, so `reach` is now what was asked, or empty,
+  and the new `reach_why` says no leg reads it. A run with no platform legs is unchanged.
+- The reusable workflow installs the released engine for every consumer. `HARNESS_INSTALL` no longer prefers a
+  `harness/` directory in the consumer's checkout: CIRISClient no longer carries one, no other consumer did, and
+  this repository's CI never ran that branch. SECURITY.md says so.
+- docs/reference.md: the first command of two code blocks had lost its indent and rendered outside the block.
 - A noise floor, masks and a quiet hook, so a pixel difference can be told from a change (CIRISHarness#28). The
   first real A/B run compared two arms that draw the same thing and reported 4.43% of pixels differing at one moment.
   - **Each still now takes a second frame by default, 0.4 s after the first.** This is the one change for a spec
