@@ -3,8 +3,8 @@
 One test harness for every CIRIS repository. It starts real nodes and real apps, drives them the way a person
 would, and reports one verdict.
 
-It ships as a Python package (`ciris-harness`) and a reusable GitHub workflow. CIRISClient and CIRISServer run on
-it today. CIRISAgent, CIRISEdge and RATCHET are next.
+It ships as a Python package (`ciris-harness`) and a reusable GitHub workflow. CIRISClient, CIRISServer and
+CIRISAgent run on it today. CIRISEdge and RATCHET are next.
 
 ## Why it exists
 
@@ -25,10 +25,34 @@ scenarios, its topologies and its build commands. The harness holds only the eng
 - **Tests your own commit.** A pull request can build its own server and test that, not the last release.
 - **Rehearses upgrades.** It boots an old version's data with the new version and checks what survived.
 - **Photographs, films and compares.** Stills and clips of the real app on every platform, scripted scenes, and
-  two clients run side by side on one page. A clip is checked for frames and length before it passes, and a filmed
-  run can be paced so it can be watched. See [docs/capture-and-ab.md](docs/capture-and-ab.md).
+  two clients run side by side on one page. See "Recording and comparing" below.
 - **Records every run.** The record names the engine version, every component's exact identity and the seed, so a
   run can be replayed and two runs can be compared.
+
+## Recording and comparing
+
+The footage is always the real app on real nodes, with the run record beside every still and clip. The harness
+ships no media of its own. All of it is in [docs/capture-and-ab.md](docs/capture-and-ab.md).
+
+| feature | what it gives you |
+|---|---|
+| Stills | One picture per moment your run spec names, on every platform leg, with a manifest of hashes. |
+| Clips | One video per device, from the first step to the last. Your host records; the engine starts it, stops it and caps it. |
+| A clip is checked | Its own length and frame count are read back. A clip of a few frames, or one far shorter than the time it was recording, is an `error` that gives both numbers. |
+| The recorder's reason | When a recorder declines, its own words are in the record ("no ffmpeg on this runner"), not only "declined". |
+| Pace | `pace: {step_s}` holds after each step of a filmed run. Without it a run by card is over in seconds: a record, not footage. |
+| Scenes | A short film cut into named beats from the cards' plan, with set texts, supplied media and display names. |
+| A/B | The same run twice per platform, arm A and arm B, on one server and one seed. Arm B is another client, a `CIRIS_VARIANT_*` switch, or both. One page shows every moment side by side. |
+| A noise floor | Each still is taken twice. The page says "differs: 18.30% of pixels (noise floor 0.20%)" or "4.43% of pixels, within the noise floor", so a blinking caret is not read as a change. |
+| Masks | A still may name rectangles to leave out of every pixel figure, each with its reason. The page draws them. |
+| A quiet hook | An optional host part, called around each still, where an app freezes animations and hides the caret. |
+| A/A | `ab: aa` runs the same client in both arms, to measure the noise between two runs. |
+| Cut list and contact sheet | Every named moment with its offset in seconds, as JSON and CSV, and one page of every still and clip. |
+
+What has run on real apps, and what has only run against fakes, is listed at the end of
+[docs/capture-and-ab.md](docs/capture-and-ab.md). In short, on hosted runners: stills compared across two arms have run on
+Linux, and clips have been filmed on Linux, macOS, Windows and Android. A comparison against a different build of an
+app, and a scene, have not run on a real app yet.
 
 ## Four verdicts, no partial credit
 
@@ -291,6 +315,9 @@ How most projects test an app with a network behind it, and what the harness doe
 | A skipped or unsupported test | Shows green. | `unimplemented`, with the reason. Never a pass. |
 | Upgrades | Tested by hand before a release. | An old version's data booted by the new version, on every run that asks. |
 | The result | A log on a CI page. | A record with versions, seed and hashes, which can be replayed and compared. |
+| A change to a screen | Reviewed from a screenshot someone took, or by a pixel diff that flags every blinking caret. | Two builds driven through the same steps on real devices, shown side by side, with each difference set against a measured noise floor. |
+| Demo footage | Recorded by hand, on one device, and out of date by the next release. | Filmed by the run that tests the release, on every platform, with the record that says which versions are on screen. |
+| A recording that failed | An empty or one-frame file that nobody opens until it is needed. | Read back and counted. A clip that cannot be watched is an `error`. |
 | Per repository | Each repository keeps its own runner. | One engine and one workflow. A repository keeps only its definitions. |
 | Time on shared infrastructure | A job timeout. | A limit on the mesh itself, identities that expire, teardown that always runs. |
 
@@ -305,6 +332,7 @@ Some tools go further than the harness at one job:
 | Very large test networks | Testground, Shadow | A run spans several runners, one per platform, and their nodes reach each other over the real network. A mesh of bare nodes runs on one runner, so it is limited to hundreds of nodes; a dial across runners puts a node on each of a few runners. |
 | Many implementations, one suite | Ethereum's Hive | One implementation today. The suite port would take a second. |
 | Mobile device farms | Appium, Maestro | Its own driver, through the app's test hooks. Emulators and simulators only. |
+| Visual review at scale | Percy, Chromatic, Applitools | Compares named moments of one run plan across two arms. No baseline store, no review queue, no perceptual model: a pixel share, a noise floor and masks. |
 
 ### Not built yet, in order
 
