@@ -73,6 +73,20 @@ class Moment:
     mask: tuple = ()             # rectangles left out of every pixel figure: {x, y, w, h, why}
 
 
+def after_matches(after, step) -> bool:
+    """Is `step` the one a still `after:` names? A number: the step of that number. An act (`send`, or
+    `CSD-091.send`): a step on that instance (of that card), or the node's answer to that read or write
+    (`CSD-091.room`: the room answered). The camera takes a moment once, at the first match."""
+    if isinstance(after, bool) or after == "end":
+        return False
+    if isinstance(after, int):
+        return getattr(step, "n", None) == after
+    card, _, act = str(after).rpartition(".")
+    named = getattr(step, "inst", None) == act or (getattr(step, "kind", None) == "answer"
+                                                   and getattr(step, "member", None) == act)
+    return named and (not card or getattr(step, "card", None) == card)
+
+
 def moments(spec: dict) -> list[Moment]:
     """The run spec's `stills` (already validated by run_spec.validate)."""
     return [Moment(s["name"], s["device"], s.get("after", "end"), s.get("caption", ""),
@@ -290,18 +304,19 @@ class Camera:
             return
         self.last[device] = n
         for m in self.wanted:
-            if (m.name, m.device) not in self._done and m.device == device and m.after == n:
+            if (m.name, m.device) not in self._done and m.device == device and after_matches(m.after, step):
                 self.take(m, n)
 
     def finish(self) -> list[dict]:
-        """At the end of the run: the `end` moments, and every moment whose step never ran, as an error."""
+        """At the end of the run: the `end` moments, and every moment whose step (or act) never ran, as an error."""
         for m in self.wanted:
             if (m.name, m.device) in self._done:
                 continue
             if m.after == "end" and m.device in self.last:
                 self.take(m, self.last[m.device])
             else:
-                self.skip(m, f"step {m.after} never ran on device {m.device}" if m.after != "end"
+                self.skip(m, (f"step {m.after}" if isinstance(m.after, int) else f"no step on act {m.after}")
+                          + f" never ran on device {m.device}" if m.after != "end"
                           else f"device {m.device} ran no step")
         return self.taken
 

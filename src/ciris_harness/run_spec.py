@@ -67,6 +67,9 @@ COMPONENT_NAMES = ("server", "agent", "client", "edge")
 #: The `capture` values (capture.VALUES; the input's, which the spec may set when the input is left at none).
 CAPTURE_VALUES = ("none", "stills", "clips", "marketing")
 IDENT = re.compile(r"^[a-z][a-z0-9_]*$")
+#: A still's `after:` that names an act: `<act>` or `<card>.<act>` (stills.Camera takes it after the first step on
+#: that act, so two plans of different lengths take it at the same moment).
+AFTER_ACT = re.compile(r"^(?:[A-Za-z][A-Za-z0-9_-]*\.)?[a-z][a-z0-9_]*$")
 #: Printable, no control characters, at most 64 (the server's device-label bound).
 DISPLAY_NAME_MAX = 64
 TEST_LABEL_PREFIX = "qa-"
@@ -147,6 +150,9 @@ def validate(doc, where: str = "run spec") -> dict:
             _display_name(where, d, body["display_name"])
     _stills(where, doc.get("stills"), devices)
     _stills_floor(where, doc)
+    if "scene" in doc and "end_s" in (doc.get("pace") or {}) if isinstance(doc.get("pace"), dict) else False:
+        raise SpecError(f"{where}: pace.end_s is a run's (held on the screen the person lands on, before the clip "
+                        "stops); a scene ends on its last beat, held by beat_s")
     from ciris_harness import cycles  # noqa: PLC0415
     try:
         cycles.validate(doc, where)
@@ -267,9 +273,10 @@ def _stills(where: str, stills, devices: dict) -> None:
             raise SpecError(f"{where}: stills[{i}] ({name}): device {s.get('device')!r} is not one of the spec's "
                             f"devices {sorted(devices)}")
         after = s.get("after", "end")
-        if not (after == "end" or (isinstance(after, int) and not isinstance(after, bool) and after >= 1)):
-            raise SpecError(f"{where}: stills[{i}] ({name}): `after` is a step number (1 or more) or `end`, "
-                            f"not {after!r}")
+        if not (after == "end" or (isinstance(after, int) and not isinstance(after, bool) and after >= 1)
+                or (isinstance(after, str) and AFTER_ACT.match(after))):
+            raise SpecError(f"{where}: stills[{i}] ({name}): `after` is a step number (1 or more), an act "
+                            f"(`send`, or `CSD-091.send`: the first step that takes it) or `end`, not {after!r}")
         if "mask" in s:
             _mask(f"{where}: stills[{i}] ({name})", s["mask"])
 

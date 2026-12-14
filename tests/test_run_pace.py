@@ -56,8 +56,8 @@ def test_a_run_spec_may_set_a_step_pace():
     ({**RUN, "pace": {"step_s": -1}}, "pace.step_s is seconds from 0 to 30, not -1"),
     ({**RUN, "pace": {"step_s": "slow"}}, "pace.step_s is seconds from 0 to 30"),
     ({**RUN, "pace": {"step_s": True}}, "pace.step_s is seconds from 0 to 30"),
-    ({**RUN, "pace": {"fps": 2}}, "`pace` is {step_s, beat_s}"),
-    ({**RUN, "pace": 0.8}, "`pace` is {step_s, beat_s}"),
+    ({**RUN, "pace": {"fps": 2}}, "`pace` is {step_s, beat_s, end_s}"),
+    ({**RUN, "pace": 0.8}, "`pace` is {step_s, beat_s, end_s}"),
 ])
 def test_a_pace_a_run_cannot_hold_is_refused_by_name(doc, want):
     with pytest.raises(rs.SpecError, match=want):
@@ -73,12 +73,12 @@ def test_a_scene_keeps_its_beat_pace():
 # ─── when it is held ─────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("spec, value, want", [
-    ({"pace": {"step_s": 0.8}}, "clips", {"step_s": 0.8, "held": True, "why": ""}),
-    ({"pace": {"step_s": 0.8}}, "marketing", {"step_s": 0.8, "held": True, "why": ""}),
-    ({"pace": {"step_s": 0.8}}, "stills", {"step_s": 0.8, "held": False,
+    ({"pace": {"step_s": 0.8}}, "clips", {"step_s": 0.8, "end_s": 1.6, "held": True, "why": ""}),
+    ({"pace": {"step_s": 0.8}}, "marketing", {"step_s": 0.8, "end_s": 1.6, "held": True, "why": ""}),
+    ({"pace": {"step_s": 0.8}}, "stills", {"step_s": 0.8, "end_s": 0.0, "held": False,
                                            "why": "a run is paced only when it films (capture `clips`); this one "
                                                   "captures 'stills'"}),
-    ({"pace": {"step_s": 0.8}}, None, {"step_s": 0.8, "held": False,
+    ({"pace": {"step_s": 0.8}}, None, {"step_s": 0.8, "end_s": 0.0, "held": False,
                                        "why": "a run is paced only when it films (capture `clips`); this one "
                                               "captures 'none'"}),
     ({"pace": {"step_s": 0}}, "clips", None),
@@ -213,7 +213,7 @@ def go(consumer, steps=21, **inputs):
 
 def test_a_paced_run_is_counted_from_its_plan_and_said_in_the_summary(consumer):
     out = go(consumer, duration_minutes=11)
-    assert out["pace"] == {"step_s": 30.0, "held": True, "why": "", "steps": 21, "held_steps": 21,
+    assert out["pace"] == {"step_s": 30.0, "end_s": 30.0, "held": True, "why": "", "steps": 21, "held_steps": 21,
                            "holds_s": 630.0}, "a counter that gives one number counts every step as held"
     assert ("- pace: 30 s held after each step the person takes; 21 of 21 planned steps hold 630 s (none after the "
             "app's own steps or the node's answers)") in r.summary(out)
@@ -250,7 +250,7 @@ def test_a_run_that_does_not_film_is_not_counted_and_the_summary_says_it_is_not_
     out = go(consumer, steps=never, capture="none")
     assert out["pace"]["held"] is False and "- pace: not held (a run is paced only when it films" in r.summary(out)
     out = go(consumer, steps=never, platforms="none")
-    assert out["pace"] == {"step_s": 30.0, "held": False,
+    assert out["pace"] == {"step_s": 30.0, "end_s": 0.0, "held": False,
                            "why": "a run is filmed on platform legs, and this run has no `platforms`"}
     assert r.pace_checks({"mode": "scene", "capture": "clips", "target": "new_id"},
                          {"scene": "meet", "pace": {"step_s": 30}}, ["android"], 1, never) is None, \

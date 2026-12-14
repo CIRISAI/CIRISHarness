@@ -242,16 +242,51 @@ def discover(records: Path, capture: Path) -> dict:
         plat, arm = doc.get("platform"), doc["arm"]
         name = doc.get("leg") or f"{plat}-{arm}"
         cap = Path(capture) / f"harness-capture-{name}"
-        run = _load(p.with_name(f"first_run-{plat}.json")) or _load(p.with_name(f"scene-{plat}.json"))
+        # a journey's record is the arm's run (journey.py); the first run before it only made the app owned
+        prelude = _load(p.with_name(f"first_run-{plat}.json"))
+        run = _load(p.with_name(f"journey-{plat}.json")) or prelude or _load(p.with_name(f"scene-{plat}.json"))
         out.setdefault(plat, {})[arm] = {"leg": doc, "first_run": run,
+                                         "prelude": prelude if run is not prelude else None,
                                          "capture": cap if cap.is_dir() else None, "dir": p.parent}
     return out
 
 
 def _plan_lines(first_run: Optional[dict]) -> list[str]:
+    """One line per planned step: who takes it, its kind, its card and instance, and whether it is navigation."""
     steps = ((first_run or {}).get("plan") or {}).get("steps") or []
-    return [" ".join(str(x) for x in (s.get("device") or "", s.get("kind"), s.get("card"), s.get("inst") or "",
-                                       s.get("value") or "") if x != "").strip() for s in steps]
+    return [" ".join(str(x) for x in (s.get("device") or "", s.get("by") or "", s.get("kind"), s.get("card"),
+                                       s.get("inst") or "", s.get("value") or "",
+                                       "(navigation)" if (s.get("other") or {}).get("navigation") else "")
+                     if x != "").strip() for s in steps]
+
+
+def _plan_counts(first_run: Optional[dict]) -> dict:
+    """The plan's counts: what the record says, else counted from its steps (a record cut before it said them)."""
+    from ciris_harness import card_plan as cp  # noqa: PLC0415
+    plan = (first_run or {}).get("plan") or {}
+    return dict(plan.get("counts") or cp.counts(plan.get("steps") or []))
+
+
+COUNTED = ("steps", "person", "navigation", "app", "node")
+
+
+def plan_difference(ca: dict, cb: dict) -> dict:
+    """Arm B less arm A, for each count (`person`: the steps the person takes; `navigation`: of them, the shell's)."""
+    return {k: int(cb.get(k) or 0) - int(ca.get(k) or 0) for k in COUNTED}
+
+
+def difference_says(ca: dict, cb: dict) -> str:
+    """The difference in words: "Arm B: 2 fewer steps the person takes (3 against 5); 1 fewer of them navigation
+    (0 against 1); 8 steps against 11 in all." Equal counts read "the same steps the person takes (3)"."""
+    d = plan_difference(ca, cb)
+
+    def part(k, what):
+        n = d[k]
+        if n == 0:
+            return f"the same {what} ({int(ca.get(k) or 0)})"
+        return f"{abs(n)} {'fewer' if n < 0 else 'more'} {what} ({int(cb.get(k) or 0)} against {int(ca.get(k) or 0)})"
+    return (f"Arm B: {part('person', 'steps the person takes')}; {part('navigation', 'of them navigation')}; "
+            f"{int(cb.get('steps') or 0)} steps against {int(ca.get('steps') or 0)} in all.")
 
 
 def _destination(arm: dict) -> dict:
@@ -263,9 +298,18 @@ def _destination(arm: dict) -> dict:
     if fr.get("command") == "scene":
         row = next((m for m in (arm["leg"].get("mode") or []) if m.get("name") == "scene"), {})
         dest = (fr.get("plan") or {}).get("scene")
+    journey = bool((fr.get("request") or {}).get("journey"))
+    if journey:
+        row = next((m for m in (arm["leg"].get("mode") or []) if str(m.get("name", "")).startswith("journey")), row)
     out = {"name": dest, "reached": bool(fr.get("ok")) if fr else row.get("verdict") == "pass",
            "steps": len(steps), "seconds": round(sum(float(s.get("seconds") or 0) for s in steps), 2),
-           "wall_seconds": row.get("seconds")}
+           "wall_seconds": row.get("seconds"), "counts": _plan_counts(fr) if fr else {}, "journey": journey}
+    if journey:
+        # what made the app owned is not the journey's: its destination and verdict are said, never counted
+        pre = arm.get("prelude") or {}
+        out["prelude"] = {"name": (pre.get("request") or {}).get("destination"), "ok": bool(pre.get("ok"))} \
+            if pre else None
+        out["timing"] = fr.get("timing") or {}
     if fr.get("beats"):
         out["beats"] = [{k: b.get(k) for k in ("name", "verdict", "steps", "seconds")} for b in fr["beats"]]
     return out
@@ -358,8 +402,12 @@ def compare_platform(platform: str, by_arm: dict, stills_wanted: bool, lib=None)
             row["beyond_noise"] = beyond_noise(row["pixel_diff"], row["floor"])
         moments.append(row)
     verdict = worst([arms_out[x]["verdict"] for x in ARMS] + (["error"] if problems else []))
+    ca, cb = (_plan_counts(by_arm[x].get("first_run")) if x in by_arm else {} for x in ARMS)
     return {"platform": platform, "verdict": verdict, "problems": problems, "arms": arms_out,
-            "plan": {"same": not diff, "a_steps": len(la), "b_steps": len(lb), "diff": diff}, "moments": moments}
+            "plan": {"same": not diff, "a_steps": len(la), "b_steps": len(lb), "diff": diff,
+                     "counts": {"a": ca, "b": cb}, "difference": plan_difference(ca, cb),
+                     "says": difference_says(ca, cb)},
+            "moments": moments}
 
 
 def compare(found: dict, stills_wanted: bool = True, plan: Optional[dict] = None, lib=None) -> dict:
@@ -546,21 +594,33 @@ def page(doc: dict, out_dir: Path) -> str:
         for prob in v["problems"]:
             parts.append(f'<p class="error">{_e(prob)}</p>')
         parts.append('<div class="scroll"><table><tr><th></th><th>verdict</th><th>destination</th><th>reached</th>'
-                     "<th>steps</th><th>seconds</th></tr>")
+                     "<th>steps</th><th>the person's</th><th>navigation</th><th>the app's</th><th>the node's</th>"
+                     "<th>seconds</th></tr>")
         for a in ARMS:
             x = v["arms"][a]
             d = x.get("destination") or {}
+            c = d.get("counts") or {}
             parts.append(f"<tr><td>{a.upper()}</td><td>{_badge(x['verdict'])}</td><td>{_e(d.get('name'))}</td>"
-                         f"<td>{_e(d.get('reached'))}</td><td>{_e(d.get('steps'))}</td><td>{_e(d.get('seconds'))}"
-                         "</td></tr>")
+                         f"<td>{_e(d.get('reached'))}</td><td>{_e(c.get('steps', d.get('steps')))}</td>"
+                         + "".join(f"<td>{_e(c.get(k))}</td>" for k in ("person", "navigation", "app", "node"))
+                         + f"<td>{_e(d.get('seconds'))}</td></tr>")
         parts.append("</table></div>")
+        parts.append("<p>Steps are the plan's, from the cards: the person's are a press, a pick, a type or a confirm "
+                     "(navigation: the shell's presses on the way to a screen); the app's are its own acts; the "
+                     "node's are its answers. Seconds are the driven steps' own, with no pace held in them.</p>")
+        for a in ARMS:
+            pre = ((v["arms"][a].get("destination") or {}).get("prelude"))
+            if pre:
+                parts.append(f"<p>Arm {a.upper()} started from an app made owned by its first run to "
+                             f"{_e(pre.get('name'))} ({'passed' if pre.get('ok') else 'did not pass'}); that run is "
+                             "not counted.</p>")
         for a in ARMS:
             if v["arms"][a]["verdict"] != "pass":
                 parts.append(f"<p>Arm {a.upper()}: {_e(v['arms'][a].get('failure'))}</p>")
         parts.append(cycles_table(v["arms"]))
         pl = v["plan"]
         parts.append(f"<h3>Plan</h3><p>{'The two arms followed the same plan' if pl['same'] else 'The plans differ'}"
-                     f" ({pl['a_steps']} and {pl['b_steps']} steps).</p>")
+                     f" ({pl['a_steps']} and {pl['b_steps']} steps). {_e(pl.get('says') or '')}</p>")
         if pl["diff"]:
             parts.append(f"<pre>{_e(chr(10).join(pl['diff']))}</pre>")
         if v["moments"]:
@@ -626,6 +686,8 @@ def main(argv: Optional[list] = None) -> int:
     line = (f"{kind}: {doc['verdict']}" + (f" ({doc['failure']})" if doc["failure"] else "")
             + f"; moments: {n['identical']} identical, {n['within']} within the noise floor, {n['beyond']} beyond "
             f"it, {n['unknown']} that differ with no floor to read them against; page {pg}")
+    for p, v in doc["platforms"].items():
+        line += f"\n{p}: {v['plan'].get('says') or ''}"
     if args.summary:
         with Path(args.summary).open("a", encoding="utf-8") as fh:
             fh.write(f"## harness: {kind}\n\n" + line + "\n")

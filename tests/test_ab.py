@@ -339,7 +339,9 @@ def test_two_arms_that_drew_the_same_and_one_that_differs_are_told_apart(tmp_pat
     assert (done["differ"], done["pixel_diff"]) == (True, 0.25) and done["a"]["sha256"] != done["b"]["sha256"]
     assert doc["verdict"] == "pass" and p["plan"]["same"] and doc["pixel_diff"]["library"] == "Pillow (fake)"
     assert p["arms"]["a"]["destination"] == {"name": "new_id", "reached": True, "steps": 3, "seconds": 4.5,
-                                             "wall_seconds": 12.5}
+                                             "wall_seconds": 12.5, "journey": False,
+                                             "counts": {"steps": 1, "person": 1, "navigation": 0, "app": 0,
+                                                        "node": 0}}
 
 
 def test_without_an_image_library_the_figure_is_null_and_says_why(tmp_path):

@@ -332,9 +332,13 @@ class DeviceDriver:
                 seen = {"observed": "left", "screen": self._screen_name()}
                 self.log(f"  step {step.n} on {self.name} ({step.label}): the app had already left this screen"
                          + (f" for {seen['screen']}" if seen["screen"] else "") + "; observed done, not driven")
-        self.report.steps.append({"n": step.n, "device": self.name, "label": step.label, "ok": True,
-                                  "seconds": round(time.monotonic() - t0, 2), **({"read": got} if got else {}),
-                                  **seen})
+        # WHO TOOK IT, on every row: a label is the explorer's own words ("press load" is the app's own read when
+        # the overlay says `load` is `auto`), so a reader counting presses from labels counts the app's acts too.
+        self.report.steps.append({"n": step.n, "device": self.name, "card": step.card, "kind": k,
+                                  "by": getattr(step, "by", "") or cp.by_of(k), "label": step.label, "ok": True,
+                                  "seconds": round(time.monotonic() - t0, 2),
+                                  **({"navigation": True} if (step.other or {}).get("navigation") else {}),
+                                  **({"read": got} if got else {}), **seen})
         return got
 
     def _screen_name(self) -> str | None:
@@ -363,6 +367,40 @@ class DeviceDriver:
             if after_step is not None:
                 after_step(st)
         return self.report
+
+
+def ends_on_of(said) -> dict | None:
+    """A destination's `ends_on:` as {tag, text, says}: a tag, or {tag, text?, says?}. None when it says none. A
+    malformed one is a PlanError naming it."""
+    if said is None:
+        return None
+    if isinstance(said, str) and said:
+        return {"tag": said, "text": "", "says": ""}
+    if isinstance(said, dict) and said.get("tag") and not set(said) - {"tag", "text", "says"}:
+        return {"tag": str(said["tag"]), "text": str(said.get("text") or ""), "says": str(said.get("says") or "")}
+    raise cp.PlanError(f"`ends_on:` is a tag, or {{tag, text?, says?}}, not {said!r}")
+
+
+def wait_drawn(drv, tag: str, text: str, seconds: float, sleep=time.sleep, now=time.monotonic) -> str | None:
+    """None once `tag` is drawn saying `text` (anything, when `text` is empty); else what was drawn last. A `tag`
+    ending in `*` is every tag with that head (one row of a list, whose key the run cannot know). It is how a run
+    waits for the screen the person lands on, so a clip ends on it."""
+    end, last = now() + seconds, "not drawn"
+    head = tag[:-1] if tag.endswith("*") else None
+    while True:
+        try:
+            hits = [e for e in drv.tree() if (str(e.test_tag).startswith(head) if head is not None
+                                              else e.test_tag == tag)]
+        except Exception:  # noqa: BLE001 — a tree read mid-transition is not an answer
+            hits = []
+        if hits:
+            if not text or any(text in str(getattr(e, "text", "") or "") or text in str(
+                    getattr(e, "input_value", "") or "") for e in hits):
+                return None
+            last = "drawn saying " + " | ".join(repr(str(getattr(e, "text", "") or "")) for e in hits[:4])
+        if now() >= end:
+            return last
+        sleep(0.5)
 
 
 def read_text(drv, step: cp.Step, timeout: float) -> str:
@@ -427,16 +465,25 @@ class HttpNodeReader:
 
 
 def pick(doc: Any, path: str) -> Any:
-    """`data.setup_required`, `nodes[is_self].announced`: a dotted path; `[k]` selects the list item whose k is true."""
+    """`data.setup_required`, `nodes[is_self].announced`: a dotted path. `[k]` selects the first list item whose k
+    is true; `[k=v]` the first whose k is v, compared as text (`messages[body=See you at ten.].status`: a dot inside
+    the brackets is the value's own)."""
     cur = doc
-    for part in path.split("."):
-        m = re.fullmatch(r"(\w+)\[(\w+)\]", part)
+    for part in re.findall(r"(?:[^.\[\]]|\[[^\]]*\])+", path):
+        m = re.fullmatch(r"(\w+)\[(\w+)(?:=(.*))?\]", part)
         if m:
             cur = (cur or {}).get(m.group(1)) if isinstance(cur, dict) else None
-            cur = next((x for x in (cur or []) if isinstance(x, dict) and x.get(m.group(2)) is True), None)
+            key, want = m.group(2), m.group(3)
+            cur = next((x for x in (cur or []) if isinstance(x, dict)
+                        and (x.get(key) is True if want is None else _as_text(x.get(key)) == want)), None)
         else:
             cur = cur.get(part) if isinstance(cur, dict) else None
     return cur
+
+
+def _as_text(v: Any) -> str:
+    """A value as a selector compares it: true and false as YAML writes them, else as str() writes it."""
+    return ("true" if v else "false") if isinstance(v, bool) else str(v)
 
 
 def check_holds(j: cp.Journey, destination: str, finals: dict[str, dict], node_url: str, agent_url: str | None = None,

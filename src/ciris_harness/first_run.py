@@ -355,8 +355,23 @@ def planned_counts(cfg, target: str, modes: tuple = ("node", "agent"), answers: 
     run's holds with `held`, with the `answers` the run spec gives a leg's device. Raises card_plan.PlanError when
     no mode plans it."""
     from ciris_harness import capture as cap  # noqa: PLC0415
+    from ciris_harness import journey as jr  # noqa: PLC0415
     j = cp.Journey(cfg=cfg)
     counts, whys = [], []
+    if jr.is_journey(j, target):
+        # a journey's steps from the cards; its `reach:` legs add the shell's presses on a leg, which no host part
+        # says here (resolve imports none), so they are not counted: the count is the least the leg will hold
+        jd = jr.load(j, target)
+        for mode in modes:
+            for window in ("wide", "compact"):
+                try:
+                    steps = jr.plan(j, jd, {"screen": ""}, mode == "agent", window, mode, dict(DEFAULT_TEXTS)).steps
+                    counts.append((len(steps), sum(1 for s in steps if cap.held_after(s))))
+                except cp.PlanError as e:
+                    whys.append(f"mode {mode} {window}: {e}")
+        if not counts:
+            raise cp.PlanError("; ".join(whys))
+        return max(n for n, _ in counts), max(h for _, h in counts)
     for mode in modes:
         try:
             steps = cp.plan(j, target, answers=dict(answers) if answers else None, texts=dict(DEFAULT_TEXTS),
@@ -476,6 +491,9 @@ def cmd_destinations(args) -> int:
 def cmd_plan(args) -> int:
     j = cp.Journey()
     texts = _texts(args)
+    from ciris_harness import journey as jr  # noqa: PLC0415
+    if jr.is_journey(j, args.destination):
+        return jr.cmd_plan(args, texts)
     try:
         t = cp.plan(j, args.destination, answers=cp.parse_answers(args.answers), texts=texts, origin=args.origin,
                     context=_ctx(args))
@@ -509,6 +527,11 @@ def cmd_run(args) -> int:
     from ciris_harness import card_drive as dr  # noqa: PLC0415
     j = cp.Journey()
     texts = _texts(args)
+    from ciris_harness import journey as jr  # noqa: PLC0415
+    if jr.is_journey(j, args.destination):
+        if args.dry:
+            return jr.cmd_plan(args, texts)
+        return jr.cmd_run(args, texts)        # a task across cards, from an owned app (journey.py)
     # LOOK BEFORE PLANNING, ON A LIVE APP. The overlay's `observe:` rows say what the request cannot know (does this
     # node offer this platform's provider): establish() did this, the `run` command the platform leg calls did not,
     # and CIRISClient's first harness run planned "no provider" on an iOS simulator that drew Apple's button.
@@ -597,6 +620,10 @@ def cmd_run(args) -> int:
         rep = drive_trace(t, drv, texts, args.node_url, args.agent_url, args.control, strict=not args.lenient, j=j,
                           timeout=args.timeout, sink=sink,
                           after_step=(lambda st: [h(st) for h in hooks]) if hooks else None)
+        # THE FILM ENDS WHERE THE PERSON LANDS. The plan's last step is the app's own act or the node's answer, so a
+        # clip stopped there showed the screen before the one the person ends on (CIRISClient's first-run clips all
+        # ended on Startup). Wait for what the destination says is drawn there (`ends_on:`), then hold `pace.end_s`.
+        _land(j, t.exit, drv, args, rec, spec, pace)
         rec.verdict(True)
         if cyc is not None:
             # The first run passed: its `end` stills are taken at the device's last step, before any cycle sends
@@ -633,6 +660,29 @@ def cmd_run(args) -> int:
     # The exit code is the first run's. A cycle's status is in the record's `cycles`, which a leg reads into its own
     # row (cycles.leg_row), as it reads the stills manifest.
     return 0
+
+
+def _land(j, dest: str | None, drv, args, rec: rr.Recorder, spec: dict | None, pace=None, sleep=None) -> None:
+    """After a run's last step: wait for the destination's `ends_on:` to be drawn (a DriveFailure when it is not,
+    naming what was drawn), then, when the run films with a pace, hold `pace.end_s` (capture.end_hold) so the clip
+    ends on that screen. The record says what was waited for and how long was held."""
+    from ciris_harness import capture as cap  # noqa: PLC0415
+    from ciris_harness import card_drive as dr  # noqa: PLC0415
+    body = getattr((getattr(getattr(j, "ov", None), "destinations", None) or {}).get(dest), "body", None) or {}
+    ends_on = dr.ends_on_of(body.get("ends_on"))
+    if ends_on is not None:
+        last = dr.wait_drawn(drv, ends_on["tag"], ends_on["text"], float(getattr(args, "timeout", 60.0) or 60.0))
+        rec.doc["ends_on"] = {**ends_on, "drawn": last is None, "last": last}
+        if last is not None:
+            raise dr.DriveFailure(f"the run ends on `{ends_on['tag']}`" + (
+                f" saying {ends_on['text']!r}" if ends_on["text"] else "") + f"; after the last step the screen had it "
+                f"{last}")
+    said = cap.run_pace(spec, getattr(args, "capture", None))
+    if said and said["held"] and said["end_s"]:
+        deadline = getattr(pace, "deadline", None)            # the mesh deadline the run's pace holds to
+        s = said["end_s"] if deadline is None else min(said["end_s"], max(0.0, deadline - time.monotonic()))
+        (sleep or time.sleep)(s)
+        rec.doc["end_hold_s"] = round(s, 3)
 
 
 def _fill(rec: rr.Recorder, sink: dict) -> None:
@@ -1050,14 +1100,27 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("exits", help="the same as destinations")
     p.add_argument("--json", action="store_true")
+    def journey_args(p, run=False):
+        p.add_argument("--window", choices=("wide", "compact"),
+                       help="a journey's layout (journey.py): default compact on a phone leg, wide elsewhere")
+        if run:
+            p.add_argument("--leg-values", help="a journey's: the leg's values as JSON, handed to the host's `seed`")
+            p.add_argument("--from-here", action="store_true",
+                           help="a journey's: start where the app stands, not only where it opens (a developer's run)")
+            p.add_argument("--keep-seed", action="store_true", help="a journey's: do not undo the seed afterwards")
+            p.add_argument("--settle", type=float, default=90.0,
+                           help="a journey's: seconds a hold is read for before it fails")
+
     p = sub.add_parser("plan")
     p.add_argument("destination")
     p.add_argument("--queue", action="store_true", help="also print the case proxy queue")
     common(p)
+    journey_args(p)
     p = sub.add_parser("run")
     p.add_argument("destination")
     common(p, run=True)
     recorded(p)
+    journey_args(p, run=True)
     p.add_argument("--spec", help="a run spec (run_spec.py): its device's `answers` answer the plan (under "
                    "--answers, over the host's `facts` part), its `stills` are taken, its display names recorded, "
                    "its `pace.step_s` held after each step when the run films (--capture clips), and its `cycles` "

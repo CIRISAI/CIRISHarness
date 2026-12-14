@@ -62,7 +62,8 @@ def digests(cfg: hc.HarnessConfig, card_paths, overlay: Path | None, dial: Path 
     return {
         "cards": {_rel(cfg, p): sha256(p) for p in sorted({Path(x) for x in card_paths})},
         "registry": {_rel(cfg, cfg.registry): sha256(cfg.registry)} if cfg.registry is not None else {},
-        "overlay": {_rel(cfg, overlay): sha256(overlay)} if overlay is not None else {},
+        "overlay": {_rel(cfg, o): sha256(o) for o in (overlay if isinstance(overlay, (list, tuple)) else [overlay])
+                    if o is not None},
         "dial": {_rel(cfg, dial): sha256(dial)} if dial is not None else {},
     }
 
@@ -120,7 +121,9 @@ def provenance(j, dial: Path | None = None) -> dict:
     cfg = j.cfg
     eng = engine_version()
     return {"version": eng["version"], "engine": eng, "consumer": cfg.describe(), "record": RECORD_VERSION,
-            "config": cfg.as_dict(), "digests": digests(cfg, [g.path for g in j._graphs.values()], j.ov.path, dial)}
+            "config": cfg.as_dict(),
+            "digests": digests(cfg, j.card_paths() if hasattr(j, "card_paths") else [g.path for g in j._graphs.values()],
+                               getattr(j.ov, "files", None) or j.ov.path, dial)}
 
 
 def redact(value, secrets) -> object:
@@ -308,12 +311,20 @@ def drift(record: dict, now: dict) -> list[str]:
     return out
 
 
+#: Plan members a later engine writes and an earlier record does not have. A record cut before one existed is
+#: compared without it: the member says what was always so (who takes each step, the plan's counts), it does not
+#: move the plan. Present in the record and not in the plan of now is still a difference.
+PLAN_MEMBERS_SINCE = ("by", "counts")
+
+
 def first_difference(a, b, where: str = "plan") -> str | None:
-    """The first place two plans differ, as a path and the two values, or None."""
+    """The first place two plans differ, as a path and the two values, or None. `a` is the recorded plan."""
     if type(a) is not type(b):
         return f"{where}: {json.dumps(a, default=str)[:160]} != {json.dumps(b, default=str)[:160]}"
     if isinstance(a, dict):
         for k in sorted(set(a) | set(b)):
+            if k not in a and k in b and k in PLAN_MEMBERS_SINCE:
+                continue
             if k not in a or k not in b:
                 return f"{where}.{k}: present in only one"
             d = first_difference(a[k], b[k], f"{where}.{k}")

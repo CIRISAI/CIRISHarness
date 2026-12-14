@@ -609,7 +609,7 @@ class LegRun:
         return {"python": sys.executable, "platform": self.leg.platform, "kind": self.leg.kind,
                 "test_url": self.leg.test_url, "node_url": self.leg.node_url, "work": str(self.leg.work),
                 "evidence": str(self.leg.evidence), "records": str(self.records), "target": self.req.target,
-                "model": self.req.model,
+                "model": self.req.model, "capture": self.req.capture, "capture_dir": str(self.capture_dir),
                 **{f"{n}_wheel": b["wheel"] for n, b in self.leg.builds.items() if b.get("wheel")},
                 **{k: str(v) for k, v in self.leg.vars.items()}}
 
@@ -748,7 +748,16 @@ class LegRun:
             # The card context's `mode` is a fact of the BUILD the host launched (an iOS app that embeds the agent's
             # runtime shows the "Your agent" step even on a node-only leg): the host says so in HARNESS_CARD_MODE.
             card_mode = os.environ.get("HARNESS_CARD_MODE", "").strip() or ("agent" if ai else "node")
-            argv = [sys.executable, "-m", "ciris_harness", "run", r.target, "--mode", card_mode,
+            # A JOURNEY (journey.py) starts from an owned app: the first run goes to the destination that makes one,
+            # unfilmed and recorded apart, and the journey runs after it with the capture (run_journey).
+            from ciris_harness import card_plan as cp  # noqa: PLC0415
+            try:
+                jn = self._journey_here(card_mode)
+            except (cp.PlanError, hc.HarnessError) as e:
+                self.mode.append({"name": "journey", "verdict": "error", "seconds": 0, "detail": str(e)})
+                return
+            first = jn[1] if jn else r.target
+            argv = [sys.executable, "-m", "ciris_harness", "run", first, "--mode", card_mode,
                     "--test-url", self.leg.test_url,
                     "--record", str(self.records / f"first_run-{self.leg.platform}.json")]
             if self.leg.node_url:
@@ -765,20 +774,16 @@ class LegRun:
                 argv += ["--agent-url", self.leg.agent_url]
             if r.strictness != "strict":
                 argv.append("--lenient")
-            stills_dir = None
-            if r.capture != "none":
-                stills_dir = self.capture_dir / capture.STILLS_DIR
-                argv += ["--spec", r.spec, "--stills-dir", str(stills_dir), "--capture", r.capture,
-                         "--capture-dir", str(self.capture_dir), "--clip-limit-s", f"{self._remaining(1e9):.0f}"]
-                if r.device:
-                    argv += ["--device", r.device]
+            capture_here = r.capture if not jn else "none"      # a journey's prelude is not filmed
+            if capture_here != "none":
+                argv += self._capture_argv()
             cycles_here = self._cycles_here()
-            if (cycles_here or self._answers_here()) and r.capture == "none":
+            if (cycles_here or self._answers_here()) and capture_here == "none":
                 # no capture, and the first run still needs the spec that names the cycles and this device's own
                 # answers, which device this app is, and the mesh deadline a cycle's holds stop at
                 argv += ["--spec", r.spec, "--device", r.device, "--capture", "none",
                          "--clip-limit-s", f"{self._remaining(1e9):.0f}"]
-            res = self._run(f"first run {r.target}", argv, self._remaining(FIRST_RUN_LIMIT_S),
+            res = self._run(f"first run {first}", argv, self._remaining(FIRST_RUN_LIMIT_S),
                             self.leg.evidence / "first_run.log")
             self.mode.append(res)
             self._read_facts(self.records / f"first_run-{self.leg.platform}.json")
@@ -788,6 +793,11 @@ class LegRun:
                 from ciris_harness import cycles as cy  # noqa: PLC0415
                 self.mode.append(cy.leg_row(self.records / f"first_run-{self.leg.platform}.json", cycles_here,
                                             res["verdict"]))
+            if jn and res["verdict"] == "pass":
+                res = self.run_journey(jn[0], card_mode)
+            elif jn:
+                self.mode.append({"name": f"journey {jn[0]}", "verdict": "fail", "seconds": 0,
+                                  "detail": f"not run: the first run to {first} did not pass, so the app is not owned"})
             self._capture_rows(res["verdict"])
             self.write()
             if res["verdict"] != "pass":
@@ -829,6 +839,75 @@ class LegRun:
             self.mode.append({"name": "suites", "verdict": "error", "seconds": 0,
                               "detail": "mode `suite`, and the run spec declares no suite for this leg "
                                         "(`suites.<name>.legs`)"})
+
+    def _capture_argv(self) -> list:
+        """What a card run on this leg is told of the capture: the spec, where the stills and clips go, the capture,
+        the time left on the mesh clock and the device."""
+        r = self.req
+        out = ["--spec", r.spec, "--stills-dir", str(self.capture_dir / capture.STILLS_DIR), "--capture", r.capture,
+               "--capture-dir", str(self.capture_dir), "--clip-limit-s", f"{self._remaining(1e9):.0f}"]
+        return out + (["--device", r.device] if r.device else [])
+
+    def _journey_here(self, card_mode: str) -> Optional[tuple]:
+        """(the journey this leg runs, the destination that makes the app owned first), or None for a first run.
+        The journey is the spec's device's destination when that is one, else the leg's `target` when that is one
+        (journey.py). Raises PlanError naming what is missing."""
+        from ciris_harness import card_plan as cp  # noqa: PLC0415
+        from ciris_harness import journey as jr  # noqa: PLC0415
+        r = self.req
+        body = (self._spec_doc().get("devices") or {}).get(r.device) if r.spec and r.device else None
+        names = [x for x in ((body or {}).get("destination") if isinstance(body, dict) else None, r.target) if x]
+        try:
+            ov = cp.load_overlay() if names and hc.current().destinations is not None else None
+        except (cp.PlanError, hc.HarnessError):
+            ov = None                       # no overlay to read: the first run says what is wrong with it
+        if ov is None:
+            return None
+        name = next((n for n in names if getattr(ov.destinations.get(n), "journey", False)), None)
+        if name is None:
+            return None
+        return name, jr.owned_by_of(ov, name, card_mode, r.target)
+
+    def run_journey(self, name: str, card_mode: str) -> dict:
+        """The journey on the owned app: seeded by the host, planned from where the app stands, filmed with the
+        leg's capture, driven, read from the node. Its row's verdict is the journey record's own (an `unimplemented`
+        seed stays one), else the exit code's."""
+        r = self.req
+        record = self.records / f"journey-{self.leg.platform}.json"
+        values = self.leg.work / "journey-values.json"
+        try:
+            values.parent.mkdir(parents=True, exist_ok=True)
+            values.write_text(json.dumps(self._values(), default=str), encoding="utf-8")
+        except OSError as e:
+            row = {"name": f"journey {name}", "verdict": "error", "seconds": 0,
+                   "detail": f"the leg's values could not be written for the seed: {e}"}
+            self.mode.append(row)
+            return row
+        argv = [sys.executable, "-m", "ciris_harness", "run", name, "--mode", card_mode, "--test-url",
+                self.leg.test_url, "--record", str(record), "--leg-values", str(values), "--window",
+                "compact" if self.leg.platform in ("android", "ios") else "wide"]
+        if self.leg.node_url:
+            argv += ["--node-url", self.leg.node_url]
+        if r.strictness != "strict":
+            argv.append("--lenient")
+        if r.capture != "none":
+            argv += self._capture_argv()
+        elif r.spec:
+            argv += ["--spec", r.spec, "--capture", "none", "--clip-limit-s", f"{self._remaining(1e9):.0f}"] + (
+                ["--device", r.device] if r.device else [])
+        res = self._run(f"journey {name}", argv, self._remaining(FIRST_RUN_LIMIT_S), self.leg.evidence / "journey.log")
+        try:
+            doc = json.loads(record.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            doc = {}
+        if doc.get("verdict") in ("pass", "fail", "error", "unimplemented") and res.get("outcome") != TIMEOUT:
+            res["verdict"] = doc["verdict"]
+            if doc.get("failure"):
+                res["detail"] = str(doc["failure"])[:600]
+        if doc.get("counts"):
+            res["counts"] = doc["counts"]
+        self.mode.append(res)
+        return res
 
     # ── the with-AI first run (with_ai.py) ───────────────────────────────────
 
