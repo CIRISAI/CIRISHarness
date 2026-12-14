@@ -56,7 +56,7 @@ def test_the_contact_sheet_is_self_contained_and_names_what_is_missing(tmp_path)
     assert "step 9 never ran on device a" in text and "her &lt;first&gt; screen" in text and "Maya" in text
     assert "41.2 s (ffprobe)" in text and "Cut list" in text and "prefers-color-scheme:dark" in text
     rows = list(csv.reader((d / "cuts.csv").open(encoding="utf-8")))
-    assert rows[0] == ["t_s", "name", "kind", "device", "edge"] and [x[1] for x in rows[1:]] == [
+    assert rows[0] == ["t_s", "name", "kind", "device", "edge", "by", "navigation"] and [x[1] for x in rows[1:]] == [
         "opens", "clip a", "opened"]
 
 

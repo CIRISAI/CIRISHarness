@@ -75,7 +75,7 @@ IDENT = re.compile(r"^[a-z][a-z0-9_]*$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 MEDIA_TYPE = re.compile(r"^[a-z]+/[a-z0-9.+-]+$")
 BEAT_KEYS = {"name", "device", "through", "to", "wait"}
-PACE_KEYS = {"step_s", "beat_s"}
+PACE_KEYS = {"step_s", "beat_s", "end_s"}
 MEDIA_KEYS = {"name", "url", "sha256", "media_type", "device", "target"}
 WAIT_MAX_S = 120
 PACE_MAX_S = 30
@@ -135,7 +135,7 @@ def validate(doc: dict, where: str = "run spec") -> None:
     pace = doc.get("pace")
     if pace is not None:
         if not isinstance(pace, dict) or set(pace) - PACE_KEYS:
-            raise SceneError(f"{where}: `pace` is {{step_s, beat_s}}, not {pace!r}")
+            raise SceneError(f"{where}: `pace` is {{step_s, beat_s, end_s}}, not {pace!r}")
         for k, v in pace.items():
             if not _num(v, 0, PACE_MAX_S):
                 raise SceneError(f"{where}: pace.{k} is seconds from 0 to {PACE_MAX_S}, not {v!r}")

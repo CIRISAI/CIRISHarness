@@ -31,7 +31,7 @@ def test_a_fetch_failure_is_retried_and_said_out_loud():
     res = fr.run(["./gradlew", "x"], "client", runner=r, sleep=sleeps.append, out=out)
     assert res.rc == 0 and res.retried == 1 and [a.n for a in res.attempts] == [1, 2]
     assert sleeps == [fr.PAUSE_S] and r.calls[0] == (["./gradlew", "x"], "client")
-    assert "::warning::./gradlew could not fetch a dependency (attempt 1 of 3)" in out.getvalue()
+    assert "::warning::./gradlew could not fetch a dependency (attempt 1 of 4)" in out.getvalue()
     assert FETCH[:40] in out.getvalue()
 
 
@@ -41,10 +41,25 @@ def test_a_compile_error_is_never_retried():
     assert res.rc == 1 and res.retried == 0 and sleeps == [] and len(r.calls) == 1
 
 
-def test_three_fetch_failures_end_with_the_last_exit_code():
-    r, sleeps = runner([(1, FETCH), (1, "Could not GET 'https://x'"), (7, "Read timed out")]), []
+def test_four_fetch_failures_end_with_the_last_exit_code():
+    r, sleeps = runner([(1, FETCH), (1, "Could not GET 'https://x'"), (1, FETCH), (7, "Read timed out")]), []
     res = fr.run(["b"], runner=r, sleep=sleeps.append, out=io.StringIO())
-    assert res.rc == 7 and len(r.calls) == 3 and sleeps == [20, 40]
+    assert res.rc == 7 and len(r.calls) == 4 and sleeps == [30, 60, 90]
+
+
+def test_the_retries_outlast_a_registry_that_does_not_answer_for_75_seconds():
+    """CIRISClient lost two legs' builds to a Maven Central outage of about 75 s: three attempts 20 and 40 s apart
+    all fell inside it. Each attempt here fails in 5 s while the outage lasts, and the build passes after it."""
+    clock = {"t": 0.0}
+
+    def go(cmd, cwd, out):
+        clock["t"] += 5.0
+        return (1, FETCH) if clock["t"] <= 75.0 else (0, "BUILD SUCCESSFUL")
+
+    def sleep(s):
+        clock["t"] += s
+    res = fr.run(["./gradlew", "x"], runner=go, sleep=sleep, out=io.StringIO())
+    assert res.rc == 0 and len(res.attempts) == 3 and clock["t"] > 75.0
 
 
 def test_a_success_that_mentions_a_fetch_is_not_retried():
@@ -65,7 +80,7 @@ def test_against_real_processes():
     out = io.StringIO()
     code = f"print({FETCH!r}); raise SystemExit(2)"
     res = fr.run([sys.executable, "-c", code], sleep=lambda s: None, out=out)
-    assert res.rc == 2 and len(res.attempts) == 3 and out.getvalue().count("::warning::") == 2
+    assert res.rc == 2 and len(res.attempts) == 4 and out.getvalue().count("::warning::") == 3
     res = fr.run([sys.executable, "-c", f"print({COMPILE!r}); raise SystemExit(1)"], sleep=lambda s: None,
                  out=io.StringIO())
     assert res.rc == 1 and len(res.attempts) == 1

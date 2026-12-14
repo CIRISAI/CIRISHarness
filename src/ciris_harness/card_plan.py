@@ -49,6 +49,34 @@ PERSON = ("edit", "pick", "press", "confirm", "cancel")
 OWN = ("auto", "poll", "answer", "handoff")
 #: Of those, the acts the app performs (the rest are the node's answers).
 APP_ACTS = ("auto", "poll")
+#: Who takes a step of each kind. The person: their acts, and what the engine does in their place in a dial (reach
+#: a screen, read a code off it, agree, wait for something drawn). The app: its own acts (an act the overlay's
+#: `auto:` or `poll:` names, since CSD/5 has no member that says an act is the app's) and a hand-off between two of
+#: its cards. The node: its answers. `harness`: what the engine does that is no one's act in the task.
+BY_KIND = {**{k: "person" for k in (*PERSON, "navigate", "read", "agree", "wait")},
+           "auto": "app", "poll": "app", "handoff": "app", "answer": "node", "observe": "harness",
+           "signout": "harness"}
+BY = ("person", "app", "node", "harness")
+
+
+def by_of(kind: str) -> str:
+    """Who takes a step of `kind` (BY_KIND); a kind it does not know is the person's, as a driven step is."""
+    return BY_KIND.get(kind, "person")
+
+
+def counts(steps) -> dict:
+    """What a plan asks of whom: every step; the person's (of them, the shell's presses: `navigation`); the app's
+    own; the node's answers. Steps are Step objects or their dicts (a record's)."""
+    def get(s, k, default=None):
+        return s.get(k, default) if isinstance(s, dict) else getattr(s, k, default)
+
+    def who(s):
+        return get(s, "by") or by_of(get(s, "kind") or "")
+    person = [s for s in steps if who(s) == "person"]
+    return {"steps": len(steps), "person": len(person),
+            "navigation": sum(1 for s in person if (get(s, "other") or {}).get("navigation")),
+            "app": sum(1 for s in steps if who(s) == "app"),
+            "node": sum(1 for s in steps if who(s) == "node")}
 
 
 class PlanError(Exception):
@@ -134,6 +162,79 @@ class CardGraph:
                         texts.append(v)
             if texts:
                 self.sends_text[i["id"]] = texts
+        #: instance -> the texts its write may be sent with blank (blank_ok_of)
+        self.blank_ok: dict[str, set] = self._blank_ok(extra.get("blank_ok") or {})
+        #: instance -> (code gap id, ConfirmSheet or None): what the model draws and the code does not (not_drawn_of)
+        self.not_drawn: dict[str, tuple] = self._not_drawn(extra.get("not_drawn") or {})
+
+    def _blank_ok(self, said: dict) -> dict[str, set]:
+        """A write is never planned with one of its texts blank, because the node would refuse an empty name and the
+        model cannot see that refusal. Two things lift that, per instance and text:
+
+          the card's own guard   the act that sends the write, or an Action that opens the sheet that sends it, is
+                                 `enabled:` by a guard that names the text (CSD-103 `add_submit_invite`: `add_key !=
+                                 blank or picked = contact`). The card weighed the text blank; where its guard holds
+                                 with it blank, the write is sent with it blank.
+          the overlay            `blank_ok: {instance: [text, ...]}` in the card's overlay entry, for a card whose
+                                 guard does not say it.
+
+        A `blank_ok` naming an instance that is not the card's, or a text that instance does not send, is a
+        PlanError."""
+        out: dict[str, set] = {}
+        m = self.m
+        for iid, texts in self.sends_text.items():
+            sources = [self.by_id[iid].get("enabled")]
+            for a in m.instances:
+                if a["primitive"] == "Action" and any(e.get("open") == iid for e in m._walk(a.get("effect") or [])):
+                    sources.append(a.get("enabled"))
+            for v in texts:
+                if any(isinstance(src, str) and re.search(rf"\b{re.escape(v)}\b", src) for src in sources):
+                    out.setdefault(iid, set()).add(v)
+        if not isinstance(said, dict):
+            raise PlanError(f"overlay: {self.id} `blank_ok` is {{instance: [text, ...]}}, not {said!r}")
+        for iid, texts in said.items():
+            if iid not in self.by_id:
+                raise PlanError(f"overlay: {self.id} `blank_ok` names `{iid}`, which is no instance of the card")
+            for v in texts if isinstance(texts, list) else [texts]:
+                if v not in self.sends_text.get(iid, []):
+                    raise PlanError(f"overlay: {self.id} `blank_ok` says `{iid}` may send `{v}` blank, and `{iid}` "
+                                    f"sends {self.sends_text.get(iid) or 'no text'}")
+                out.setdefault(iid, set()).add(str(v))
+        return out
+
+    def gap_ids(self) -> set:
+        """The ids of the card's `csd:code_gaps` entries."""
+        try:
+            gaps = csd5.read_blocks(self.path).get("code_gaps") or []
+        except Exception as e:  # noqa: BLE001 — a block that does not parse is the card's finding, said by name
+            raise PlanError(f"{self.id}: its csd:code_gaps block does not read: {e}") from None
+        return {str(g.get("id")) for g in gaps if isinstance(g, dict) and g.get("id")}
+
+    def _not_drawn(self, said) -> dict[str, tuple]:
+        """`not_drawn: {instance: <gap id>}` or `{instance: {gap: <gap id>, under: <ConfirmSheet>}}` in the card's
+        overlay entry: an instance the card's model draws and the code does not, by the `csd:code_gaps` entry of
+        this card that declares it (with `under:`, only while that sheet is open). The run does not ask the app for
+        it, and each step says so (`not_asked`). A gap the card no longer declares is a PlanError: the gap closed,
+        so the line goes too."""
+        if not said:
+            return {}
+        if not isinstance(said, dict):
+            raise PlanError(f"overlay: {self.id} `not_drawn` is {{instance: <gap id> | {{gap, under}}}}, not {said!r}")
+        declared = self.gap_ids()
+        out = {}
+        for iid, v in said.items():
+            gap, under = (v.get("gap"), v.get("under")) if isinstance(v, dict) else (v, None)
+            if iid not in self.by_id:
+                raise PlanError(f"overlay: {self.id} `not_drawn` names `{iid}`, which is no instance of the card")
+            if under is not None and (under not in self.by_id or self.by_id[under]["primitive"] != "ConfirmSheet"):
+                raise PlanError(f"overlay: {self.id} `not_drawn` {iid}: `under: {under}` is no ConfirmSheet of the "
+                                "card")
+            if str(gap) not in declared:
+                raise PlanError(f"overlay: {self.id} `not_drawn` says `{iid}` is the code gap `{gap}`, and the card "
+                                f"declares no such gap (it declares {sorted(declared) or 'none'}): the gap closed, so "
+                                "the line goes too")
+            out[str(iid)] = (str(gap), under)
+        return out
 
     # ── guards and values ────────────────────────────────────────────────────
 
@@ -271,6 +372,11 @@ class CardGraph:
             out = [f"{base}.{option}"] if option else [t for _, t in self.m.tags(inst)]
             olds = [was] if isinstance(was, str) else list(was or []) if not isinstance(was, dict) else []
             out += [o for o in olds if option is None or csd5.option_owns(o, option)]
+            if option:
+                # A Choice whose options are drawn one per row of data (CSD-103's picker: a row per contact) is
+                # claimed by a KEYED `was:` family (`row_community_add_contact_$key`), which no one option owns. The
+                # family is then every option's tag: the driver takes the row that is drawn.
+                out += [o for o in olds if "$" in o and o not in out]
             return out
         if iid in self.drawn_by and not state:
             return list(self.drawn_by[iid])
@@ -309,6 +415,15 @@ class Destination:
     #: {card, until, answers}: the card the origin embeds, driven on the way to `until` (a guard over that card)
     #: before the origin goes on; None for a destination with no section
     section: dict | None = None
+    #: the destination's own mapping, as the overlay gives it (a journey's members are read from it, journey.py)
+    body: dict = field(default_factory=dict)
+    #: the overlay file that declares it
+    source: Path | None = None
+
+    @property
+    def journey(self) -> bool:
+        """A journey: a task across cards with a `path:` (journey.py), planned from where the app stands."""
+        return "path" in self.body
 
 
 @dataclass
@@ -318,6 +433,23 @@ class Overlay:
     chain: str | None
     destinations: dict[str, Destination]
     other_ends: dict[str, dict]
+    #: one Overlay per file when the destinations are several files (a directory, or a list); [] for one file. The
+    #: merged overlay lists every destination; each destination is planned with its OWN file's `cards:` and `node:`
+    #: (Journey.for_destination), since two files may say different things of one card.
+    parts: list = field(default_factory=list)
+    #: the members two files give differently (`cards.CSD-005 (b.yaml)`); [] when the files merge cleanly
+    conflicts: list = field(default_factory=list)
+
+    @property
+    def files(self) -> list[Path]:
+        return [p.path for p in self.parts] if self.parts else [self.path]
+
+    def part_of(self, name: str) -> "Overlay":
+        """The overlay of the file that declares destination `name` (this one, for a single file)."""
+        for p in self.parts:
+            if name in p.destinations:
+                return p
+        return self
 
     def card_extra(self, card_id: str) -> dict:
         return dict((self.doc.get("cards") or {}).get(card_id) or {})
@@ -338,10 +470,85 @@ class Overlay:
                 for r in rows]
 
 
-def load_overlay(path: Path | None = None, cfg: hc.HarnessConfig | None = None) -> Overlay:
-    """The destinations overlay at `path`, else the configuration's `destinations`."""
+def overlay_files(where) -> list[Path]:
+    """The overlay files `where` names: a file; a directory (every `*.yaml` and `*.yml` in it, in name order, not
+    below it); or a list of those. Nothing found is a PlanError naming where."""
+    items = list(where) if isinstance(where, (list, tuple)) else [where]
+    out: list[Path] = []
+    for p in items:
+        p = Path(p)
+        if p.is_dir():
+            out += sorted(x for x in p.iterdir() if x.is_file() and x.suffix in (".yaml", ".yml"))
+        elif p.is_file():
+            out.append(p)
+        else:
+            raise PlanError(f"no destinations overlay at {p}")
+    if not out:
+        raise PlanError(f"no destinations overlay file in {', '.join(str(p) for p in items)}")
+    return out
+
+
+def load_overlay(path=None, cfg: hc.HarnessConfig | None = None) -> Overlay:
+    """The destinations overlay at `path`, else the configuration's `destinations`: one file, a directory of them,
+    or a list (overlay_files). Several files make one overlay of every destination: a destination's name is one
+    across the files, and the same name in two is refused naming both. Each file keeps its own `cards:` and
+    `node:` for the destinations it declares (Overlay.parts, Journey.for_destination)."""
+    where = path if path is not None else (cfg or hc.current()).need("destinations")
+    files = overlay_files(where)
+    several = isinstance(where, (list, tuple)) or Path(where).is_dir()
+    if not several:
+        return _load_one(files[0])
+    parts = [_load_one(f) for f in files]
+    dests: dict = {}
+    seen: dict = {}
+    for p in parts:
+        for name, d in p.destinations.items():
+            if name in seen:
+                raise PlanError(f"overlay: destination `{name}` is named in {seen[name]} and in {p.path}; a "
+                                "destination's name is one across the overlay files")
+            seen[name], dests[name] = p.path, d
+    others = {k: v for p in parts for k, v in p.other_ends.items()}
+    doc, conflicts = _merged_doc(parts)
+    doc["destinations"] = {n: d.body for n, d in dests.items()}
+    ov = Overlay(parts[0].path, doc, next((p.chain for p in parts if p.chain), None), dests, others, parts)
+    ov.conflicts = conflicts
+    return ov
+
+
+#: A journey file's own top-level members (journey.FILE_MEMBERS): read from that file only, never merged.
+_PER_FILE = ("needs", "owned_by", "seed", "texts", "destinations")
+
+
+def _merged_doc(parts: list) -> tuple[dict, list]:
+    """The files' members as one overlay's: a mapping (`cards`, `node`, `wire`, ...) merged by its keys, a list
+    (`observe`) joined. A key two files give differently is a conflict: then each destination is planned, and each
+    file checked, with its own file's members only (Journey.for_destination, check_exits); without one, the merged
+    overlay plans and checks every destination as one file would."""
+    out: dict = {}
+    conflicts: list = []
+    for p in parts:
+        for key, val in p.doc.items():
+            if key in _PER_FILE:
+                continue
+            if isinstance(val, dict):
+                into = out.setdefault(key, {})
+                for k, v in val.items():
+                    if k in into and into[k] != v:
+                        conflicts.append(f"{key}.{k} ({p.path.name})")
+                    into.setdefault(k, v)
+            elif isinstance(val, list):
+                out.setdefault(key, [])
+                out[key] += [x for x in val if x not in out[key]]
+            elif key in out and out[key] != val:
+                conflicts.append(f"{key} ({p.path.name})")
+            else:
+                out.setdefault(key, val)
+    return out, conflicts
+
+
+def _load_one(path: Path) -> Overlay:
     import yaml  # noqa: PLC0415 — check_csd5's own dependency
-    path = path or (cfg or hc.current()).need("destinations")
+    path = Path(path)
     if not path.exists():
         raise PlanError(f"no exits overlay at {path}")
     doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -349,11 +556,13 @@ def load_overlay(path: Path | None = None, cfg: hc.HarnessConfig | None = None) 
     for name, body in (doc.get("destinations") or {}).items():
         if not csd5.IDENT.match(name):
             raise PlanError(f"overlay: destination `{name}` is not a lower-case id")
-        for key in ("from", "ends"):
+        body = body or {}
+        # a journey (journey.py) is planned from its `path:`; its `from:` (when it says one) names its first card
+        for key in (("ends", "path") if "path" in body else ("from", "ends")):
             if not body.get(key):
                 raise PlanError(f"overlay: destination `{name}` has no `{key}:`")
         origins = {}
-        for card, ctxs in body["from"].items():
+        for card, ctxs in (body.get("from") or {}).items():
             origins[card] = [dict(c or {}) for c in (ctxs if isinstance(ctxs, list) else [ctxs])]
         section = None
         if body.get("section") is not None:
@@ -363,7 +572,7 @@ def load_overlay(path: Path | None = None, cfg: hc.HarnessConfig | None = None) 
             section = {"card": str(sec["card"]), "until": str(sec["until"]), "answers": dict(sec.get("answers") or {})}
         dests[name] = Destination(name, str(body.get("says") or ""), origins, dict(body.get("answers") or {}),
                            str(body["ends"]), list(body.get("holds") or []), [str(u) for u in body.get("unreadable") or []],
-                           section)
+                           section, dict(body), path)
     chain = None
     for card, extra in (doc.get("cards") or {}).items():
         if (extra or {}).get("hands_off_when"):
@@ -382,6 +591,22 @@ class Journey:
         self.ov = overlay or load_overlay(cfg=self.cfg)
         self.reg = reg or csd5.load_registry(self.cfg.registry)
         self._graphs: dict[str, CardGraph] = {}
+        self._subs: dict = {}
+
+    def for_destination(self, name: str) -> "Journey":
+        """The Journey a destination is planned in: this one, or, when the destinations are several files that give
+        one member differently, one over the file that declares `name` (its `cards:` and `node:`), sharing this
+        one's configuration and registry."""
+        part = self.ov.part_of(name)
+        if part is self.ov or not self.ov.conflicts:
+            return self
+        if part.path not in self._subs:
+            self._subs[part.path] = Journey(overlay=part, reg=self.reg, cfg=self.cfg)
+        return self._subs[part.path]
+
+    def card_paths(self) -> list:
+        """Every card this Journey, or one it planned a destination in, loaded."""
+        return [g.path for g in self._graphs.values()] + [p for s in self._subs.values() for p in s.card_paths()]
 
     def graph(self, card_id: str) -> CardGraph:
         if card_id not in self._graphs:
@@ -560,7 +785,9 @@ def allowed_edges(g: CardGraph, s: tuple, wants: Wants | None = None, ctr: dict 
         if e.kind == "edit" and e.label.split(" ", 1)[0] != "type":
             continue
         sheet = s[g.ex.sheet_i] if e.kind == "confirm" else None
-        if any(s[g.ex.ix[v]] == "blank" for v in g.sends_text.get(sheet or e.inst or "", [])):
+        sender = sheet or e.inst or ""
+        ok_blank = getattr(g, "blank_ok", {}).get(sender, ())
+        if any(s[g.ex.ix[v]] == "blank" and v not in ok_blank for v in g.sends_text.get(sender, [])):
             continue
         if e.kind == "answer" or e.instant:
             ok, nctr = _answer_allowed(g, e, wants, ctr, any_answer)
@@ -646,6 +873,13 @@ class Step:
     other: dict = field(default_factory=dict)     # `agree`: the other device's instance and tags; `navigate`: screen
     wait_by: list = field(default_factory=list)   # tags pressed again while waiting (a refresh), with wait_seconds
     wait_seconds: float = 0.0
+    #: who takes the step: `person`, `app` or `node` (BY_KIND; `harness` for what the engine does that is no one's
+    #: act, an observation or a sign-out). Set from the kind when it is not given.
+    by: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.by:
+            self.by = by_of(self.kind)
 
     def line(self, texts: dict | None = None) -> str:
         dev = f"{self.device}: " if self.device else ""
@@ -653,7 +887,7 @@ class Step:
             return f"{self.n:>3}  {dev}{self.card}  hand-off: {self.label}"
         if self.kind in ("navigate", "read", "agree", "wait", "observe", "signout"):
             return f"{self.n:>3}  {dev}{self.card}  {self.kind:<8} {self.label}"
-        what = {"answer": "node", "auto": "app ", "poll": "app "}.get(self.kind, "you ")
+        what = {"node": "node", "app": "app "}.get(self.by, "you ")
         tag = f"  [{self.tags[0]}]" if self.tags else ""
         text = ""
         if self.text_key is not None:
@@ -690,7 +924,7 @@ class Trace:
         from dataclasses import asdict  # noqa: PLC0415
         return {"exit": self.exit, "cards": self.cards, "contexts": self.contexts, "answers": self.answers,
                 "text_keys": self.text_keys, "handed": self.handed, "unarmable": self.unarmable, "marks": self.marks,
-                "finals": self.finals, "steps": [asdict(s) for s in self.steps]}
+                "finals": self.finals, "counts": counts(self.steps), "steps": [asdict(s) for s in self.steps]}
 
 
 def _arm_for(j: Journey, g: CardGraph, e: Edge, member: str, outcome: str, carries: dict, wants: Wants) -> tuple[dict | None, str | None]:
@@ -749,6 +983,14 @@ def steps_of(j: Journey, hops: list[Hop], wants_by_card: dict[str, Wants], start
         drawn = {i: g.tags_of(i) for i in sorted(after) if g.by_id[i]["primitive"] != "Action"}
         st = Step(n, h.card, e.kind, e.label, inst=e.inst, leaves=e.leaves, appear=appear, vanish=vanish, states=states,
                   drawn=drawn)
+        for inst, (gap, under) in (getattr(g, "not_drawn", None) or {}).items():
+            # what the model draws here and the code does not, by a declared code gap: not asked of the app, and said
+            if under is not None and h.after[g.ex.sheet_i] != under:
+                continue
+            if any(inst in part for part in (drawn, appear, states)):
+                st.other.setdefault("not_asked", {})[inst] = gap
+            for part in (drawn, appear, vanish, states):
+                part.pop(inst, None)
         if e.inst is not None:
             inst = g.by_id[e.inst]
             st.primitive = inst["primitive"]
@@ -798,10 +1040,14 @@ def plan(j: Journey, exit_name: str, answers: dict | None = None, texts: dict | 
     where the wizard draws it), then the chain to the exit's end, every node answer the happy one unless `answers`
     (or `section_answers`, for the section's card) names another. `real`: another device answers for real, so no
     answer is armed. Deterministic: the same arguments give the same trace."""
+    if exit_name not in j.ov.destinations:
+        raise PlanError(f"no exit `{exit_name}`; the overlay names {sorted(j.ov.destinations)}")
+    j = j.for_destination(exit_name)
     ov = j.ov
-    if exit_name not in ov.destinations:
-        raise PlanError(f"no exit `{exit_name}`; the overlay names {sorted(ov.destinations)}")
     ex = ov.destinations[exit_name]
+    if ex.journey:
+        raise PlanError(f"`{exit_name}` is a journey (a `path:` across cards): it is planned from where the app "
+                        "stands, by journey.plan (`ciris-harness plan` and `run` do that)")
     origin = origin or next(iter(ex.origins))
     if origin not in ex.origins:
         raise PlanError(f"exit `{exit_name}` is reached from {sorted(ex.origins)}, not {origin}")
@@ -1033,7 +1279,29 @@ class ExitReport:
 def check_exits(j: Journey) -> ExitReport:
     """Every exit is reachable; no two exits hold in one reachable state; every reachable end (a leaving act, or a
     terminal state of a card that hands off nothing, or a state with nothing left to do) is one exit or one
-    acknowledged other end. Explored from the valuations each wizard can really hand over."""
+    acknowledged other end. Explored from the valuations each wizard can really hand over.
+
+    Over several overlay files that give a member differently, each file is checked with its own `cards:` and
+    `node:`; files that merge cleanly are checked as one. A journey (a destination with a `path:`, journey.py) is not
+    one card's end and is not explored here: it is checked by planning it."""
+    if j.ov.parts and j.ov.conflicts:
+        out = ExitReport([], {}, {}, [])
+        for p in j.ov.parts:
+            if not p.destinations and not p.other_ends:
+                continue
+            r = check_exits(Journey(overlay=p, reg=j.reg, cfg=j.cfg))
+            out.problems += [f"{p.path.name}: {x}" for x in r.problems]
+            out.reached.update(r.reached)
+            out.others.update(r.others)
+            out.explored += r.explored
+        return out
+    if any(d.journey for d in j.ov.destinations.values()):
+        import dataclasses  # noqa: PLC0415
+        cards_only = dataclasses.replace(j.ov, destinations={n: d for n, d in j.ov.destinations.items()
+                                                             if not d.journey})
+        if not cards_only.destinations and not cards_only.other_ends:
+            return ExitReport([], {}, {}, [])
+        return check_exits(Journey(overlay=cards_only, reg=j.reg, cfg=j.cfg))
     ov = j.ov
     problems: list[str] = []
     reached = {e: 0 for e in ov.destinations}

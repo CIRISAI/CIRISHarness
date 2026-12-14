@@ -87,7 +87,7 @@ def clean(monkeypatch):
     ({"beats": [{"name": "x", "wait": 2, "device": "a"}]}, "a wait is on no device"),
     ({"beats": [{"name": "x", "device": "z", "to": "new_id"}]}, "device 'z' is not one of the spec's devices"),
     ({"pace": {"step_s": 31}}, "pace.step_s is seconds from 0 to 30"),
-    ({"pace": {"fps": 2}}, "`pace` is {step_s, beat_s}"),
+    ({"pace": {"fps": 2}}, "`pace` is {step_s, beat_s, end_s}"),
     ({"content": {"Name": "x"}}, "is not a lower-case text name"),
     ({"content": {"name": "x" * 2001}}, "at most 2000 characters"),
     ({"content": {"name": "a\x07b"}}, "content.name has a control character"),

@@ -3,6 +3,65 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- **Journeys: a task across cards, from an app that is already set up** (CIRISClient's `testing/gate/EXTRACTION.md`
+  section 12, rows J1 to J10). CIRISClient measures its UX refactor on tasks such as "find a chat with a person and
+  send a message", which start on a signed-in app, cross the shell and two cards, and are judged on a room a seed
+  made. 0.9.1 could load such a destination and not plan it, so the consumer planned and drove it with its own
+  `task_run.py`. New module `journey`; docs/reference.md and docs/capture-and-ab.md, "Journeys". **Planned on real
+  cards; driven only against fakes.**
+  - A destination with a `path:` is a journey (J1): `reach: <Screen>` legs and `card:` legs walked to their `to:`
+    marks (`through: <act>`, `until: <guard>`; a mark's `answers:` keeps the rest of the node's default answer). A
+    `through:` that names no act is a plan error naming the mark; a path whose `ends:` does not hold is refused.
+  - **New host part `shell`** (J2): `opening(has_agent)`, `hops(place, screen, has_agent, window)` and, optionally,
+    `place(device, screen)`. Each tag is one `press` the person takes, marked `navigation`, held by the pace and
+    filmed; the last is checked by the screen the app reaches, and a wrong one fails naming the screen.
+  - **New host part `seed`** (J3): `make(seeds, run)` and, optionally, `check(seeds)`. A journey's `needs: owned`
+    starts where the app opens (`--from-here` for a developer's run); its `seed:` is made, then the plan is made from
+    where the app stands. `--mode` reaches only a card that declares `mode`, and `--window` one that declares
+    `window`. A journey that seeds on a host with no `seed` part is `unimplemented`, by name.
+  - **On a leg** (J3): a run spec whose device names a journey runs the first run that makes the app owned first
+    (the journey's `owned_by:`, else the leg's `target`), unfilmed and recorded apart (`first_run-<platform>.json`),
+    then the journey with the leg's capture (`journey-<platform>.json`). The leg writes its values for the seed to
+    `<work>/journey-values.json`. The journey's row is its record's verdict.
+  - The manifest's `destinations` may be a directory or a list (J4). The files merge into one overlay; a name in two
+    files is refused naming both, and when two files give a member differently each destination is planned with its
+    own file's. The destinations check skips journeys.
+  - Holds (J5): `{name}` in a route, a pick or a value (a seed's value, a text the run typed); `name[k=v]` in a
+    pick (also for a first run's holds); `host:` any host the seed made; `then:` a call over the API with its own
+    holds, recorded apart.
+  - A pick on a Choice claimed by a keyed `was:` family carries the family (J6). A write is sent with a text blank
+    when the act's own `enabled:` names the text, or the overlay's `blank_ok:` says so (J7). `not_drawn:` in a card's
+    overlay entry: an instance a declared `csd:code_gaps` entry says the code does not draw is not asked of the app,
+    and the step says which gap (J8). The last three apply to every plan.
+  - A still's `after:` may name an act or an answer (`send`, `CSD-091.send`, `CSD-091.room`) (J9).
+  - A leg suite may name `{capture}` and `{capture_dir}` (J10).
+  - The record: `plan` (with `journey`, `place`, `window`, `not_asked`), `counts`, `start`, `seed` (values, never a
+    session), `ends_on`, `timing`, `holds`, `then`.
+- **Who takes each step is in every record** (not only a journey's). CIRISClient's baseline pages had to correct
+  their counts by hand, because a driven row's label said "press load" for the app's own read. Each planned step has
+  `by` (`person`, `app`, `node`; `harness` for an observation or a sign-out), each driven row has `by`, `kind`,
+  `card` and `navigation`, each step of the cut list has `by` and `navigation` (and `cuts.csv` two columns), and a
+  plan has `counts` (`steps`, `person`, `navigation`, `app`, `node`). `plan` prints them. CSD/5 has no member that
+  says an act is the app's, so the overlay's `auto:` and `poll:` say it, as before. `replay` compares a record cut
+  before these members without them.
+- **A filmed run ends on the screen the person lands on.** CIRISClient's first-run clips all ended on the startup
+  screen: the clip stopped at the plan's last step, the node's answer. After the last step the run now waits for the
+  destination's `ends_on:` (a tag, or `{tag, text}`; not drawn in time is a `fail`), holds `pace.end_s` (0 to 30 s,
+  default twice `step_s`, cut at the mesh deadline), then takes the `end` stills and stops the clip. A journey with
+  no `ends_on:` reads its holds first. `pace.end_s` is refused in a scene. Resolve's `pace` record has `end_s`.
+- **`ab compare` reads a journey** (and every plan's counts): each arm's `destination.counts`, `prelude` (the first
+  run that made the app owned, never counted) and `timing`; per platform `plan.counts`, `plan.difference` (arm B less
+  arm A) and `plan.says` ("Arm B: 2 fewer steps the person takes (3 against 5); 2 fewer of them navigation ...").
+  The plan difference names who takes each step and marks navigation. The page has a column per count and the
+  sentence; the step summary has the sentence per platform.
+- **A dependency fetch is retried for longer**: four attempts, 30, 60 and 90 s apart (three minutes of waiting), not
+  three attempts 20 and 40 s apart. Two CIRISClient runs lost a leg's build to a Maven Central outage of about 75 s
+  with every attempt inside it. The retry is the engine's (`retry-on-fetch`, which `platform build` and `build` use).
+- Resolve counts a paced run's holds from the journey a leg's device names, not from the first run before it; the
+  shell's presses are not in that count, because resolve imports no host part.
+
 ## 0.9.1 (2026-12-14)
 
 - The docs say what the first scene across two real runners showed (CIRISClient runs 49217281534, 49221559712

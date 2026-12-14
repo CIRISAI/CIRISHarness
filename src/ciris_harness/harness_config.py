@@ -86,6 +86,7 @@ ENGINE_MODULES = (
     "lanes",              # lanes (H13): a no-node suite run over several runners, the deal of its cases, completeness
     "cycles",             # cycles: an app sent to the background and brought back, judged resumed and not restarted
     "facts",              # a device's own facts, from the host, as answers under every explicit one; where each came from
+    "journey",            # journeys: a task across cards from an owned app, the shell's presses, a seed, the counts
 )
 #: The package the engine modules live in.
 ENGINE_PACKAGE = "ciris_harness"
@@ -104,7 +105,8 @@ MEMBERS: dict[str, str] = {
     "registry": "file",           # ui_primitives.json, vendored from CIRISConstitution
     "card_model": "file",         # the module that holds the card loader and the explorer (check_csd5.py)
     "overlays": "dir",            # case overlays
-    "destinations": "file",       # the destinations overlay (named ends and their post-conditions)
+    "destinations": "overlays",   # the destinations overlay: a file, a directory of them, or a list (named ends,
+                                  # journeys, and their post-conditions; card_plan.load_overlay)
     "cases": "file",              # the generated cases (check_csd5.py --cases)
     "dials": "dir",               # dial files
     "source_root": "dir",         # the source tree the tag scan reads
@@ -150,7 +152,8 @@ class HarnessConfig:
     registry: Path | None = None
     card_model: Path | None = None
     overlays: Path | None = None
-    destinations: Path | None = None
+    #: a file or a directory, or a tuple of them (several files: card_plan.overlay_files)
+    destinations: Path | tuple | None = None
     cases: Path | None = None
     dials: Path | None = None
     source_root: Path | None = None
@@ -273,6 +276,8 @@ class HarnessConfig:
         base = self.manifest.parent if self.manifest is not None else None
 
         def rel(p):
+            if isinstance(p, tuple):
+                return [rel(x) for x in p]
             if not isinstance(p, Path):
                 return p
             inside = self.bundle_rel(p)
@@ -529,6 +534,13 @@ def _value(name: str, kind: str, raw, base: Path, where: str):
     if kind == "bundle":
         from ciris_harness import cards_bundle as cb  # noqa: PLC0415 - it imports this module
         return cb.parse_spec(raw, where)
+    if kind == "overlays":
+        # one file, a directory of them, or a list of either: each must exist (card_plan.overlay_files reads them)
+        if isinstance(raw, list):
+            if not raw:
+                raise HarnessError(f"harness member `{name}` ({where}) is a file, a directory or a non-empty list")
+            return tuple(_value(name, "path", x, base, where) for x in raw)
+        return _value(name, "path", raw, base, where)
     if not isinstance(raw, (str, Path)) or not str(raw):
         raise HarnessError(f"harness member `{name}` ({where}) is a non-empty string, not {raw!r}")
     if kind == "str":

@@ -318,7 +318,8 @@ def go(consumer, counts, **inputs):
 
 def test_resolve_counts_only_the_steps_that_hold_and_says_so(consumer):
     out = go(consumer, (28, 15))
-    assert out["pace"] == {"step_s": 1.0, "held": True, "why": "", "steps": 28, "held_steps": 15, "holds_s": 15.0}
+    assert out["pace"] == {"step_s": 1.0, "end_s": 2.0, "held": True, "why": "", "steps": 28, "held_steps": 15,
+                           "holds_s": 15.0}
     assert ("- pace: 1 s held after each step the person takes; 15 of 28 planned steps hold 15 s (none after the "
             "app's own steps or the node's answers)") in r.summary(out)
 

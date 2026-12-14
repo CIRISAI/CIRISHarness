@@ -527,6 +527,21 @@ def leg_answers(spec: dict, legs: list) -> dict:
     return out
 
 
+def _journey_of(spec: dict, legs: list) -> Optional[str]:
+    """The journey a leg's device names as its destination (journey.py), or None: no such device, no overlay to
+    read, or a destination of one card."""
+    from ciris_harness import card_plan as cp  # noqa: PLC0415
+    names = [((spec.get("devices") or {}).get(cap.leg_device(spec, p)[0]) or {}).get("destination") for p in legs]
+    names = [n for n in names if n]
+    if not names:
+        return None
+    try:
+        ov = cp.load_overlay()
+    except (cp.PlanError, hc.HarnessError):
+        return None
+    return next((n for n in names if getattr(ov.destinations.get(n), "journey", False)), None)
+
+
 def pace_checks(inputs: dict, spec: dict, legs: list, minutes: int, run_steps) -> Optional[dict]:
     """A `run:` spec's `pace` in mode `run` (capture.run_pace): {step_s, held, why}, and when it is held (the run
     films, on platform legs) the planned `steps` and the `holds_s` they add up to. None with no pace. A paced run
@@ -538,12 +553,16 @@ def pace_checks(inputs: dict, spec: dict, legs: list, minutes: int, run_steps) -
     if said is None:
         return None
     if said["held"] and not legs:
-        said = {**said, "held": False, "why": "a run is filmed on platform legs, and this run has no `platforms`"}
+        said = {**said, "held": False, "end_s": 0.0,
+                "why": "a run is filmed on platform legs, and this run has no `platforms`"}
     if not said["held"] or not inputs["target"]:      # a leg with no target says so itself (platform_leg)
         return said
     from ciris_harness import card_plan as cp  # noqa: PLC0415
     from ciris_harness import platform_leg as pl  # noqa: PLC0415
     target, step_s = inputs["target"], said["step_s"]
+    # A leg whose device's destination is a journey films the journey, not the first run that makes the app owned
+    # before it (platform_leg.run_journey): its holds are the journey's.
+    target = _journey_of(spec, legs) or target
     try:
         # the longest plan over the legs: each leg's device may be given answers of its own, which change its plan
         by_leg = leg_answers(spec, legs)

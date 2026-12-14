@@ -352,16 +352,29 @@ def _with_notes(why: str, notes: list) -> str:
 
 # ─── pace: a filmed run held after each step, so the clip can be watched ─────
 
+#: The most a filmed run holds on the screen the person lands on, after its last step (`pace.end_s`).
+END_MAX_S = 30.0
+
+
+def end_hold(spec: Optional[dict]) -> float:
+    """Seconds a filmed run holds on the screen the person lands on before its clip stops: `pace.end_s` when the
+    spec gives it (0 to END_MAX_S), else twice `pace.step_s` (the result is read), else 0."""
+    pace = (spec or {}).get("pace") or {}
+    if pace.get("end_s") is not None:
+        return min(END_MAX_S, max(0.0, float(pace["end_s"])))
+    return min(END_MAX_S, 2 * float(pace.get("step_s") or 0))
+
+
 def run_pace(spec: Optional[dict], value: Optional[str]) -> Optional[dict]:
-    """A run's pace, from its spec and what it captures: {step_s, held, why}, or None when the spec sets no
+    """A run's pace, from its spec and what it captures: {step_s, end_s, held, why}, or None when the spec sets no
     `pace.step_s` above 0. A run is paced only when it films (`clips`): a hold changes nothing in a still."""
     step_s = float(((spec or {}).get("pace") or {}).get("step_s") or 0)
     if step_s <= 0:
         return None
     if "clips" not in PARTS.get(value or "none", frozenset()):
-        return {"step_s": step_s, "held": False,
+        return {"step_s": step_s, "end_s": 0.0, "held": False,
                 "why": f"a run is paced only when it films (capture `clips`); this one captures {value or 'none'!r}"}
-    return {"step_s": step_s, "held": True, "why": ""}
+    return {"step_s": step_s, "end_s": end_hold(spec), "held": True, "why": ""}
 
 
 def held_after(step) -> bool:
@@ -478,8 +491,12 @@ class Clips:
 
     def after_step(self, step) -> None:
         if self.tl is not None:
+            from ciris_harness import card_plan as cp  # noqa: PLC0415
+            other = getattr(step, "other", None) or {}
             self.tl.mark(f"step {getattr(step, 'n', '?')}", "step", getattr(step, "device", None),
-                         label=getattr(step, "label", ""))
+                         label=getattr(step, "label", ""),
+                         by=getattr(step, "by", "") or cp.by_of(getattr(step, "kind", "") or ""),
+                         **({"navigation": True} if other.get("navigation") else {}))
 
     def _stop_all(self, why: str) -> None:
         with self._lock:
@@ -617,7 +634,8 @@ def _load_json(p: Path) -> Optional[dict]:
 
 
 def write_cuts_csv(capture_dir: Path) -> Optional[Path]:
-    """`cuts.csv` beside `cuts.json`: offset, name, kind, device, edge; what an editor's import takes."""
+    """`cuts.csv` beside `cuts.json`: offset, name, kind, device, edge, and for a step who took it (`person`, `app`,
+    `node`) and whether it was navigation; what an editor's import takes."""
     import csv  # noqa: PLC0415
     doc = _load_json(Path(capture_dir) / CUTS)
     if doc is None:
@@ -625,9 +643,10 @@ def write_cuts_csv(capture_dir: Path) -> Optional[Path]:
     p = Path(capture_dir) / CUTS_CSV
     with p.open("w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["t_s", "name", "kind", "device", "edge"])
+        w.writerow(["t_s", "name", "kind", "device", "edge", "by", "navigation"])
         for c in sorted(doc.get("cuts") or [], key=lambda x: x.get("t", 0)):
-            w.writerow([c.get("t"), c.get("name"), c.get("kind"), c.get("device") or "", c.get("edge") or ""])
+            w.writerow([c.get("t"), c.get("name"), c.get("kind"), c.get("device") or "", c.get("edge") or "",
+                        c.get("by") or "", "yes" if c.get("navigation") else ""])
     return p
 
 
