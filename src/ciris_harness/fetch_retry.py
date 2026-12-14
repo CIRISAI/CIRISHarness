@@ -8,7 +8,8 @@ Linux and Android leg in 25 seconds: the Chaquopy plugin "was not found in any o
 plugin portal, Maven Central). That is a repository not answering, not a missing plugin. The rule it keeps:
 
   * a COMPILE ERROR IS NEVER RETRIED. Only output that names a fetch failure (FETCH_PATTERNS) is, at most
-    `attempts - 1` times more, with a growing pause (20 s, 40 s);
+    `attempts - 1` times more, with a growing pause (30 s, 60 s, 90 s: three minutes of waiting in all, so a
+    retry outlasts a registry that does not answer for a minute or two);
   * every retry is SAID OUT LOUD (`::warning::` with the line that matched), so a flaky repository stays visible
     instead of being absorbed;
   * the command's own exit code is the result: the last attempt's, unchanged.
@@ -42,9 +43,12 @@ FETCH_PATTERNS = (
     r"PKIX path",
     r"Remote host terminated the handshake",
 )
-ATTEMPTS = 3
+#: Four attempts, the pauses between them growing: 30, 60 and 90 s. Three attempts 20 and 40 s apart lasted about a
+#: minute, and two CIRISClient runs lost a leg's build to a Maven Central outage of about 75 seconds (every attempt
+#: "could not resolve", then failure). A fetch failure usually fails in seconds, so the pauses are the window.
+ATTEMPTS = 4
 #: seconds to wait before attempt n+1 is n * PAUSE_S
-PAUSE_S = 20
+PAUSE_S = 30
 
 
 @dataclass
