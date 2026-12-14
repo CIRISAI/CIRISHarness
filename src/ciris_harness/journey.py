@@ -146,7 +146,7 @@ def load(j: cp.Journey, name: str) -> Journey:
     d = j.ov.destinations[name]
     if not d.journey:
         raise JourneyError(f"`{name}` is a destination of one card (no `path:`), not a journey")
-    body, top = d.body, j.ov.doc
+    body, top = d.body, j.ov.part_of(name).doc         # the file's own top: `needs`, `seed`, `texts` are per file
     where = f"{d.source or 'overlay'}: {name}"
     unknown = sorted(set(body) - MEMBERS)
     if unknown:

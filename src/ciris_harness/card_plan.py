@@ -437,6 +437,8 @@ class Overlay:
     #: merged overlay lists every destination; each destination is planned with its OWN file's `cards:` and `node:`
     #: (Journey.for_destination), since two files may say different things of one card.
     parts: list = field(default_factory=list)
+    #: the members two files give differently (`cards.CSD-005 (b.yaml)`); [] when the files merge cleanly
+    conflicts: list = field(default_factory=list)
 
     @property
     def files(self) -> list[Path]:
@@ -506,8 +508,42 @@ def load_overlay(path=None, cfg: hc.HarnessConfig | None = None) -> Overlay:
                                 "destination's name is one across the overlay files")
             seen[name], dests[name] = p.path, d
     others = {k: v for p in parts for k, v in p.other_ends.items()}
-    doc = {"destinations": {n: d.body for n, d in dests.items()}}
-    return Overlay(parts[0].path, doc, next((p.chain for p in parts if p.chain), None), dests, others, parts)
+    doc, conflicts = _merged_doc(parts)
+    doc["destinations"] = {n: d.body for n, d in dests.items()}
+    ov = Overlay(parts[0].path, doc, next((p.chain for p in parts if p.chain), None), dests, others, parts)
+    ov.conflicts = conflicts
+    return ov
+
+
+#: A journey file's own top-level members (journey.FILE_MEMBERS): read from that file only, never merged.
+_PER_FILE = ("needs", "owned_by", "seed", "texts", "destinations")
+
+
+def _merged_doc(parts: list) -> tuple[dict, list]:
+    """The files' members as one overlay's: a mapping (`cards`, `node`, `wire`, ...) merged by its keys, a list
+    (`observe`) joined. A key two files give differently is a conflict: then each destination is planned, and each
+    file checked, with its own file's members only (Journey.for_destination, check_exits); without one, the merged
+    overlay plans and checks every destination as one file would."""
+    out: dict = {}
+    conflicts: list = []
+    for p in parts:
+        for key, val in p.doc.items():
+            if key in _PER_FILE:
+                continue
+            if isinstance(val, dict):
+                into = out.setdefault(key, {})
+                for k, v in val.items():
+                    if k in into and into[k] != v:
+                        conflicts.append(f"{key}.{k} ({p.path.name})")
+                    into.setdefault(k, v)
+            elif isinstance(val, list):
+                out.setdefault(key, [])
+                out[key] += [x for x in val if x not in out[key]]
+            elif key in out and out[key] != val:
+                conflicts.append(f"{key} ({p.path.name})")
+            else:
+                out.setdefault(key, val)
+    return out, conflicts
 
 
 def _load_one(path: Path) -> Overlay:
@@ -558,10 +594,11 @@ class Journey:
         self._subs: dict = {}
 
     def for_destination(self, name: str) -> "Journey":
-        """The Journey a destination is planned in: this one, or, when the destinations are several files, one over
-        the file that declares `name` (its `cards:` and `node:`), sharing this one's configuration and registry."""
+        """The Journey a destination is planned in: this one, or, when the destinations are several files that give
+        one member differently, one over the file that declares `name` (its `cards:` and `node:`), sharing this
+        one's configuration and registry."""
         part = self.ov.part_of(name)
-        if part is self.ov:
+        if part is self.ov or not self.ov.conflicts:
             return self
         if part.path not in self._subs:
             self._subs[part.path] = Journey(overlay=part, reg=self.reg, cfg=self.cfg)
@@ -1244,9 +1281,10 @@ def check_exits(j: Journey) -> ExitReport:
     terminal state of a card that hands off nothing, or a state with nothing left to do) is one exit or one
     acknowledged other end. Explored from the valuations each wizard can really hand over.
 
-    Over several overlay files, each file is checked with its own `cards:` and `node:`. A journey (a destination
-    with a `path:`, journey.py) is not one card's end and is not explored here: it is checked by planning it."""
-    if j.ov.parts:
+    Over several overlay files that give a member differently, each file is checked with its own `cards:` and
+    `node:`; files that merge cleanly are checked as one. A journey (a destination with a `path:`, journey.py) is not
+    one card's end and is not explored here: it is checked by planning it."""
+    if j.ov.parts and j.ov.conflicts:
         out = ExitReport([], {}, {}, [])
         for p in j.ov.parts:
             if not p.destinations and not p.other_ends:

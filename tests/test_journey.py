@@ -146,6 +146,22 @@ def test_j4_a_directory_of_overlays_finds_a_destination_of_each_file_and_plans_e
     assert ov.part_of("chat").card_extra("CSD-083") == {} and ov.destinations["chat"].journey
     listed = cp.load_overlay([tmp_path / "first_run.yaml", tmp_path / "chat.yaml"])
     assert sorted(listed.destinations) == ["chat", "new_id"]
+    # files that merge cleanly are one overlay: a first run planned from the merged one keeps its card's members
+    assert ov.conflicts == [] and ov.card_extra("CSD-083") == {"auto": ["a"]} and "seed" not in ov.doc
+
+
+def test_j4_two_files_that_give_one_card_differently_are_planned_and_checked_each_with_its_own(tmp_path,
+                                                                                                monkeypatch):
+    jf.fake_card_model(monkeypatch)
+    jf.write_overlay(tmp_path, {"cards": {"CSD-005": {"auto": ["load"]}}, "observe": [{"drawn": "x", "answers": {}}],
+                                "destinations": {"one": {"from": {"CSD-005": [{}]}, "ends": "a = b"}}}, "a.yaml")
+    jf.write_overlay(tmp_path, {"cards": {"CSD-005": {"auto": ["load", "list_poll"]}},
+                                "observe": [{"drawn": "y", "answers": {}}],
+                                "destinations": {"two": {"from": {"CSD-005": [{}]}, "ends": "a = b"}}}, "b.yaml")
+    ov = cp.load_overlay(tmp_path)
+    assert ov.conflicts == ["cards.CSD-005 (b.yaml)"]
+    assert ov.part_of("two").card_extra("CSD-005") == {"auto": ["load", "list_poll"]}
+    assert [r["drawn"] for r in ov.observations()] == ["x", "y"]        # what the app shows: every file's rows
 
 
 def test_j4_the_same_destination_in_two_files_is_refused_naming_both(tmp_path, monkeypatch):
