@@ -58,8 +58,9 @@ ships no media of its own. All of it is in [docs/capture-and-ab.md](docs/capture
 
 What has run on real apps, and what has only run against fakes, is listed at the end of
 [docs/capture-and-ab.md](docs/capture-and-ab.md). In short, on hosted runners: stills compared across two arms have run on
-Linux, and clips have been filmed on Linux, macOS, Windows, Android and iOS. A paced clip, a comparison against a
-different build of an app, and a scene have not run on a real app yet.
+Linux, and clips have been filmed on Linux, macOS, Windows, Android and iOS. A scene across two runners has run on
+a Linux desktop and an Android phone, with its clips and stills ([docs/cross-runner.md](docs/cross-runner.md)). A
+comparison against a different build of an app has not run on a real app yet.
 
 ## Four verdicts, no partial credit
 

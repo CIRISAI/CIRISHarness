@@ -5,6 +5,9 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- The docs say what the first scene across two real runners showed (CIRISClient runs 49217281534, 49221559712
+  and 49226253460): `docs/cross-runner.md`, "What has run, and what has not", and the end of
+  `docs/capture-and-ab.md`.
 - A worker's record has its own steps. The coordinator's record times a remote step from writing it to the
   mailbox until the result is read back, so across real runners its `seconds` for a worker's device are mostly
   the mailbox's (CIRISClient run 49221559712: about 5 s a step for the phone, 0.2 s a step for the coordinator's

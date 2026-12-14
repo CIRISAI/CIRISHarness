@@ -262,16 +262,48 @@ A place with no record is an `error`, even when another place left a red one.
 the Linux leg and the Android leg, each running the agent's chat half as a suite, trading contacts, with a joint
 check over both sides' results.
 
-## What has not run yet
+## What has run, and what has not
 
 The tests drive every rule above with fakes: an in-memory mailbox, a fake of GitHub's results service, a fake node,
 a fake planner, fake legs and subprocesses. The artifact mailbox itself runs on real runners in the self-test, on
 three operating systems and through a called workflow.
 
+**A scene across two real runners has run.** CIRISClient's `ux_before_add_device` (a Linux desktop to `new_id`,
+then an Android phone to `add_device` of it; CIRISClient#472), through `harness.yml`, with `contents: read` and no
+secret:
+
+| run | engine | what happened |
+|---|---|---|
+| [49217281534](https://github.com/CIRISAI/CIRISClient/actions/runs/49217281534) | v0.9.0 | The probe, the barrier, the coordinator, the worker and both clips worked. Failed at step 35 of 66: a control below the fold of a phone's long step (fixed in the driver). |
+| [49221559712](https://github.com/CIRISAI/CIRISClient/actions/runs/49221559712) | v0.9.0 and the fixes | The plan passed, 66 of 66. The consumer's Android recorder could not join a clip longer than 180 s (fixed there). |
+| [49226253460](https://github.com/CIRISAI/CIRISClient/actions/runs/49226253460) | v0.9.0 and the fixes | Green, with `capture: marketing`: both clips verified, seven stills, the worker's own step timings in its record. |
+
+What those runs showed:
+
+- **The probe in `harness.yml`** answered each time ("the results service answered ListArtifacts").
+- **The barrier** held the faster leg for 292, 166 and 367 seconds while the other built its app and booted its
+  emulator. Both mesh clocks then started within seconds of each other.
+- **The nodes met through the canonical.** Each leg's host started its node as a shipped install starts
+  (`canonical_hints=2`), and the phone's request reached the desktop's node. Afterwards the phone's node reported
+  one direct link (an observation; no claim was made).
+- **One step for a worker costs about 2 to 9 seconds**, where the self-test found half of single messages within
+  0.8 seconds. Over 26 steps it was 3.3 to 7.6 seconds in the second run and 1.9 to 9.3 in the third. A step is a
+  write, a read, a write and a read, and in a paced scene each reader has backed off to one listing every few
+  seconds by the time the next message is written. The coordinator's record therefore times a worker's steps with
+  the mailbox in them. The worker's own record has the steps as its driver timed them (about 4 seconds for the same
+  26 steps).
+- **Each place wrote about 30 messages** for a scene of 66 steps with 26 on the worker (a ready mark, a hello, one
+  per step and one per result, a stop), far under the 450 a job may write. This is counted from the plan; the mail
+  itself was deleted.
+- **The sweep left no mail** in any of the three runs' artifacts ("rendezvous close: the artifacts mailbox is
+  empty").
+
 These have not run yet:
 
-- `harness.yml`'s own mailbox steps, which first run for real in the release that carries them (the self-test's
-  called workflow uses the same action, at the same commit, in the same way);
-- two real runners behind two NATs, and the issue mailbox under a real token;
-- a node started as a shipped install on a runner, reaching the canonical;
+- a dial across runners (a scene is a dial cut into beats, so the coordinator and the worker are the same; the
+  suites, the values between runners and the joint check are not);
+- more than two places, and a node chunk beside a leg;
+- an A/B of a scene across runners (each arm its own group on the mailbox);
+- two runners whose NATs are known, and the `nat: direct` claim;
+- the issue mailbox under a real token;
 - CIRISAgent's `nat_peer` and `cross_platform_chat` as suites, and its `check_direct_links.py` as a joint check.
