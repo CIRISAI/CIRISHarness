@@ -5,6 +5,11 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- A worker's record has its own steps. The coordinator's record times a remote step from writing it to the
+  mailbox until the result is read back, so across real runners its `seconds` for a worker's device are mostly
+  the mailbox's (CIRISClient run 49221559712: about 5 s a step for the phone, 0.2 s a step for the coordinator's
+  own desktop). `worker-<platform>.json` now has `steps`: the rows the worker's own driver wrote, each timed on
+  the worker's runner, as a `run` record has them.
 - A control below the fold is scrolled to, however long the page is on the device. The driver gave up after four
   scrolls down and eight up, and how far one scroll moves is the host's. On the first scene across real runners
   (CIRISClient run 49217281534, a Linux desktop and an Android phone) the phone's first wizard step was longer

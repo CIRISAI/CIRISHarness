@@ -894,6 +894,11 @@ def cmd_worker(args) -> int:
     hooks = [h for h in (camera.after_step if camera else None, clips.after_step if clips else None) if h]
     stopped = w.serve(idle_timeout=args.idle_timeout, platform=args.platform or "",
                       after_step=(lambda st: [h(st) for h in hooks]) if hooks else None)
+    # THIS DEVICE'S STEPS, TIMED WHERE THEY RAN. The coordinator's record times a remote step from writing it to the
+    # mailbox until the result is read back, so across real runners its `seconds` for this device are mostly the
+    # mailbox's (CIRISClient run 49221559712: about 5 s a step on the phone, 0.2 s a step on the coordinator's own
+    # desktop). The driver here timed each step on this runner: the same rows a `run` record has.
+    rec.doc["steps"] = list(w.driver.report.steps)
     statuses = ["pass" if stopped else "error"]
     statuses += [v["status"] for v in rec.doc["display_names"].values()]
     if clips is not None:
