@@ -25,9 +25,9 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
     (the journey's `owned_by:`, else the leg's `target`), unfilmed and recorded apart (`first_run-<platform>.json`),
     then the journey with the leg's capture (`journey-<platform>.json`). The leg writes its values for the seed to
     `<work>/journey-values.json`. The journey's row is its record's verdict.
-  - The manifest's `destinations` may be a directory or a list (J4); each file keeps its own `cards:` and `node:`,
-    and a name in two files is refused naming both. The destinations check takes each file in turn and skips
-    journeys.
+  - The manifest's `destinations` may be a directory or a list (J4). The files merge into one overlay; a name in two
+    files is refused naming both, and when two files give a member differently each destination is planned with its
+    own file's. The destinations check skips journeys.
   - Holds (J5): `{name}` in a route, a pick or a value (a seed's value, a text the run typed); `name[k=v]` in a
     pick (also for a first run's holds); `host:` any host the seed made; `then:` a call over the API with its own
     holds, recorded apart.

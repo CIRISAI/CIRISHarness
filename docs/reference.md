@@ -152,10 +152,12 @@ A pick on a Choice whose options are drawn one per row of data, claimed by a key
 
 ### Several overlay files
 
-The manifest's `destinations` may be a file, a directory (every `*.yaml` in it) or a list of either. Each file keeps
-its own `cards:` and `node:` for the destinations it declares, and a destination's name is one across the files: the
-same name in two files is refused, naming both. The destinations check explores each file's one-card destinations
-with that file's members; a journey is checked by planning it.
+The manifest's `destinations` may be a file, a directory (every `*.yaml` in it) or a list of either. A destination's
+name is one across the files: the same name in two files is refused, naming both. The files' members merge into one
+overlay (`cards`, `node` and `wire` by key, `observe` rows joined), so a first run reads every file's; a journey
+file's `needs`, `owned_by`, `seed` and `texts` are its own. When two files give a member differently
+(`Overlay.conflicts`), each destination is planned, and each file's one-card destinations checked, with its own
+file's members only. A journey is checked by planning it, not by the destinations check.
 
 ### Plan and run
 
