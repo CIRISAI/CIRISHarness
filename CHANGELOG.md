@@ -5,6 +5,26 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- The docs say what the first scene across two real runners showed (CIRISClient runs 49217281534, 49221559712
+  and 49226253460): `docs/cross-runner.md`, "What has run, and what has not", and the end of
+  `docs/capture-and-ab.md`.
+- A worker's record has its own steps. The coordinator's record times a remote step from writing it to the
+  mailbox until the result is read back, so across real runners its `seconds` for a worker's device are mostly
+  the mailbox's (CIRISClient run 49221559712: about 5 s a step for the phone, 0.2 s a step for the coordinator's
+  own desktop). `worker-<platform>.json` now has `steps`: the rows the worker's own driver wrote, each timed on
+  the worker's runner, as a `run` record has them.
+- A control below the fold is scrolled to, however long the page is on the device. The driver gave up after four
+  scrolls down and eight up, and how far one scroll moves is the host's. On the first scene across real runners
+  (CIRISClient run 49217281534, a Linux desktop and an Android phone) the phone's first wizard step was longer
+  than four of the host's scrolls: `btn_setup_you_add_device` was refused as "composed but off screen" after all
+  twelve, and the scene failed at step 35 of 66. The driver now scrolls down until the control can be acted on or
+  the Screen's `scroll_to` raises (the end of the page, or an app with no scroll), then up the same way. Against a
+  Screen that never raises, the bound is `card_drive.SCROLLS` (24) down and twice that up.
+- A worker types the texts the coordinator's plan holds for its device. A step carries the name of its text,
+  never the words. The coordinator's own device was driven with the plan's texts; a worker on another runner held
+  the defaults and a scene's `content`, so an added device typed the default name `gate` where the plan says its
+  test name, `qa-<run>-<platform>-<device>`. `first_run.worker_texts` builds a worker's texts from the run spec
+  the way the plan does. Seen while preparing the first scene across real runners (CIRISClient#472).
 - The mailbox self-test no longer runs on every push. It runs every day, by hand, and on a push that changes
   the mailbox, its action or a workflow that carries it. It is seven jobs on three operating systems, and on the
   day it was written it ran for docs-only commits while consumers' harness runs waited for runners.

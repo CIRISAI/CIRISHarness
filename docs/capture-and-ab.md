@@ -724,7 +724,7 @@ test runs `ffmpeg` or `ffprobe`.
 
 These parts have not run against a real app at all:
 
-- the real `still`, `display_name` and `quiet` parts (CIRISClient's host adapter). No host registers `quiet` yet;
+- the real `display_name` and `quiet` parts (CIRISClient's host adapter). No host registers `quiet` yet;
 - an arm B client built from `HARNESS_CLIENT_TREE` on a runner;
 - the noise floor, the masks and `beyond_noise` on real screenshots. Every frame, floor and mask in the tests is a
   fake screen read by a fake image library that answers the calls Pillow does. One test runs the masked figure on
@@ -732,9 +732,7 @@ These parts have not run against a real app at all:
   repository's CI. The 0.4 second interval and the margin of 1.5 are chosen, not measured: no run has yet shown
   that a real caret or animation lands within them;
 - an A/A run on real runners (`ab: aa` is tested in `resolve` and in the comparison, over fake legs);
-- whether a second frame's wait disturbs a real scene's pacing or a clip;
-- the workflow's new steps on GitHub, including a scene across two real runners and the issue mailbox under a real
-  token (the coordinator, worker and barrier are tested over an in-memory mailbox);
+- the issue mailbox under a real token;
 - cycles ([platform-legs.md](platform-legs.md#cycles-an-app-sent-to-the-background-and-brought-back)). The
   `lifecycle` part, the hold, the resume, the row, the two stills and the A/B table have run against fakes only:
   a fake app behind the part, a fake clock and a fake first run. No host registers `lifecycle` yet. Whether 0.5
@@ -747,3 +745,25 @@ moment, which is why the noise floor exists (CIRISHarness#28).
 
 The scene planner has also run on CIRISClient's real cards: `scene plan` cut the two-phone example above into its
 beats, and refused a misspelt act with the list of real ones.
+
+**A scene has run on real apps, across two runners.** CIRISClient's `ux_before_add_device` (a Linux desktop to
+`new_id`, then an Android phone to `add_device` of it), `capture: marketing`, `pace: {step_s: 1.0, beat_s: 2.0}`:
+<https://github.com/CIRISAI/CIRISClient/actions/runs/49226253460>. The two runs before it, and what the mailbox and
+the barrier did, are in [cross-runner.md](cross-runner.md#what-has-run-and-what-has-not). What it showed here:
+
+- **Nine beats, every one `pass`**, 66 steps in 156 seconds, a `wait` beat among them.
+- **A clip on each leg, verified by `ffmpeg`.** The coordinator's desktop: 156.0 s over a window of 156.1 s, 780
+  frames. The worker's phone: 134.6 s over a window of 176.6 s, 403 frames. The worker's clip starts when the
+  worker starts, so it opens on the phone waiting while the coordinator's device takes its own first steps.
+- **Seven stills, each in two frames**: four on the coordinator's leg through the Screen's own `screenshot`, three
+  on the worker's leg through the host's `still` part. The worker took only its own device's, after its own steps.
+  Four stills had two identical frames (floor 0). Three differed, and the leg has no Pillow, so their floor is
+  `null` in the manifest and says why.
+- **A still `after:` a step is taken where that device then is.** At the `agree` step the desktop's number was
+  below the fold of its window; the consumer moved that still to the step that scrolls to it. A beat's cut and a
+  still do not scroll.
+- **The worker's cut list is on the worker's clock.** It has the worker's own steps and no beats, and its times
+  do not line up with the phone clip's own timeline, which is shorter than the window.
+
+Not shown by that run: the noise floor or a mask in a comparison, `display_name`, media handed to a device, an A/B
+of a scene, and how a paced scene reads to a person.
