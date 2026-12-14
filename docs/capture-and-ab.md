@@ -310,6 +310,72 @@ A moment's masks are drawn over both stills and listed with their reasons. A qui
 its still. The page states the rule and what the floor does not catch. The step summary counts the moments on each
 side of the floor. The page reads on a phone and follows the reader's light or dark setting.
 
+## Journeys
+
+A journey ([reference.md](reference.md#journeys)) is a task across cards from an app that is already set up: find
+a chat with a person and send a message, add someone to a group. Its run spec names it as the device's destination,
+with no suite:
+
+```yaml
+harness_run: 1
+run: ux_before_chat
+devices:
+  app: {destination: chat_with_person}
+pace: {step_s: 1.0, end_s: 3.0}
+stills:
+  - {name: chat_open, device: app, after: CSD-091.room}
+  - {name: sent, device: app}
+```
+
+The full example is [`examples/client/journey_chat.yaml`](../examples/client/journey_chat.yaml).
+
+### What is filmed, and what is not
+
+On a leg, the first run that makes the app owned (`owned_by`, else the leg's `target`) runs first, is not filmed and
+is not counted: its record is `first_run-<platform>.json`. The journey's record is `journey-<platform>.json`, and the
+clip, the stills and the cut list are the journey's. The clip opens on the screen the app opens on: the engine holds
+one `pace.step_s` before the first step, and it waits for what the seed says that screen draws before it starts.
+
+### The end of a film is the screen the person lands on
+
+A plan's last step is often the app's own act or the node's answer, and a clip stopped there shows the screen before
+the one the person ends on. CIRISClient's first-run clips all ended on the startup screen, while the app was still
+opening People. So after the last step a filmed run, a journey's or a first run's:
+
+1. waits for the destination's `ends_on:` to be drawn (a tag, or `{tag, text}`; a tag ending in `*` is any tag with
+   that head). Not drawn in time is a `fail`, naming what was drawn. A journey with no `ends_on:` reads its `holds`
+   first instead, so the clip runs until the node holds what the destination says;
+2. holds `pace.end_s` seconds (0 to 30; the default is twice `step_s`), cut short at the mesh deadline;
+3. takes the `end` stills, and stops the clip.
+
+`pace.end_s` is a run's. In a scene it is refused: a scene ends on its last beat, held by `beat_s`. The record's
+`ends_on` and `timing.end_hold_s` (a first run's `end_hold_s`) say what was waited for and how long was held.
+
+### A still after an act
+
+`after:` may name an act, `send` or `CSD-091.send`, instead of a step number: the still is taken after the first
+step on that act. It may also name a read or a write, `CSD-091.room`: the still is taken after the node's first answer
+to it, where the screen has drawn what was read. Two arms whose plans differ in length take it at the same moment,
+where a numbered still would land on different ones. A step number still works, and `end` is still the device's last
+step.
+
+### A/B of a journey
+
+`ab compare` reads each arm's journey record in place of its first run, and gives per platform:
+
+- each arm's `destination` with `counts` (`steps`, `person`, `navigation`, `app`, `node`), the driven steps'
+  `seconds` (no pace in them), `wall_seconds`, `timing`, and `prelude`: the first run that made the app owned, its
+  destination and whether it passed, never counted;
+- `plan.counts` for both arms, `plan.difference` (arm B less arm A for each count), and `plan.says`, the difference in
+  words: "Arm B: 2 fewer steps the person takes (3 against 5); 2 fewer of them navigation (0 against 2); 8 steps
+  against 10 in all.";
+- `plan.diff`, each line naming who takes the step and `(navigation)` for the shell's presses, so two plans of
+  different lengths read side by side;
+- the stills, as for a first run.
+
+The page has a table per platform with both arms' steps, the person's, navigation, the app's, the node's and seconds,
+the sentence above, the plan difference and the stills side by side. The step summary has the sentence per platform.
+
 ## A worked example: the client's UX refactor
 
 1. CIRISClient commits the run spec `testing/gate/harness_runs/ux_refactor_ab.yaml`
@@ -455,8 +521,8 @@ class Recording:
 ### What the engine does
 
 - It starts every clip before the first step, after display names and media.
-- It stops it after the last step, or at the time left on the mesh clock, whichever comes first. A clip never
-  outlives the mesh.
+- It stops it after the last step and the screen the person lands on ([below](#the-end-of-a-film-is-the-screen-the-person-lands-on)),
+  or at the time left on the mesh clock, whichever comes first. A clip never outlives the mesh.
 - It caps each clip at 500 MB. A larger clip is an `error`, and the file is deleted rather than uploaded.
 - It reads each clip with a probe and compares it with the window it timed (below).
 - It writes `clips/manifest.json`.
@@ -553,13 +619,16 @@ pace: {step_s: 1.5}            # seconds held after each step the person takes, 
   `pace: {step_s, held, why, steps, held_steps, holds_s}`. For a filmed run with no pace it says the clip is a
   record, not footage.
 - The run record has `pace: {step_s, held, why, holds, held_s}`.
+- `end_s` (0 to 30 s, default twice `step_s`) is held on the screen the person lands on before the clip stops
+  ([Journeys](#the-end-of-a-film-is-the-screen-the-person-lands-on)). Resolve's `pace` record has it.
 
 A pace holds the screen after a step. It does not make a step itself slower: a transition the app draws in 200
 milliseconds still takes 200 milliseconds.
 
 #### Where a hold falls
 
-`ciris-harness plan <target>` prints who takes each step: `you`, `app` or `node`.
+`ciris-harness plan <target>` prints who takes each step: `you`, `app` or `node`. The record says it too: `by` on
+each planned step, each driven row and each step of the cut list.
 
 - **A hold follows a `you` step**: a press, a pick, a type. In a scene it also follows what the engine does in
   the person's place, such as a navigation or a read.
@@ -738,6 +807,15 @@ These parts have not run against a real app at all:
   a fake app behind the part, a fake clock and a fake first run. No host registers `lifecycle` yet. Whether 0.5
   seconds between reads suits a real `adb logcat`, and whether a real device's clock is close enough to the
   runner's for `since_s`, are not known.
+
+**Journeys have been planned on real cards and run only against fakes here.** Planned on CIRISClient's cards and
+shell (its `nav_map`, behind a `shell` part), the two journeys `chat_with_person` and `group_member_invited` give the
+same steps, tags, settles and counts as the consumer's own `task_run.py` did, in both builds and both layouts (8, 9 and
+10 steps for the chat; 10 and 11 for the group), and the first-run plans `new_id`, `new_id_with_agent` and
+`not_claimed` are unchanged. Everything a journey does on a device has run only against fakes: the seed part, the
+place the app stands, a navigation press checked by its screen, the wait for `ends_on`, the end hold, the `then:`
+call, the leg that runs the first run unfilmed and the journey after it, and `ab compare` over two journey records.
+None of these has run on a real app at this commit; the end hold after a first run has not either.
 
 The pixel difference between two arms has run on real screenshots once: CIRISClient's first A/B run (Linux,
 harness v0.5.1, Pillow 13.0.0). That run compared two arms that draw the same thing and reported 4.43% at one

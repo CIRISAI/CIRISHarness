@@ -18,6 +18,9 @@ scenarios, its topologies and its build commands. The harness holds only the eng
 
 - **Drives real apps.** It reads a screen's card (the written definition of what the screen shows and does), plans
   the steps to a named destination, and performs them on the desktop, Android and iOS apps.
+- **Measures a task across cards.** A journey starts on an app that is already set up, moves through its shell
+  and two or three cards, and counts the steps the person takes, the navigation among them, and the app's and the
+  node's own ([docs/reference.md](docs/reference.md#journeys)). Planned on real cards; driven against fakes only.
 - **Starts real meshes.** It boots `ciris-server` nodes from a topology you define, on one runner or reaching the
   production network, and adds, kills and restarts nodes on a schedule.
 - **Runs your existing suites.** Your own test command runs against the exact versions the run pinned, and its

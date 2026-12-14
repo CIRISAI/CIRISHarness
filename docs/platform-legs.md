@@ -24,7 +24,8 @@ The engine owns the order (boot and install before the mesh clock; the clock sta
 identity TTL; then launch, health, entry), each step's limit (a step that does not return is a TIMEOUT, by name),
 teardown whatever happened (and again under `always()`), a record after every step (a leg killed mid-step names the
 step it was in) and a board line per leg. After `entry`, mode `run` is the engine's card first run to the target,
-then the run spec's suites whose `legs` name the platform; mode `suite` is the suites alone. A suite is an argv with
+then, when the spec's device names a journey, that journey ([reference.md](reference.md#journeys): the first
+run makes the app owned, unfilmed, and the journey is filmed), then the run spec's suites whose `legs` name the platform; mode `suite` is the suites alone. A suite is an argv with
 the leg's `{placeholders}` (`{name*}` for a word list, one argument each) and may `needs:` an earlier one. Every
 step of the job has its own `timeout-minutes`, so a hang ends in a step and the records and the evidence still
 upload (14 days).

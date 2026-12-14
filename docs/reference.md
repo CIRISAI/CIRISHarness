@@ -5,6 +5,7 @@ Back to the [README](../README.md).
 ## Commands
 
     ciris-harness plan new_id --mode node                     # the card runner: plan, run, cover, chaos, dial, replay
+    ciris-harness plan chat_with_person --mode agent          # a journey, from where the host's shell says it opens
     ciris-harness dial plan dials/five_devices.yaml
     ciris-harness components server=pin agent=none client=none
     ciris-harness resolve --github-output "$GITHUB_OUTPUT"    # the reusable workflow's resolve job
@@ -33,6 +34,7 @@ Back to the [README](../README.md).
 | `csd_engine` | the one door to the card model (`check_csd5.py`, loaded by path from the manifest) |
 | `cards_bundle` | the card members fetched from another repository's release (`cards_bundle`), every file verified, extracted safely, cached per runner |
 | `card_plan`, `card_drive`, `card_dial`, `card_coordinator`, `card_reach`, `api_device`, `case_proxy` | planning and driving |
+| `journey` | journeys: a task across cards from an owned app, the shell's presses, a seed, the counts by who takes each step ([Journeys](#journeys)) |
 | `run_record` | the seeded, replayable run record; names the engine version from `importlib.metadata` |
 | `first_run` | the card runner's command line |
 | `components` | components to exact identities: `pin`, tags, `pypi:`, `wheel:<url>#sha256=`, `build`, `build:<ref>`, `edge:<rev>` |
@@ -71,10 +73,147 @@ optional ([capture-and-ab.md](capture-and-ab.md) has each in full), and so are `
 | `display_name` | `(device, screen, name) -> bool` | the name is `unimplemented` |
 | `facts` | `(device, screen) -> {input name: str | bool}`: what is true of the device and not a choice of the person (`device.on_device`), under the cards' input names as `--answers` takes them. Asked once per device, after the app is up and before the plan; used as answers under every explicit one | nothing changes: the plan is made from the spec's answers and the defaults |
 | `lifecycle` | an object with `background(device, screen) -> bool`, `foreground(device, screen) -> bool`, `process(device, screen) -> {"pid": int, "started": str}`, `log(device, screen, since_s) -> Iterable[str]`, `session(device, screen) -> bool` and `probe(device, screen) -> {name: bool}`. `since_s` is a wall-clock epoch (`time.time()` on the runner), read before the engine called `background` or `foreground`. A method no cycle's `expect` needs may be left out | every cycle of the run spec is `unimplemented` |
+| `shell` | an object with `opening(has_agent) -> place` (where a signed-in app opens: a dict with at least `screen`), `hops(place, screen, has_agent, window) -> [tag, ...] or None` (the controls a person presses, in order, to reach `screen` from `place`; `[]` when already there, `None` when there is no way) and, optionally, `place(device, screen) -> place` (where the app stands now; without it the engine reads `Screen.screen()`) | a journey whose `path:` has a `reach:` is an `error` that names the part; `plan` lists the `reach:` as not expanded |
+| `seed` | an object with `make(seeds, run) -> seeded` and, optionally, `check(seeds) -> [problem, ...]`. `seeds` is the journey's `seed:` list; `run` is the leg's values (`node_url`, `test_url`, `work`, the host's own `vars`). `seeded` has `values` (name to text), `sessions` (host to `(url, owner session)`, kept in memory and never written) and, optionally, `shown` (`[{screen, tag, text}]`), `notes` and `down()` | a journey that seeds is `unimplemented`, by name |
+
+`shell` and `seed` are a journey's (below).
 
 `quiet` is the one part that cannot fail a still. If it raises, if its undo raises, or if it returns something
 that cannot be undone, the still is taken all the same and the manifest records `quiet: "error"` with the text in
 `quiet_why`.
+
+## Journeys
+
+A first run plans one card, or a wizard and the chain it hands off to, from an app that has just been installed. A
+**journey** is a task across cards from an app that is already set up: the person opens the app, moves through its
+shell to a screen, and uses two or three cards there. It is measured in the steps the person takes. CIRISClient asked
+for it to measure its UX refactor (its `testing/gate/EXTRACTION.md`, section 12).
+
+### The overlay
+
+A journey is a destination with a `path:`. `needs`, `owned_by`, `seed` and `texts` may be given at the top of the
+file, for every journey in it.
+
+```yaml
+needs: owned                                   # the app is signed in and stands where it opens
+owned_by: {node: new_id, agent: new_id_with_agent}   # what a leg runs first to make it so (else the leg's target)
+seed:
+  - peer_contact: {name: "Sam Rivera"}         # made by the host's `seed` part before the first step
+texts:
+  draft: "Yes. See you at ten."
+cards:
+  CSD-091:
+    auto: [load]
+    not_drawn: {length_counter: counter-past-half-ceiling}   # a csd:code_gaps id of CSD-091
+destinations:
+  chat_with_person:
+    path:
+      - reach: Contacts                        # the shell's presses from where the app stands
+      - card: CSD-005
+        to: [{through: chat}]                  # walked from its start to each mark, in order
+      - card: CSD-091
+        to:
+          - until: "populated and draft != blank"
+          - through: send
+          - {until: "populated and draft = blank", answers: {room: [{ops: true}]}}
+    ends: "populated and draft = blank"        # over the last card, where the path ends
+    ends_on: {tag: "chat_msg_*", text: "{draft}"}   # what the screen draws where the person lands
+    holds:
+      - {read: "GET /v1/chat/{room_id}/messages", auth: owner, pick: "messages[mine].body", is: "{draft}"}
+    then:
+      - says: "the other person's node lists it too"
+        holds:
+          - {read: "GET /v1/chat/{room_id}/messages", host: peer, auth: owner,
+             pick: "messages[body={draft}].status", is: live}
+```
+
+| member | what it is |
+|---|---|
+| `path` | the journey in order. `reach: <Screen>` is the presses the host's `shell.hops` names from where the app stands, each a `press` the person takes, marked `navigation`; the last is checked by the screen the app is on. `card: <id>` is that card from its start to each of its `to:` marks: `through: <act>` (to the first step that takes it) or `until: <guard>` (the card's own grammar). A mark's `answers:` says what differs from the node's default answer and keeps the rest of it. |
+| `needs` | `owned`: the run starts on an app that is signed in and stands where it opens (`shell.opening`). An app that stands anywhere else is an `error` before the seed, unless `--from-here`. |
+| `owned_by` | the destination a leg runs first to make the app owned: a name, or one per build (`{node: ..., agent: ...}`). Without it, the leg's `target`. |
+| `seed` | what the node holds before the first step. The host's `seed` part makes it and returns its values. |
+| `ends` | a guard over the last card. A plan whose path ends where it does not hold is refused. |
+| `ends_on` | a tag, or `{tag, text?, says?}`: what the screen draws where the person lands. A tag ending in `*` is any tag with that head. The run waits for it after the last step; not drawn in time is a `fail`. |
+| `holds` | read from the node after the run, as a first run's are, and more: `{name}` in a route, a pick or a value is the run's value (a seed's, or a text the run typed); `name[k=v]` in a pick selects the item whose `k` is `v`; `host:` names any host the seed made (`peer`). |
+| `then` | what follows the person's task: `do: {call: "<VERB> <route>", host?, body?}`, then its `holds`. Recorded apart (`then` in the record). A call that did not happen leaves its holds `unreadable`, never `fail`. |
+
+Two members of a card's overlay entry serve every plan, a journey's or not:
+
+- `not_drawn: {instance: <gap id>}` or `{instance: {gap, under: <ConfirmSheet>}}`: what the card's model draws and
+  the code does not, by a `csd:code_gaps` entry of that card. The run does not ask the app for it, and each step says
+  so (`other.not_asked`). A gap the card no longer declares is a plan error: the gap closed, so the line goes too.
+- `blank_ok: {instance: [text, ...]}`: a write that may be sent with that text blank. The planner never sends a
+  write with one of its texts blank, unless the act that sends it (or the Action that opens the sheet that sends it)
+  is `enabled:` by a guard that names the text: then the card weighed it blank, and the guard decides.
+
+A pick on a Choice whose options are drawn one per row of data, claimed by a keyed `was:` family
+(`row_community_add_contact_$key`), carries the family: the driver takes the row that is drawn.
+
+### Several overlay files
+
+The manifest's `destinations` may be a file, a directory (every `*.yaml` in it) or a list of either. Each file keeps
+its own `cards:` and `node:` for the destinations it declares, and a destination's name is one across the files: the
+same name in two files is refused, naming both. The destinations check explores each file's one-card destinations
+with that file's members; a journey is checked by planning it.
+
+### Plan and run
+
+    ciris-harness plan chat_with_person --mode node            # from where the host's shell says the app opens
+    ciris-harness run chat_with_person --test-url http://127.0.0.1:9091 --node-url http://127.0.0.1:4243 \
+        --leg-values values.json --spec runs/ux_before_chat.yaml --capture clips --capture-dir capture
+
+`--mode` is the build (`agent`: with an assistant). It reaches a card only when the card declares `mode` in its
+context; `--window` (`wide`, or `compact` on a phone leg) reaches a card that declares `window`. `run`:
+
+1. reads where the app stands (`shell.place`) until it is where it opens;
+2. makes the seed (`seed.make`), and signs in to the node as its owner when the seed gave no `node` session;
+3. plans from there, and waits for what the seed says the opening screen draws (`shown`);
+4. films and drives the steps, each navigation press checked by the screen it reaches;
+5. waits for `ends_on`, holds `pace.end_s`, stops the clip, reads the `holds`, then the `then`.
+
+### On a leg
+
+A run spec whose device names a journey runs it on every leg of that device:
+
+```yaml
+harness_run: 1
+run: ux_before_chat
+devices:
+  app: {destination: chat_with_person}
+pace: {step_s: 1.0}
+stills:
+  - {name: chat_open, device: app, after: CSD-091.room}    # after an act or an answer: the same moment in any plan
+```
+
+The leg runs the first run to `owned_by` (its own record, `first_run-<platform>.json`, not filmed and not counted),
+then the journey with the leg's capture (`journey-<platform>.json`). The leg writes its values to
+`<work>/journey-values.json` for the seed. The journey's row on the board is its record's verdict. A suite after it
+may name `{capture}` and `{capture_dir}`.
+
+### The record
+
+| member | what it holds |
+|---|---|
+| `plan` | the trace, with `journey`, `place` (where it started), `has_agent`, `window`, `not_asked`, `unexpanded`, and `counts` |
+| `counts` | `steps`; `person`, the steps the person takes; `navigation`, of them the shell's presses; `app`, its own acts; `node`, its answers |
+| `steps` | each driven step: `n`, `card`, `kind`, `by` (`person`, `app`, `node`), `navigation` when it was one, `label`, `seconds` |
+| `start` | `place`, `opening`, `at_opening`, `has_agent`, `window`, `needs` |
+| `seed` | `seeds`, `status`, `values`, `notes` (never a session) |
+| `ends_on` | `tag`, `text`, `drawn`, `last` |
+| `timing` | `steps_s` (the steps' own seconds), `wall_s`, `pace_held_s`, `opening_hold_s`, `end_hold_s` |
+| `holds`, `then` | each read: `result`, `why`, `host`, `got` |
+
+Every plan, not only a journey's, says who takes each step: `by` on each planned step, on each driven row and on
+each step of the cut list (`cuts.json`, and the `by` and `navigation` columns of `cuts.csv`), and `counts` on the
+plan. CSD/5 has no member that says an act is the app's own, so it is the overlay's `auto:` and `poll:` lists that
+say it. `ciris-harness plan` prints `you`, `app` or `node` on each line, and a journey's plan ends with its counts.
+`replay` compares a record cut before these members without them.
+
+### What a journey does not do yet
+
+It does not arm the case proxy (every answer is the real node's, as in a dial), run cycles, or replay. Resolve
+counts a paced journey's holds from its cards without the shell's presses, because it imports no host part.
 
 ## Local iteration against your own build
 
