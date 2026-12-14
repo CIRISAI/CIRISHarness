@@ -2,9 +2,15 @@
 #
 # WHY THIS EXISTS. The mailbox talks to GitHub's results service with the job's own runtime credential, as
 # actions/upload-artifact does. That interface is internal to GitHub: it is not documented and may change. The unit
-# tests drive a fake of it; only a real runner shows that the fake still matches. So this runs on every push, every
-# day, and by hand. When it goes red, the interface (or the runner's way of handing out the credential) changed, and
-# docs/cross-runner.md says what a consumer sees.
+# tests drive a fake of it; only a real runner shows that the fake still matches. So this runs every day, by hand,
+# and on a push that changes the mailbox itself (the paths below). When it goes red, the interface (or the runner's
+# way of handing out the credential) changed, and docs/cross-runner.md says what a consumer sees.
+#
+# NOT ON EVERY PUSH (2026-12-13). It is seven jobs on three operating systems, a macOS runner among them, and the
+# organization runs 20 jobs at once with about five macOS runners. On the day it was written it ran on every push
+# of every branch, a docs-only commit included, while consumers' harness runs waited for runners. What it guards
+# against is GitHub changing an interface, which a push here does not cause; the daily run catches that within a
+# day, and a release is cut from a main whose daily run is green.
 #
 # WHAT IT PROVES, with `permissions: contents: read` and no secret:
 #   * `place`: three places on three operating systems, each ONE long-running process (the step below), meet at a
@@ -18,6 +24,13 @@ name: mailbox self-test
 
 on:
   push:
+    paths:
+      - "src/ciris_harness/artifact_mailbox.py"
+      - "src/ciris_harness/crossrun.py"
+      - ".github/actions/runtime-env/**"
+      - ".github/workflows/mailbox-selftest.yml"
+      - ".github/workflows/mailbox-selftest-called.yml"
+      - ".github/workflows/harness.yml"
   schedule:
     - cron: "17 5 * * *"
   workflow_dispatch:

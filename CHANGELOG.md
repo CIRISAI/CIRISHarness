@@ -3,6 +3,12 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- The mailbox self-test no longer runs on every push. It runs every day, by hand, and on a push that changes
+  the mailbox, its action or a workflow that carries it. It is seven jobs on three operating systems, and on the
+  day it was written it ran for docs-only commits while consumers' harness runs waited for runners.
+
 ## 0.9.0 (2026-12-13)
 
 - A pace hold follows a step the person takes, never the app's own. The first paced run on real apps (CIRISClient

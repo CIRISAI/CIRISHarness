@@ -786,10 +786,18 @@ def test_the_self_test_grants_contents_read_only_and_passes_no_secret():
             assert not any("${{" in str(s.get("run", "")) for s in job.get("steps") or [])
 
 
-def test_the_self_test_runs_on_every_push_every_day_and_through_a_called_workflow():
+def test_the_self_test_runs_every_day_by_hand_and_on_a_push_that_changes_the_mailbox():
     top, called = selftests()["mailbox-selftest.yml"], selftests()["mailbox-selftest-called.yml"]
     on = top[True]
-    assert "push" in on and on["schedule"] and "workflow_dispatch" in on and "workflow_call" in called[True]
+    assert on["schedule"] and "workflow_dispatch" in on and "workflow_call" in called[True]
+    # Not on every push: seven jobs on three operating systems for a docs commit held consumers' runs (2026-12-13).
+    # A push starts it only when it changes the mailbox, its action, or a workflow that carries it; every one of
+    # those paths must exist, or a rename would silently stop the push trigger.
+    paths = on["push"]["paths"]
+    assert {"src/ciris_harness/artifact_mailbox.py", "src/ciris_harness/crossrun.py",
+            ".github/actions/runtime-env/**", ".github/workflows/harness.yml"} <= set(paths)
+    for p in paths:
+        assert (ROOT / p.replace("/**", "")).exists(), p
     assert top["jobs"]["called"]["uses"] == "./.github/workflows/mailbox-selftest-called.yml"
     oses = {p["os"] for p in top["jobs"]["place"]["strategy"]["matrix"]["place"]}
     assert {"ubuntu-latest", "macos-latest", "windows-latest"} <= oses

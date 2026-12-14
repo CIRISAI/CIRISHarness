@@ -141,7 +141,8 @@ own jobs.
 The mailbox calls GitHub's results service the way GitHub's own artifact actions do (`actions/toolkit`,
 `packages/artifact`). That interface is not documented and GitHub may change it without notice.
 
-- `.github/workflows/mailbox-selftest.yml` runs the mailbox on real runners on every push, every day, and by hand.
+- `.github/workflows/mailbox-selftest.yml` runs the mailbox on real runners every day, by hand, and on a push that
+  changes the mailbox, its action or a workflow that carries it.
   Three places on Linux, macOS and Windows meet at a barrier and trade values from one long-running process each.
   Two more do the same inside a called workflow. A last job deletes the run's mail and fails if any is left. It
   grants `contents: read` and passes no secret. It also prints what the service answers to each call, so the day
