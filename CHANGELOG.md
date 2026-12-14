@@ -5,6 +5,11 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- A worker types the texts the coordinator's plan holds for its device. A step carries the name of its text,
+  never the words. The coordinator's own device was driven with the plan's texts; a worker on another runner held
+  the defaults and a scene's `content`, so an added device typed the default name `gate` where the plan says its
+  test name, `qa-<run>-<platform>-<device>`. `first_run.worker_texts` builds a worker's texts from the run spec
+  the way the plan does. Seen while preparing the first scene across real runners (CIRISClient#472).
 - The mailbox self-test no longer runs on every push. It runs every day, by hand, and on a push that changes
   the mailbox, its action or a workflow that carries it. It is seven jobs on three operating systems, and on the
   day it was written it ran for docs-only commits while consumers' harness runs waited for runners.

@@ -841,13 +841,37 @@ def cmd_dial(args) -> int:
     return 0 if rep.ok else 1
 
 
+def worker_texts(spec: dict, device: str, base: dict) -> dict:
+    """The texts a worker types on its device: the ones the coordinator's plan holds for that device.
+
+    A step carries the NAME of its text (`text_key`), never the words, so the worker has to hold the same words
+    the plan was made with. The plan's are card_dial's (`_answers_and_texts`): the spec's shared texts (a scene's
+    `content`, a dial's `texts`), the device's answers that are texts, the device's own `texts`, and the device's
+    name, which is always the test name `qa-<run>-<platform>-<device>` (card_reach.test_name; `{run}` is filled by
+    the driver). A worker that held only the defaults and the content typed the default name (`gate`) where the
+    coordinator's own device typed its test name: on the first scene across real runners the added phone would
+    have named itself `gate` on the real network. A device the spec does not place (no `platform`) keeps the
+    shared texts only, as before."""
+    from ciris_harness import card_dial as cd  # noqa: PLC0415
+    shared = {k: str(v) for k, v in ((spec.get("content") if spec.get("scene") else spec.get("texts")) or {}).items()}
+    out = {**base, **{k: str(v) for k, v in (spec.get("content") or {}).items()}, **shared}
+    body = (spec.get("devices") or {}).get(device)
+    if isinstance(body, dict) and body.get("platform"):
+        out.update(cd._answers_and_texts(device, {k: v for k, v in body.items() if k in cd.DEVICE_KEYS}, shared)[1])
+    return out
+
+
 def cmd_worker(args) -> int:
     from ciris_harness import card_coordinator as cc  # noqa: PLC0415
     from ciris_harness import card_drive as dr  # noqa: PLC0415
     texts = _texts(args)
     spec = _spec(args)
-    if spec is not None:                          # a scene's texts are the coordinator's plan's; the content wins
-        texts.update({k: str(v) for k, v in (spec.get("content") or {}).items()})
+    if spec is not None:                          # the texts are the coordinator's plan's, for this device
+        try:
+            texts = worker_texts(spec, args.device, texts)
+        except cp.PlanError as e:
+            print(f"FAIL {e}")
+            return 1
     drv = _screen(args.test_url)
     w = cc.Worker(_rendezvous(args), args.run, args.device,
                   dr.DeviceDriver(drv, name=args.device,
