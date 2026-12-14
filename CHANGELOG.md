@@ -5,6 +5,13 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- A control below the fold is scrolled to, however long the page is on the device. The driver gave up after four
+  scrolls down and eight up, and how far one scroll moves is the host's. On the first scene across real runners
+  (CIRISClient run 49217281534, a Linux desktop and an Android phone) the phone's first wizard step was longer
+  than four of the host's scrolls: `btn_setup_you_add_device` was refused as "composed but off screen" after all
+  twelve, and the scene failed at step 35 of 66. The driver now scrolls down until the control can be acted on or
+  the Screen's `scroll_to` raises (the end of the page, or an app with no scroll), then up the same way. Against a
+  Screen that never raises, the bound is `card_drive.SCROLLS` (24) down and twice that up.
 - A worker types the texts the coordinator's plan holds for its device. A step carries the name of its text,
   never the words. The coordinator's own device was driven with the plan's texts; a worker on another runner held
   the defaults and a scene's `content`, so an added device typed the default name `gate` where the plan says its

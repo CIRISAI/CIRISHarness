@@ -79,6 +79,11 @@ def tag_key(tag: str, aliases: list[str]) -> str | None:
     return None
 
 
+#: The most scrolls one way toward a control that is composed but off screen, against a Screen whose `scroll_to`
+#: never raises at the end of the page (DeviceDriver._into_view). CIRISClient's own flow runner uses the same 24.
+SCROLLS = 24
+
+
 @dataclass
 class Report:
     steps: list[dict] = field(default_factory=list)
@@ -224,24 +229,37 @@ class DeviceDriver:
     def _into_view(self, tag: str, act) -> None:
         """Click; when the app refuses because the control is composed but off screen (below the fold, which is
         where a step's secondary links and long forms put things), scroll toward it and try again. A person
-        scrolls too; the card says the control is there, not that it is above the fold. Bounded: after the
-        scrolls the last refusal is raised unchanged."""
-        last: Exception | None = None
-        for direction in (None, "down", "down", "down", "down", "up", "up", "up", "up", "up", "up", "up", "up"):
-            if direction is not None:
-                try:
-                    self.drv.scroll_to(tag, direction=direction)
-                except Exception:  # noqa: BLE001 — an app with no /scroll: the next click says why
-                    pass
+        scrolls too; the card says the control is there, not that it is above the fold.
+
+        HOW FAR. Down until the control can be acted on or the Screen says it can go no further (its `scroll_to`
+        raises: the end of the page, or an app with no scroll at all), then up the same way. How far one scroll
+        moves is the host's, and the engine cannot know it: the bound used to be four scrolls down and eight up,
+        and on a phone four of CIRISClient's (300 pixels each, about 115 dp on a Pixel 2) did not reach the last
+        control of a long step (the first scene across real runners: `btn_setup_you_add_device`, refused as off
+        screen after all twelve). So the bound is now only against a Screen that never says it has stopped:
+        SCROLLS down, and twice that up to come back past where it began. After the scrolls the last refusal is
+        raised unchanged."""
+        def refused() -> Exception | None:
             try:
                 act()
-                return
+                return None
             except Exception as e:  # noqa: BLE001
-                last = e
                 if "off screen" not in str(e):
                     raise
-        assert last is not None
-        raise last
+                return e
+
+        last = refused()
+        for direction, most in (("down", SCROLLS), ("up", 2 * SCROLLS)):
+            for _ in range(most):
+                if last is None:
+                    return
+                try:
+                    self.drv.scroll_to(tag, direction=direction)
+                except Exception:  # noqa: BLE001 — nowhere further this way, or no scroll: the last refusal says why
+                    break
+                last = refused()
+        if last is not None:
+            raise last
 
     # ── one step ─────────────────────────────────────────────────────────────
 
