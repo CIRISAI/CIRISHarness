@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.10.0 (2026-12-14)
 
 - **Journeys: a task across cards, from an app that is already set up** (CIRISClient's `testing/gate/EXTRACTION.md`
   section 12, rows J1 to J10). CIRISClient measures its UX refactor on tasks such as "find a chat with a person and
