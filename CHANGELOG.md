@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.9.1 (2026-12-14)
 
 - The docs say what the first scene across two real runners showed (CIRISClient runs 49217281534, 49221559712
   and 49226253460): `docs/cross-runner.md`, "What has run, and what has not", and the end of

@@ -117,7 +117,7 @@ on:
 permissions: {contents: read}
 jobs:
   qa:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.9.0
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.9.1
     permissions: {contents: read}
     with:
       spec: nightly
@@ -182,7 +182,7 @@ publishes them, and every job takes them from there before it reads them.
 ### Run it on your own machine
 
 ```sh
-pip install "ciris-harness @ git+https://github.com/CIRISAI/CIRISHarness@v0.9.0"
+pip install "ciris-harness @ git+https://github.com/CIRISAI/CIRISHarness@v0.9.1"
 
 ciris-harness install --work /tmp/h --server-bin target/debug/ciris-server
 ciris-harness mesh --kind mesh --work /tmp/h --records /tmp/h/records \
