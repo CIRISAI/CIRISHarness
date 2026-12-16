@@ -16,6 +16,13 @@ def test_every_listed_scenario_exists():
     assert not set(lr.LIST) & set(lr.SOLO)
 
 
+def test_two_lanes_stay_in_the_native_suites_ports():
+    lo, hi = suite.NATIVE_PORTS
+    assert all(lo <= a < b <= hi for a, b in [*lr.BANDS[:2], lr.SOLO_BAND])
+    ends = sorted(lr.BANDS)
+    assert all(ends[i][1] < ends[i + 1][0] for i in range(len(ends) - 1))
+
+
 def test_only_and_skip():
     assert lr.names("chat,relay_cost", "") == (["chat"], ["relay_cost"])
     lanes, solo = lr.names("", "seat_peer_memory")

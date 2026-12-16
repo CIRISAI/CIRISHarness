@@ -23,8 +23,11 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-# prod_churn keeps 4800-4899 and CIRISHarness's native provider 5100-5299.
-BANDS = [(4600, 4799), (4900, 5099), (5300, 5499), (5500, 5699)]
+# Two lanes share the range every native suite has (suite.NATIVE_PORTS), so the default needs no `ports:` in a run
+# spec. Further lanes go above the ranges others keep: prod_churn 4800-4899, card_reach 4900-4999, the native provider
+# 5100-5299.
+BANDS = [(4600, 4699), (4700, 4799), (5300, 5499), (5500, 5699)]
+SOLO_BAND = (4600, 4799)
 TIMEOUT_S = 1500
 
 # Scenario -> seconds on a developer machine, three lanes (2026-12-16). Longest first, so the lanes end together.
@@ -181,7 +184,7 @@ def main(argv: List[str]) -> int:
     for t in threads:
         t.join()
     for name in solo:
-        one(name, BANDS[0])
+        one(name, SOLO_BAND)
     report = {**merge({n: docs[n] for n in [*lanes, *solo]}), "binary": str(binary), "lanes": args.lanes,
               "secs": round(time.monotonic() - t0)}
     (out / "report.json").write_text(json.dumps(report, indent=1, default=str))
