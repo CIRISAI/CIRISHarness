@@ -19,7 +19,7 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
     3 MB file often does not arrive at all on CIRISEdge 47.4.4, so `files_unopened` can fail there; ciris-server
     0.7.2 works around it.
   - `file_to_both_devices`: files written by the other person must reach, and open on, both devices of a person who has
-    two, the later device included.
+    two, the later device included. It FAILS on CIRISEdge 47.4.4: the 3 MB file came after minutes or not at all.
   - `home_gains_ai`, `home_loses_ai` and `home_set_up_without_ai`: a home must stay the same node, with its owner and
     its chats, when an AI is added to it or it is started without one. `home_switched_before`,
     `home_switched_before_plain` and `home_lost_ai_before` switch a home on an older build and expect the new one
