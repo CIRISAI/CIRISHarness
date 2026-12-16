@@ -5,7 +5,7 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
-- **`ciris-harness server`: four scenarios.**
+- **`ciris-harness server`: seven scenarios.**
   - Who a node counts as in its call, in a room of three: `call_split_ring_bob_first` (the third person learns of the
     call from someone they were never introduced to), `call_leave_stays_gone` (a person who leaves is not listed
     again) and `call_introducer_leaves` (the member both others were introduced to leaves). The first two fail on
@@ -13,6 +13,10 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   - `withdraw_own_copy` reads each node's store before and after a person withdraws a message and three sizes of file:
     their own devices must keep their copy, the other person's node must hold none. It FAILS on persist up to 62.10.0,
     where every copy is cut.
+  - `files_unopened`, `file_unopened_alone` and `files_unopened_roll`: files nobody opens must reach every node, and the
+    writer must hold one receipt per stored object from each node, also after an upgrade (`CIRIS_HARNESS_ROLL_TO`) and,
+    as `none`, after a withdrawal while a node was off. On ciris-server 0.7.1 no other node's receipt is signed. A
+    3 MB file often does not arrive at all on CIRISEdge 47.4.4, so `files_unopened` can fail there.
 
 ## 0.11.0 (2026-12-16)
 
