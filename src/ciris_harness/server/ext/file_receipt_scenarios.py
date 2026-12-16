@@ -18,6 +18,12 @@ the others is recorded only.
 `files_unopened_roll` writes them on the OLD binary, then moves every node to
 CIRIS_HARNESS_ROLL_TO: whatever receipts are missing must be signed after the
 upgrade, without anybody opening a file.
+
+`file_to_both_devices` turns the direction round: the person with ONE device
+writes, and both devices of the other person must store each file, say so, and
+open it with the bytes that were written. The later device counts as its
+person's only through the binding it signed itself, so a node that does not
+read that binding leaves it out, and only that device misses the file.
 """
 from __future__ import annotations
 
@@ -26,7 +32,7 @@ import os
 import sqlite3
 import time
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from ciris_harness.server.mesh import MeshError, Node
 from ciris_harness.server.scenarios import Ctx
@@ -181,9 +187,9 @@ def _all_none(said: List[List[str]], objects: Set[bytes]) -> bool:
     return len(said) == 1 and len(said[0]) == len(objects) and set(said[0]) == {"none"}
 
 
-def _write(ctx: Ctx, owner: Node, room: str, label: str, size: int) -> Set[bytes]:
+def _write(ctx: Ctx, owner: Node, room: str, label: str, size: int, data: Optional[bytes] = None) -> Set[bytes]:
     before = _blobs(owner)
-    data = os.urandom(size)
+    data = os.urandom(size) if data is None else data
     st, up = owner.api("POST", f"/v1/chat/{room}/files",
                        {"name": f"{label}.bin", "data_base64": base64.b64encode(data).decode()})
     # A row's blind words are kept as a small blob too and get no receipt: the
@@ -217,6 +223,36 @@ def stage_file_unopened_alone(ctx: Ctx) -> None:
         _settle(ctx, label, [owner, new, peer], objects, True, max(ctx.args.arrive_wait, 240))
 
 
+def _opens(ctx: Ctx, n: Node, room: str, label: str, data: bytes) -> None:
+    fid, t0, last = ctx.values.get(f"unopened:{label}"), time.monotonic(), (0, None)
+    while time.monotonic() - t0 < ctx.args.arrive_wait:
+        last = n.api("GET", f"/v1/chat/{room}/files/{fid}")
+        if last[0] == 200:
+            break
+        time.sleep(2)
+    body = last[1] if isinstance(last[1], dict) else {}
+    same = last[0] == 200 and base64.b64decode(body.get("data_base64") or "") == data
+    ctx.step(f"both_devices:{label}:opens:{n.name}", status=last[0], same=same,
+             waited_s=round(time.monotonic() - t0, 1), proves="this device opens the bytes that were written")
+    if not same:
+        ctx.step.fail(f"both_devices:{label}:opens_NOT:{n.name}", "this device does not open the file as written",
+                      [n], PATTERNS, status=last[0], answer=str({k: v for k, v in body.items() if k != "data_base64"})[:300])
+
+
+def stage_file_to_both_devices(ctx: Ctx) -> None:
+    """The other person writes; both devices of the first must get it. Nothing
+    is opened before the receipts are judged."""
+    owner, new, peer, room = _nodes(ctx)
+    for label, size in FILES:
+        data = os.urandom(size)
+        objects = _write(ctx, peer, room, label, size, data)
+        if not objects:
+            continue
+        _settle(ctx, label, [peer, owner, new], objects, True, max(ctx.args.arrive_wait, 240))
+        for n in (owner, new):
+            _opens(ctx, n, room, label, data)
+
+
 def stage_files_unopened_roll(ctx: Ctx) -> None:
     to = os.environ.get("CIRIS_HARNESS_ROLL_TO", "").strip()
     if not to or not Path(to).is_file():
@@ -245,16 +281,18 @@ def stage_files_unopened_roll(ctx: Ctx) -> None:
 
 
 STAGES = {"files_unopened": stage_files_unopened, "file_unopened_alone": stage_file_unopened_alone,
-          "files_unopened_roll": stage_files_unopened_roll}
+          "files_unopened_roll": stage_files_unopened_roll, "file_to_both_devices": stage_file_to_both_devices}
 _BEFORE = ["boot", "claim", "codes", "add_device", "codes_chat", "later_chat"]
 SCENARIOS: Dict[str, Tuple[str, List[str]]] = {
     "files_unopened": ("pair-plus-device", [*_BEFORE, "files_unopened"]),
     "file_unopened_alone": ("pair-plus-device", [*_BEFORE, "file_unopened_alone"]),
     "files_unopened_roll": ("pair-plus-device", [*_BEFORE, "files_unopened_roll"]),
+    "file_to_both_devices": ("pair-plus-device", [*_BEFORE, "file_to_both_devices"]),
 }
 PLANS = {
     "files_unopened": "two files nobody opens reach every node, and the writer holds one receipt per stored object "
                       "from each node",
     "file_unopened_alone": "one file nobody opens reaches every node, with no other file in the room",
     "files_unopened_roll": "files received on the OLD binary are receipted after the upgrade to CIRIS_HARNESS_ROLL_TO",
+    "file_to_both_devices": "two files from the other person reach, and open on, both devices of a person with two",
 }
