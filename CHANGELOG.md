@@ -16,7 +16,8 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   - `files_unopened`, `file_unopened_alone` and `files_unopened_roll`: files nobody opens must reach every node, and the
     writer must hold one receipt per stored object from each node, also after an upgrade (`CIRIS_HARNESS_ROLL_TO`) and,
     as `none`, after a withdrawal while a node was off. On ciris-server 0.7.1 no other node's receipt is signed. A
-    3 MB file often does not arrive at all on CIRISEdge 47.4.4, so `files_unopened` can fail there.
+    3 MB file often does not arrive at all on CIRISEdge 47.4.4, so `files_unopened` can fail there; ciris-server
+    0.7.2 works around it.
   - `home_gains_ai`, `home_loses_ai` and `home_set_up_without_ai`: a home must stay the same node, with its owner and
     its chats, when an AI is added to it or it is started without one. `home_switched_before`,
     `home_switched_before_plain` and `home_lost_ai_before` switch a home on an older build and expect the new one
