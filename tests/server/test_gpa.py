@@ -253,7 +253,7 @@ class Files(unittest.TestCase):
         self.assertEqual(z["egress"].shape, (len(z["nodes"]), B))
         self.assertEqual(len(z["msg_src"]), info["messages"])
         self.assertEqual(int(z["records"].sum()), len(z["ev_t"]))
-        self.assertAlmostEqual(float(z["bytes"].sum()), float(z["ev_n"].sum()), delta=1.0)
+        self.assertAlmostEqual(float(z["bytes"].sum(dtype=np.float64)), float(z["ev_n"].sum(dtype=np.float64)), delta=1.0)
         self.assertEqual(set(z["hop_layer"].tolist()), {1, 2, 3})
 
     def test_truth_writer(self):
