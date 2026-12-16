@@ -64,6 +64,10 @@ def main(argv: list[str] | None = None) -> int:
         # A field peer: one kept node a real device can add (peer.py).
         from ciris_harness.server.peer import main as peer_main
         return peer_main(argv[1:])
+    if argv and argv[0] == "list":
+        # The full scenario list, each scenario its own process (list_run.py).
+        from ciris_harness.server.list_run import main as list_main
+        return list_main(argv[1:])
     extra, argv = _take_scenarios(argv)
     for d in extra:
         sc.load_scenarios_from(d)

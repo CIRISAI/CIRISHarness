@@ -23,6 +23,14 @@ Exit code 0 is PASS (or SKIPPED: read the report). The record is `DIR/report.jso
 - **Ports** come from 4600 to 4799. `HARNESS_PORT_LO` and `HARNESS_PORT_HI` give a run a band of its own.
 - **A known-red step** names its issue and does not fail the run. `--include-known-red` runs it.
 
+## The full list
+
+`ciris-harness server list --binary B --work DIR` runs the 47 scenarios a release is checked with, two at a time
+(`--lanes`, up to 4), then the three that measure rates, memory or CPU one at a time. `--only a,b` and `--skip c`
+choose. `DIR/summary.txt` gets a line as each scenario ends; `DIR/report.json` is one native report, its failures
+named `<scenario>/<step>`. Lanes take the port bands 4600-4799, 4900-5099, 5300-5499 and 5500-5699, so a suite that
+runs it names them in `ports:`. The scenario `all` is something else: one pair of people through seven basic stages.
+
 ## Adding a scenario
 
 A scenario is a topology and a list of stages. Put a module in `ciris_harness/server/ext/` with any of `STAGES`,
