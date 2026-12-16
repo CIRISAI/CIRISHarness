@@ -154,6 +154,9 @@ class Node:
     # used as a sampling profiler where perf is not allowed. The mesh sets it
     # on canonicals from `CIRIS_HARNESS_SEAT_WRAP`.
     wrap: List[str] = field(default_factory=list)
+    # `key_id`: start the binary with `--key-id`, as the agent does when it
+    # hands a home over to run without AI.
+    key_id: str = ""
     door: Any = None          # the loopback door to a LAN-bound read API (`url`)
     proc: Optional[subprocess.Popen] = None
     token: str = ""
@@ -227,6 +230,8 @@ class Node:
             return [self.fold_python or sys.executable, "-I", str(HARNESS / "fold_node.py"),
                     "--home", str(self.home), "--listen", self.listen, "--bootstrap", boot]
         cmd = self.wrap + [str(self.binary), "--home", str(self.home), "--listen", self.listen]
+        if self.key_id:
+            cmd += ["--key-id", self.key_id]
         return cmd if self.production_mesh else cmd + ["--bootstrap", boot]
 
     def start(self, health_timeout: float = 240.0) -> float:
