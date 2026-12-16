@@ -6,7 +6,7 @@ components: {server: "v0.6.7", client: none, agent: none}
 reach: local
 suites:
   native:
-    cmd: "python3 -m harness.native {target} --binary {server_bin} --work {work}"
+    cmd: "python3 -m ciris_harness server {target} --binary {server_bin} --work {work}"
     report: "{work}/report.json"
     format: native
     redact: [token]

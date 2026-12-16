@@ -5,7 +5,7 @@ A run spec declares suites by name:
 
     suites:
       native:
-        cmd: "python3 -m harness.native {target} --binary {server_bin} --work {work} {known_red_flag}"
+        cmd: "python3 -m ciris_harness server {target} --binary {server_bin} --work {work} {known_red_flag}"
         report: "{work}/report.json"         # a glob is allowed: the newest match is read
         format: native                        # native | junit | json | agent | exit (no report: exit 0 is pass)
         redact: [token]                       # member names redacted by key, beside the ones every record redacts
@@ -100,7 +100,7 @@ SUITE_KEYS = {"cmd", "report", "format", "redact", "env", "setup", "cwd", "ports
 HOME_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 #: A container a suite starts: a docker name, or every container carrying a label.
 CONTAINER_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}|label=[A-Za-z0-9][A-Za-z0-9_./-]*(?:=[^\s=]+)?)$")
-#: The ports CIRISServer's harness/native takes for its own nodes (harness/native/mesh.py PORT_LO, PORT_HI).
+#: The ports `ciris-harness server` takes for its own nodes (server/mesh.py PORT_LO, PORT_HI).
 NATIVE_PORTS = (4600, 4799)
 STATUSES = ("pass", "fail", "unimplemented", "error")
 ORDER = ("error", "fail", "unimplemented", "pass")

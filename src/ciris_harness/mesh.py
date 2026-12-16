@@ -15,7 +15,7 @@ Either way, a consumer's OWN gate runs too: a `consumer_gate(cfg, target)` in it
 `native_provider`, over the chunk `resolve` emitted:
 
   mode suite    the run spec's suites (suite.py, H4), each against the components install.py put on this runner;
-                the suite starts its own nodes (CIRISServer's harness/native does), so the harness starts none
+                the suite starts its own nodes (`ciris-harness server` does), so the harness starts none
   kind suite    one LANE of a suite run that starts no node (lanes.py, H13): the same suites, under the no-node cap
                 (capped.SUITE_CAP_MINUTES), with `{lane}`, `{lanes}` and each suite's `{slice}`; the record's
                 command is `suite` and its `lane` member names the lane, the lane count and the slices. The suites'

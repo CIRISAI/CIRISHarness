@@ -52,6 +52,55 @@ def test_nothing_outside_the_stdlib_yaml_and_the_package():
     assert bad == []
 
 
+# THE SERVER SECTION (ciris_harness/server/): CIRISServer's own scenarios. Not engine modules: the engine never
+# imports them, and they import the standard library, PyYAML and each other by full name. Two files may also import
+# numpy and scipy (the `gpa` extra), and one runs under another Python, inside the process it boots.
+SERVER = PKG / "server"
+GPA_EXTRA = {"numpy", "scipy"}
+SERVER_MAY = {"gpa.py": GPA_EXTRA, "gpa_synth.py": GPA_EXTRA, "fold_node.py": {"ciris_server", "ciris_engine"}}
+
+
+def server_foreign(src: str, name: str) -> list[str]:
+    out = []
+    may = ALLOWED_TOP | SERVER_MAY.get(name, set())
+    for node in ast.walk(ast.parse(src, filename=name)):
+        mods = []
+        if isinstance(node, ast.Import):
+            mods = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                out.append(f"{name}:{node.lineno} uses a relative import")
+                continue
+            mods = [node.module or ""]
+        elif isinstance(node, ast.Attribute) and node.attr == "path" and getattr(node.value, "id", None) == "sys":
+            if name != "fold_node.py":
+                out.append(f"{name}:{node.lineno} touches sys.path")
+        out += [f"{name}:{node.lineno} imports {m}" for m in mods
+                if m.split(".")[0] not in may and m.split(".")[:2] != ["ciris_harness", "server"]]
+    return out
+
+
+def test_the_server_section_imports_only_itself():
+    files = sorted(SERVER.rglob("*.py"))
+    assert len(files) > 15
+    assert [v for p in files for v in server_foreign(p.read_text(encoding="utf-8"), p.name)] == []
+
+
+def test_the_engine_does_not_import_the_server_section():
+    bad = [p.name for p in sorted(PKG.glob("*.py")) if p.name != "__main__.py"
+           and "ciris_harness.server" in p.read_text(encoding="utf-8")]
+    assert bad == []
+
+
+def test_planted_server_imports_are_named():
+    for plant, name, want in (("import numpy\n", "wire.py", "imports numpy"),
+                              ("from ciris_harness import mesh\n", "wire.py", "imports ciris_harness"),
+                              ("from .mesh import Node\n", "wire.py", "relative import"),
+                              ("import sys\nsys.path.append('x')\n", "wire.py", "touches sys.path")):
+        assert any(want in v for v in server_foreign(plant, name)), plant
+    assert server_foreign("import numpy\n", "gpa.py") == []
+
+
 def test_planted_imports_are_named():
     for plant, want in (("from testing.gate import nav_map\n", "imports from testing.gate"),
                         ("import requests\n", "imports requests"),

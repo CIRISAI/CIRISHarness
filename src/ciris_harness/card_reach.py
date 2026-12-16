@@ -15,7 +15,7 @@ seeded in-process link layer is the worked example of a registered one (EXTRACTI
              GitHub runners reach each other through the canonical and upgrade to a punched link where the NATs let
              them. Ruling relayed by the coordinator as Eric's (2026-12-10); see the report.
   local      every node on one machine: one extra ciris-server is the relay (a transport node, as the server's
-             native harness uses its "canonical", harness/native/mesh.py:5-17) on loopback, and every node starts
+             native harness uses its "canonical", ciris_harness/server/mesh.py) on loopback, and every node starts
              with `--bootstrap 127.0.0.1:<relay>` (src/lib.rs:682-695 with src/compose.rs:751-753: the override is
              the whole dial set, no canonical hints) and `CIRIS_DIRECT_LINK_FACILITATOR` naming the relay. Nothing
              leaves the machine. This is how the runner is developed and proven here.

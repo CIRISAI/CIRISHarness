@@ -89,8 +89,7 @@ A repository that wants to use the harness adds three files.
 {
   "harness": 2,
   "host": "CIRISServer",
-  "runs": "harness/runs",
-  "adapters": "harness.native.harness_adapters"
+  "runs": "harness/runs"
 }
 ```
 
@@ -104,7 +103,7 @@ says: "the server's scenarios, on the server this run pinned"
 components: {server: pin, client: none, agent: none}
 suites:
   native:
-    cmd: "python3 -m harness.native {target} --binary {server_bin} --work {work}"
+    cmd: "python3 -m ciris_harness server {target} --binary {server_bin} --work {work}"
     report: "{work}/report.json"
     format: native
 duration_minutes: 20
@@ -379,6 +378,7 @@ peer counts, for CEWP's scaling figures, are tracked in
 | page | what it covers |
 |---|---|
 | [docs/own-build.md](docs/own-build.md) | Testing your own commit: the `build` section of the manifest. |
+| [docs/server.md](docs/server.md) | `ciris-harness server`: CIRISServer's own scenarios, run on real nodes on one machine. |
 | [docs/mesh-job.md](docs/mesh-job.md) | Suites, the built-in node provider, schedules and the upgrade rehearsal. |
 | [docs/platform-legs.md](docs/platform-legs.md) | Bringing an app up on each platform, what your adapter supplies, and cycles: an app sent to the background and brought back. |
 | [docs/roll.md](docs/roll.md) | Upgrading in place on a platform leg, while the old version runs, to the branch's own build. |

@@ -8,6 +8,9 @@ license = { text = "AGPL-3.0-or-later" }
 # The standard library and PyYAML, and nothing else: the layering test (tests/test_layering.py, and
 # CIRISClient's testing/test_harness_layering.py) fails on any other import in the package.
 dependencies = ["PyYAML>=6"]
+# The passive-observer analysis (ciris_harness/server/gpa.py, gpa_synth.py) and nothing else in the package; without
+# them its stage is skipped by name.
+optional-dependencies = { gpa = ["numpy>=1.24", "scipy>=1.10"] }
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
@@ -67,3 +70,8 @@ ignore = [
     "B905",  # zip(strict=True) would raise where the code compares lists of different length on purpose
     "E731",  # a one-line lambda bound to a name is used for small local helpers
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# Ported from CIRISServer (harness/native) as it stood; `l` for a line or a list is its habit.
+"src/ciris_harness/server/**" = ["E741"]
+"tests/server/**" = ["E741"]
