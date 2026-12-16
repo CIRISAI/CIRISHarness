@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.11.0 (2026-12-16)
 
 - **`ciris-harness server`: CIRISServer's own scenarios live here.** CIRISServer's `harness/native` is ported as
   `ciris_harness/server/`, with every scenario, topology and unit test it had, and CIRISServer deletes its copy.
@@ -14,6 +14,8 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
     synthetic traces only: no scenario here calls its `gpa_report` stage yet.**
   - `--scenarios DIR` (or `CIRIS_HARNESS_SERVER_SCENARIOS`) loads `*_scenarios.py` from a folder outside the package.
     A name the package already has is refused.
+  - CIRISServer's full list was run from here on its `next/0.7.2` build: 47 scenarios, 44 pass (CIRISHarness#59 names the
+    other three and why).
   - The GPA analysis needs numpy and scipy: `pip install 'ciris-harness[gpa]'`. Nothing else in the package does, and
     the layering test holds that. Without them its stage is skipped, by name.
   - A node now runs in its own home directory, not in the server's checkout.
