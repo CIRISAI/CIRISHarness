@@ -90,6 +90,11 @@ BUILTIN: Dict[str, Decl] = {
         {"id": "alice"},
         {"id": "bob"},
     ]},
+    # The same, and Alice's home is born the way agent 3.0 starts one.
+    "fold-codes-only": {"nodes": [
+        {"id": "alice", "fold": True},
+        {"id": "bob"},
+    ]},
     # A NEW DEVICE on its first run: unclaimed, no bootstrap; the owner's
     # add-device code is its only way to the owner's node.
     "new-device": {"nodes": [
