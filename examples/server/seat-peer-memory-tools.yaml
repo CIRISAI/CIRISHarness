@@ -30,11 +30,11 @@ scenario:
   settle: 120
   sample_every: 100
   returning: 3
-  seat_tools: harness.native.heap_walk:walk
+  seat_tools: harness.heap_walk:walk
   seat_tools_args: ["--by-size", "20"]
   seat_tools_timeout_s: 30
   seat_tools_required: false
-  holdings: harness.native.store_holdings:holdings
+  holdings: harness.store_holdings:holdings
   holdings_quiet_s: 10
   holdings_every_s: 2
   holdings_cap_s: 180

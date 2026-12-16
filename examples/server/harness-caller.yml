@@ -1,5 +1,5 @@
 # CIRISServer: .github/workflows/mesh-harness.yml, replacing the current one (and, with `target: call`, the
-# `harness.native call` step in ci.yml). The spec is harness/runs/native.yaml (examples/server/native.yaml).
+# `ciris-harness server call` step in ci.yml). The spec is harness/runs/native.yaml (examples/server/native.yaml).
 #
 # What the server's mesh-harness.yml does, line by line, and what this caller does with it:
 #   workflow_dispatch include_known_red      -> the same input, forwarded (the suite's {known_red_flag})
@@ -17,9 +17,9 @@
 #                                               harness's `build` job; the mesh job installs that binary. A release
 #                                               is still a dispatch away: `server: test-X.Y.Z-<8hex>`, `pypi:X.Y.Z`,
 #                                               `wheel:<url>#sha256=<hex>` or `vX.Y.Z`.
-#   `harness.native all --binary ... [--include-known-red]`
+#   `ciris-harness server all --binary ... [--include-known-red]`
 #                                            -> suite `native`, target `all` (or any of the 39 scenario names)
-#   `harness.native roll --binary B --roll-to B`
+#   `ciris-harness server roll --binary B --roll-to B`
 #                                            -> suite `roll_rehearsal`, the same command
 #   upload node logs and both report.json, 7 days
 #                                            -> every node log and suite log, REDACTED, beside the record (14 days);
@@ -30,13 +30,13 @@ on:
   workflow_dispatch:
     inputs:
       include_known_red: {type: boolean, default: false, description: "run the known_red steps too"}
-      target:            {type: string, default: all, description: "a scenario of harness/native, or all"}
+      target:            {type: string, default: all, description: "a scenario of `ciris-harness server`, or all"}
       server:            {type: string, default: "", description: "empty: this commit, built (build); or build:<sha> | test-X.Y.Z-<8hex> | pypi:X.Y.Z | wheel:<url>#sha256=<hex> | vX.Y.Z"}
   schedule: [{cron: "20 4 * * *"}]
   pull_request:
     paths: ["Cargo.toml", "Cargo.lock", "src/compose.rs", "src/contacts_chat.rs", "src/communities.rs", "src/rooms.rs",
             "src/room_*.rs", "src/call*.rs", "src/traces/**", "src/auth/**", "src/federation_nodecode.rs",
-            "src/self_devices.rs", "harness/native/**", ".github/workflows/mesh-harness.yml"]
+            "src/self_devices.rs", "harness/**", ".github/workflows/mesh-harness.yml"]
 jobs:
   native:
     uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.10.0

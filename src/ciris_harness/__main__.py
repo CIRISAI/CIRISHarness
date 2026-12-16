@@ -30,6 +30,7 @@ OTHER TOOLS:
     ciris-harness capture sheet --dir capture                  # a capture directory's contact sheet and cuts.csv
     ciris-harness churn attach --record mesh-all.json --readings seat.jsonl   # reach: canonical, judged afterwards
     ciris-harness mailbox probe --shapes                       # the artifact mailbox by hand: probe, place, sweep
+    ciris-harness server call --binary target/debug/ciris-server   # CIRISServer's own scenarios (docs/server.md)
     ciris-harness --version
 
 THE CARD RUNNER. Anything that is not one of the tools above is the card runner's command line (`first_run.main`):
@@ -55,7 +56,8 @@ from ciris_harness import __version__
 TOOLS = {"resolve": "resolve", "components": "components", "mesh": "mesh", "teardown": "teardown",
          "verdict": "verdict", "platform": "platform_leg", "retry-on-fetch": "fetch_retry", "install": "install",
          "build": "build", "ab": "ab", "scene": "scene", "capture": "capture",
-         "rendezvous": "crossrun", "mailbox": "artifact_mailbox", "churn": "peer_churn", "joint": "joint"}
+         "rendezvous": "crossrun", "mailbox": "artifact_mailbox", "churn": "peer_churn", "joint": "joint",
+         "server": "server.cli"}
 
 
 def help_text() -> str:
