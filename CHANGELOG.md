@@ -17,6 +17,9 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   - The GPA analysis needs numpy and scipy: `pip install 'ciris-harness[gpa]'`. Nothing else in the package does, and
     the layering test holds that. Without them its stage is skipped, by name.
   - A node now runs in its own home directory, not in the server's checkout.
+  - Two scenarios that FAIL on today's servers: `remove_device` (no route takes a person's device away on 0.7.1 or
+    earlier) and `later_root_recover` (on persist up to 62.10.0 a node that holds a second trust-root bundle
+    restarts with no mesh). `later_root_*` needs `CIRIS_HARNESS_CEREMONY_TOOL`.
 
 ## 0.10.0 (2026-12-14)
 
