@@ -3,6 +3,17 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- **`ciris-harness server`: four scenarios.**
+  - Who a node counts as in its call, in a room of three: `call_split_ring_bob_first` (the third person learns of the
+    call from someone they were never introduced to), `call_leave_stays_gone` (a person who leaves is not listed
+    again) and `call_introducer_leaves` (the member both others were introduced to leaves). The first two fail on
+    ciris-server 0.7.1's attendee list and pass with its 0.7.2 fix.
+  - `withdraw_own_copy` reads each node's store before and after a person withdraws a message and three sizes of file:
+    their own devices must keep their copy, the other person's node must hold none. It FAILS on persist up to 62.10.0,
+    where every copy is cut.
+
 ## 0.11.0 (2026-12-16)
 
 - **`ciris-harness server`: CIRISServer's own scenarios live here.** CIRISServer's `harness/native` is ported as
