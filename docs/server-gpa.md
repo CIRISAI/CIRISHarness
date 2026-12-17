@@ -1,6 +1,12 @@
 # The passive-observer report (`gpa.py`)
 
-Release 0.7.1 turns on shaped links (cover traffic) and onion routing. The claim
+**It has judged synthetic traces only, never a real mesh.** No scenario writes the
+ground truth it compares with (`truth.jsonl`), and none calls its `gpa_report`
+stage yet. The wire log it reads is written by every `wired` node
+([server.md](server.md#the-wire-layer-and-the-passive-observer)). It needs numpy
+and scipy: `pip install 'ciris-harness[gpa]'`.
+
+CIRISServer has shaped links (cover traffic) and onion routing. The claim
 to test is that a **global passive adversary** cannot read a node's load or
 match its flows. That adversary sees every link's timing and byte volume and
 holds no keys. `ciris_harness/server/gpa.py` reads a harness run's wire log and
@@ -11,7 +17,7 @@ nodes and gives the same answer every time on the same files.
     python3 -m ciris_harness.server.gpa <work> --json           # the whole report
     python3 -m ciris_harness.server.gpa <work> --param settle_s=10 --param 'compromised=["r1","r5","r9"]'
     python3 -m ciris_harness.server.gpa export <work> out.npz   # series for an offline learned attacker
-    python3 -m unittest ciris_harness.server.tests.test_gpa     # known-answer tests (about 40 s)
+    python3 -m pytest tests/server/test_gpa.py                  # known-answer tests, in a checkout (about 40 s)
     python3 -m ciris_harness.server.gpa_synth sweep --kind link --seeds 200   # false alarms on clean traces
 
 In a scenario, put the `gpa_report` stage (`ext/gpa_scenarios.py`) after the

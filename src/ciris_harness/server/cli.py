@@ -1,6 +1,7 @@
-"""The 0.6 native harness (FSD/SERVER_0_6_HARNESS.md).
+"""CIRISServer's own scenarios, on real nodes on this machine (docs/server.md).
 
     ciris-harness server <scenario> --binary target/debug/ciris-server [--topology pair] [--keep]
+    ciris-harness server list --binary B --work DIR   # the full list a release is checked with (`list --help`)
     ciris-harness server roll --binary OLD --roll-to NEW [--topology pair]
     ciris-harness server topologies          # the built-in topologies
     ciris-harness server down --work DIR     # stop a --keep mesh
@@ -9,7 +10,8 @@
                                                   # that a phone or desktop app adds by contact code
                                                   # (peer.py; `peer --help`)
 
-Scenarios: claim, contact, chat, room_file, call, traces, fold, all.
+The scenarios are the verbs below; docs/server.md says what each one proves and what it needs. `all` is one pair of
+people through the basic stages, not every scenario.
 
 `--binary` is a production `ciris-server` (`cargo build --bin ciris-server`).
 Every node is started with an explicit `--bootstrap`, so no node dials
@@ -131,10 +133,11 @@ def main(argv: list[str] | None = None) -> int:
             result = {"verdict": "SKIPPED", "why": why}
             print("═══ VERDICT", json.dumps(result, indent=1))
             return 0
-        if args.agent_dir:
-            os.environ["HARNESS_AGENT_DIR"] = args.agent_dir
+    if args.agent_dir:
+        os.environ["HARNESS_AGENT_DIR"] = args.agent_dir
 
-    mesh = Mesh(args.binary, work, keep=args.keep, rust_log=args.rust_log, fold_python=fold_py)
+    # A home that starts without an AI may be given one by a stage (home_gains_ai), so the option counts there too.
+    mesh = Mesh(args.binary, work, keep=args.keep, rust_log=args.rust_log, fold_python=fold_py or args.fold_python)
     code = 0
     with mesh:
         try:

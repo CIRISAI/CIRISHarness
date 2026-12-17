@@ -27,6 +27,12 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
     fail and the third passes.
   - `disk_full`: a node at its own disk cap must refuse a file by name, keep its messages going, start again, and take
     files again once there is room. It needs ciris-server 0.7.2. A disk that is really full is not tested.
+- **`ciris-harness server` is documented.** docs/server.md now says what each scenario proves, whether the full list runs
+  it, what it needs and which servers it is known to fail on, and lists the topologies, the settings and the `peer`
+  commands. The README, docs/reference.md and `--help` name them. A test holds the page to the code.
+- **Fixed: `--fold-python` and `--agent-dir` were ignored**, with no word, by a scenario whose topology has no home with
+  an AI. `home_gains_ai`, `home_switched_before` and `home_switched_before_plain` then used the Python that runs the
+  harness, unless `HARNESS_FOLD_PYTHON` was set.
 - **`ciris-harness server`: a topology `fold-codes-only`**, a home with an AI and one without that meet by code, and a
   node's `key_id`, passed to the server as `--key-id`.
 
