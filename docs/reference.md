@@ -21,6 +21,10 @@ Back to the [README](../README.md).
     ciris-harness ab compare --records records --capture capture --out ab   # an A/B run's arms side by side
     ciris-harness run new_id --spec runs/sleep_resume.yaml    # a first run with the spec's stills, pace and cycles
     ciris-harness churn attach --record mesh-all.json --readings seat.jsonl   # seat_peer_memory, reach: canonical
+    ciris-harness server chat --binary B --work DIR            # one of CIRISServer's own scenarios (server.md)
+    ciris-harness server list --binary B --work DIR            # the full list a server release is checked with
+    ciris-harness server roll --binary OLD --roll-to NEW --work DIR   # nodes replaced one at a time, canonical first
+    ciris-harness server peer up --binary B --work DIR         # one node kept running for a real phone or desktop
     ciris-harness --version
 
 `python -m ciris_harness ...` is the same entry.
@@ -54,6 +58,9 @@ Back to the [README](../README.md).
 | `native` | the native provider (H7): `ciris-server` nodes on loopback from a topology, the port plan, the schedule (H19) |
 | `roll` | mode `roll` (H5): the long jump, a from-version's home booted by the to-version, the consumer's check the oracle |
 | `peer_churn` | the native provider's built-in case `seat_peer_memory` (CIRISEdge#1117): throwaway peers against one seat, its heap read; under `reach: canonical` against the production canonical, with the seat's readings attached afterwards (`churn attach`) |
+| `server` | CIRISServer's own scenarios ([server.md](server.md)): `cli`, `scenarios` and `ext/` (stages and scenarios), `topology`, `mesh` (the nodes), `fold_node` (a node started with an AI), `roll`, `list_run` (`list`), `peer`, `prod_churn` |
+| `server.wire`, `server.flap`, `server.mediastream` | the forwarder between nodes that logs and impairs a link; the proxy that cuts one; the paced call media and its figures |
+| `server.gpa`, `server.gpa_synth`, `server.truth` | the passive-observer analysis, its synthetic traces and the ground-truth log ([server-gpa.md](server-gpa.md)); `gpa` and `gpa_synth` need the extra `ciris-harness[gpa]` |
 | `fetch_retry` | `retry-on-fetch`: a build retried only when its output names a fetch failure, never on a compile error |
 | `build` | the `build` job: the consumer's own build of a component, run, checked, hashed and handed to the mesh and platform jobs |
 

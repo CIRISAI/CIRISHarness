@@ -57,3 +57,17 @@ def test_an_outside_scenario_cannot_replace_one_of_ours(tmp_path):
 def test_a_directory_with_no_scenarios_is_refused(tmp_path):
     got = server("call", "--scenarios", str(tmp_path))
     assert got.returncode != 0 and "no *_scenarios.py" in got.stderr
+
+
+def test_the_fold_options_reach_a_topology_with_no_fold_in_it(tmp_path):
+    """home_gains_ai starts bare and adds the AI itself: without this the options were dropped, silently."""
+    (tmp_path / "mine_scenarios.py").write_text(
+        "import os\n"
+        "def stage_seen(ctx):\n"
+        "    ctx.step('seen', python=ctx.mesh.fold_python, agent=os.environ.get('HARNESS_AGENT_DIR'))\n"
+        "STAGES = {'seen': stage_seen}\nSCENARIOS = {'seen_options': ('pair-direct', ['seen'])}\nPLANS = {}\n")
+    got = server("seen_options", "--scenarios", str(tmp_path), "--binary", sys.executable, "--work", str(tmp_path / "w"),
+                 "--fold-python", "/a/python", "--agent-dir", "/an/agent")
+    assert got.returncode == 0, got.stdout + got.stderr
+    step = json.loads((tmp_path / "w" / "report.json").read_text())["steps"][0]
+    assert (step["python"], step["agent"]) == ("/a/python", "/an/agent")

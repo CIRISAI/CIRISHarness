@@ -3,8 +3,8 @@
 One test harness for every CIRIS repository. It starts real nodes and real apps, drives them the way a person
 would, and reports one verdict.
 
-It ships as a Python package (`ciris-harness`) and a reusable GitHub workflow. CIRISClient, CIRISServer and
-CIRISAgent run on it today. CIRISEdge and RATCHET are next.
+It ships as a Python package (`ciris-harness`) and a reusable GitHub workflow. CIRISClient, CIRISServer,
+CIRISAgent and RATCHET run on it today. CIRISEdge is next.
 
 ## Why it exists
 
@@ -23,6 +23,19 @@ scenarios, its topologies and its build commands. The harness holds only the eng
   node's own ([docs/reference.md](docs/reference.md#journeys)). Planned on real cards; driven against fakes only.
 - **Starts real meshes.** It boots `ciris-server` nodes from a topology you define, on one runner or reaching the
   production network, and adds, kills and restarts nodes on a schedule.
+- **Runs CIRISServer's own scenarios.** `ciris-harness server` starts real nodes on one machine and takes the people
+  who own them through contacts, chats, files, calls, second devices, restarts, upgrades and a full disk cap, and
+  checks every node's answer. One command runs the 47 scenarios a server release is checked with, and you can add a
+  folder of your own. See [docs/server.md](docs/server.md).
+- **Shapes the link between two nodes.** In those scenarios a link can go through a forwarder that logs every send and
+  can limit its rate, delay it, lose packets or drop it, with no root.
+- **Measures a call while it runs.** A steady stream of audio and video on every caller gives delivery, latency,
+  freezes and the gap when someone joins, leaves or restarts, on a clean link or over a grid of bad ones.
+- **Asks what an observer of every link could learn.** An analysis reads that log and tests whether load or the flow
+  between two people shows through cover traffic. It has judged synthetic traces only, never a real mesh. See
+  [docs/server-gpa.md](docs/server-gpa.md).
+- **Keeps a node for a real device.** `ciris-harness server peer` runs one node on your network that a phone or a
+  desktop app can add as a contact and chat with ([docs/server.md](docs/server.md#a-peer-for-a-real-device)).
 - **Runs your existing suites.** Your own test command runs against the exact versions the run pinned, and its
   report is read into the same record.
 - **Tests your own commit.** A pull request can build its own server and test that, not the last release.
@@ -192,8 +205,16 @@ ciris-harness mesh --kind mesh --work /tmp/h --records /tmp/h/records \
 ciris-harness verdict --merge /tmp/h/records
 ```
 
-Python 3.10 or later. The package depends on the standard library and PyYAML, and nothing else. Every command is
-listed in [docs/reference.md](docs/reference.md).
+CIRISServer's own scenarios need no manifest and no run spec, only a server binary:
+
+```sh
+ciris-harness server chat --binary ~/.cache/ciris-server-under-test --work /tmp/h-chat
+ciris-harness server list --binary ~/.cache/ciris-server-under-test --work /tmp/h-list
+```
+
+Python 3.10 or later. The package depends on the standard library and PyYAML, and nothing else. The one exception is
+optional: the passive-observer analysis needs numpy and scipy, from `ciris-harness[gpa]`. Every command is listed in
+[docs/reference.md](docs/reference.md).
 
 ## How a run works
 
@@ -301,13 +322,13 @@ These inputs are accepted, and a run that uses one ends `unimplemented` and name
 
 | input | what is missing |
 |---|---|
-| `faults` | Fault schedules: cutting, delaying and flapping links. Killing and restarting nodes works today. |
+| `faults` | Fault schedules in a run spec: cutting, delaying and flapping links. Killing and restarting nodes works today, and `ciris-harness server` has scenarios that cut, slow and delay a link ([docs/server.md](docs/server.md)). |
 | `lanes` | Lanes are built for a suite run that starts no node of its own (`mode: suite`, `server: none`, no topology; private, or with `reach: canonical` on the network). On any other run, `lanes` other than 1 is `unimplemented`; `pool:<n>` (a claim pool, which needs a write token) is H13b, `unimplemented` everywhere. |
 | `attest` | Signed provenance for the run record. |
 | `record` | Replaying a record through the workflow. |
 
-Also not built: a droppable link in a topology, building CIRISEdge
-on its own. A scene or dial across runners needs no secret: its mailbox is the run's own artifacts
+Also not built: a droppable link in a run spec's topology (the topologies of `ciris-harness server` have one), building
+CIRISEdge on its own. A scene or dial across runners needs no secret: its mailbox is the run's own artifacts
 ([docs/cross-runner.md](docs/cross-runner.md)). If GitHub's artifact service does not answer and the caller did not
 pass the optional fallback secret `HARNESS_RENDEZVOUS_TOKEN`, it ends `unimplemented`, saying why.
 Capture is taken on platform legs only: `capture` on a run with no legs, or in a mode with no card steps, ends
@@ -344,7 +365,7 @@ Some tools go further than the harness at one job:
 
 | job | tools | the harness today |
 |---|---|---|
-| Faults with a consistency checker | Jepsen | Kills and restarts nodes. No partitions, no history checker. |
+| Faults with a consistency checker | Jepsen | Kills and restarts nodes. CIRISServer's scenarios also cut, slow and delay one node's links. No split of a mesh into halves, no history checker. |
 | Exact replay of a failure | FoundationDB's simulator, Antithesis | Runs real processes. A seed fixes the plan, not the timing. |
 | Very large test networks | Testground, Shadow | A run spans several runners, one per platform, and their nodes reach each other over the real network. A mesh of bare nodes runs on one runner, so it is limited to hundreds of nodes; a dial across runners puts a node on each of a few runners. |
 | Many implementations, one suite | Ethereum's Hive | One implementation today. The suite port would take a second. |
@@ -353,7 +374,7 @@ Some tools go further than the harness at one job:
 
 ### Not built yet, in order
 
-1. Fault schedules.
+1. Fault schedules in a run spec.
 2. Signed provenance for records.
 3. Spreading one mesh of bare nodes over runners, and the claim pool (`lanes: pool:<n>`, H13b). Static lanes for a
    suite run that starts no node are built.
@@ -378,7 +399,8 @@ peer counts, for CEWP's scaling figures, are tracked in
 | page | what it covers |
 |---|---|
 | [docs/own-build.md](docs/own-build.md) | Testing your own commit: the `build` section of the manifest. |
-| [docs/server.md](docs/server.md) | `ciris-harness server`: CIRISServer's own scenarios, run on real nodes on one machine. |
+| [docs/server.md](docs/server.md) | `ciris-harness server`: every scenario and what it proves, topologies, settings, the full list, the wire layer, a peer for a real device. |
+| [docs/server-gpa.md](docs/server-gpa.md) | The passive-observer analysis: its checks, what a run must provide, and what a pass does not prove. |
 | [docs/mesh-job.md](docs/mesh-job.md) | Suites, the built-in node provider, schedules and the upgrade rehearsal. |
 | [docs/platform-legs.md](docs/platform-legs.md) | Bringing an app up on each platform, what your adapter supplies, and cycles: an app sent to the background and brought back. |
 | [docs/roll.md](docs/roll.md) | Upgrading in place on a platform leg, while the old version runs, to the branch's own build. |
@@ -396,8 +418,8 @@ python -m pytest tests
 ruff check src tests
 ```
 
-The package may import only the standard library and PyYAML, and nothing from any consumer. A test
-(`tests/test_layering.py`) fails otherwise.
+The package may import only the standard library and PyYAML, and nothing from any consumer. Only the passive-observer
+analysis may import numpy and scipy, and the rest runs without them. A test (`tests/test_layering.py`) fails otherwise.
 
 Setup, the rules the code keeps, and how to send a change: [CONTRIBUTING.md](CONTRIBUTING.md). Changes by release: [CHANGELOG.md](CHANGELOG.md).
 

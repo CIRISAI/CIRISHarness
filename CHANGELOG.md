@@ -5,7 +5,7 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
-- **`ciris-harness server`: fourteen scenarios.**
+- **`ciris-harness server`: fifteen scenarios.**
   - Who a node counts as in its call, in a room of three: `call_split_ring_bob_first` (the third person learns of the
     call from someone they were never introduced to), `call_leave_stays_gone` (a person who leaves is not listed
     again) and `call_introducer_leaves` (the member both others were introduced to leaves). The first two fail on
@@ -18,6 +18,8 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
     as `none`, after a withdrawal while a node was off. On ciris-server 0.7.1 no other node's receipt is signed. A
     3 MB file often does not arrive at all on CIRISEdge 47.4.4, so `files_unopened` can fail there; ciris-server
     0.7.2 works around it.
+  - `file_to_both_devices`: files written by the other person must reach, and open on, both devices of a person who has
+    two, the later device included. It FAILS on CIRISEdge 47.4.4: the 3 MB file came after minutes or not at all.
   - `home_gains_ai`, `home_loses_ai` and `home_set_up_without_ai`: a home must stay the same node, with its owner and
     its chats, when an AI is added to it or it is started without one. `home_switched_before`,
     `home_switched_before_plain` and `home_lost_ai_before` switch a home on an older build and expect the new one
@@ -25,6 +27,12 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
     fail and the third passes.
   - `disk_full`: a node at its own disk cap must refuse a file by name, keep its messages going, start again, and take
     files again once there is room. It needs ciris-server 0.7.2. A disk that is really full is not tested.
+- **`ciris-harness server` is documented.** docs/server.md now says what each scenario proves, whether the full list runs
+  it, what it needs and which servers it is known to fail on, and lists the topologies, the settings and the `peer`
+  commands. The README, docs/reference.md and `--help` name them. A test holds the page to the code.
+- **Fixed: `--fold-python` and `--agent-dir` were ignored**, with no word, by a scenario whose topology has no home with
+  an AI. `home_gains_ai`, `home_switched_before` and `home_switched_before_plain` then used the Python that runs the
+  harness, unless `HARNESS_FOLD_PYTHON` was set.
 - **`ciris-harness server`: a topology `fold-codes-only`**, a home with an AI and one without that meet by code, and a
   node's `key_id`, passed to the server as `--key-id`.
 
