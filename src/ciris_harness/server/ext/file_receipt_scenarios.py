@@ -39,6 +39,11 @@ from ciris_harness.server.scenarios import Ctx
 
 PATTERNS = r"receipt|blob|chunk|file"
 FILES = (("blob_file", 200_000), ("chunked_file", 3_000_000))
+# A file that has not arrived is waited for this long: edge's own retries run to
+# two minutes, so a shorter wait cannot tell slow from stuck.
+SETTLE_S = 360
+# While it waits, how often the nodes' state is recorded.
+TIMELINE_S = 30
 
 
 def _db(n: Node) -> sqlite3.Connection:
@@ -120,6 +125,7 @@ def _settle(ctx: Ctx, label: str, nodes: List[Node], objects: Set[bytes], judged
     owner, t0 = nodes[0], time.monotonic()
     arrived: Dict[str, float] = {}
     complete = None
+    timeline: List[Dict[str, object]] = []
     while time.monotonic() - t0 < wait:
         for n in nodes:
             if n.name not in arrived and objects <= _blobs(n):
@@ -128,7 +134,13 @@ def _settle(ctx: Ctx, label: str, nodes: List[Node], objects: Set[bytes], judged
         if len(arrived) == len(nodes) and all(len(k) >= len(nodes) for k in got.values()):
             complete = round(time.monotonic() - t0, 1)
             break
+        if time.monotonic() - t0 >= TIMELINE_S * (len(timeline) + 1):
+            timeline.append({"s": round(time.monotonic() - t0), "stored": {n.name: len(objects & _blobs(n)) for n in nodes},
+                             "counters": {n.name: _counters(n) for n in nodes}})
         time.sleep(2)
+    if timeline:
+        ctx.step(f"unopened:{label}:timeline", objects=len(objects), every_s=TIMELINE_S, at=timeline,
+                 proves="recorded only: which node stood still, and since when")
     time.sleep(8)   # a repeat is written right after the first
     got = _receipts(owner, objects)
     keys = sorted({k for per in got.values() for k in per})
@@ -209,7 +221,7 @@ def stage_files_unopened(ctx: Ctx) -> None:
     for label, size in FILES:
         objects = _write(ctx, owner, room, label, size)
         if objects:
-            _settle(ctx, label, [owner, new, peer], objects, True, max(ctx.args.arrive_wait, 240))
+            _settle(ctx, label, [owner, new, peer], objects, True, max(ctx.args.arrive_wait, SETTLE_S))
         if objects and label == "chunked_file":
             _withdrawn_while_off(ctx, owner, peer, ctx.values[f"unopened:{label}"], objects)
 
@@ -220,7 +232,7 @@ def stage_file_unopened_alone(ctx: Ctx) -> None:
     label, size = FILES[0]
     objects = _write(ctx, owner, room, label, size)
     if objects:
-        _settle(ctx, label, [owner, new, peer], objects, True, max(ctx.args.arrive_wait, 240))
+        _settle(ctx, label, [owner, new, peer], objects, True, max(ctx.args.arrive_wait, SETTLE_S))
 
 
 def _opens(ctx: Ctx, n: Node, room: str, label: str, data: bytes) -> None:
@@ -248,9 +260,11 @@ def stage_file_to_both_devices(ctx: Ctx) -> None:
         objects = _write(ctx, peer, room, label, size, data)
         if not objects:
             continue
-        _settle(ctx, label, [peer, owner, new], objects, True, max(ctx.args.arrive_wait, 240))
+        _settle(ctx, label, [peer, owner, new], objects, True, max(ctx.args.arrive_wait, SETTLE_S))
         for n in (owner, new):
             _opens(ctx, n, room, label, data)
+    ctx.step("both_devices:end:counters", **{n.name: _counters(n) for n in (peer, owner, new)},
+             proves="recorded only: every node's file counters when the scenario ends")
 
 
 def stage_files_unopened_roll(ctx: Ctx) -> None:
@@ -273,7 +287,7 @@ def stage_files_unopened_roll(ctx: Ctx) -> None:
         ctx.step(f"unopened:rolled:{n.name}", exit_code=code, health_secs=secs)
     for label, objects in written.items():
         # An OLD node's repeats are already rows; only what is missing is judged.
-        _settle(ctx, f"{label}:new", nodes, objects, False, max(ctx.args.arrive_wait, 240))
+        _settle(ctx, f"{label}:new", nodes, objects, False, max(ctx.args.arrive_wait, SETTLE_S))
         got = _receipts(owner, objects)
         if not objects or any(len(per) < len(nodes) for per in got.values()):
             ctx.step.fail(f"unopened:{label}:repaired_NOT", "after the upgrade the writer still lacks a receipt from "
