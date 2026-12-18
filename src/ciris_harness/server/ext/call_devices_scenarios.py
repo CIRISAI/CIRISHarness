@@ -10,12 +10,15 @@ rings, and each can be in the call by itself.
   the person is still in the call by the phone.
 - `call_own_second_device`: the person with two devices opens the call on the
   computer, the other person answers, and the phone joins the call its own
-  person opened. Before that the phone must not ring.
+  person opened. Before that the phone must not ring: it is watched from
+  before the call opens, so a ring the answer clears is still seen.
 - `call_decline_one_device`: the other person rings; the phone declines, the
   computer stops ringing, and the caller hears one decline.
 """
 from __future__ import annotations
 
+import json
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -26,8 +29,10 @@ from ciris_harness.server.scenarios import Ctx, _ringing
 LOG = r"call|ring|mls"
 # A ring that is answered or declined on one device ends on the other within:
 QUIET_WITHIN_S = 10.0
-# How long the phone is watched for a ring of its own person's call.
+# How long after the answer the phone is still watched for a ring of its own person's call.
 WATCH_S = 12.0
+# How often the watch reads the phone's ringing list.
+WATCH_EVERY_S = 0.2
 
 
 def _nodes(ctx: Ctx) -> Tuple[Node, Node, Node, str]:
@@ -81,6 +86,71 @@ def _answer(ctx: Ctx, tag: str, n: Node, room: str, cid: str, who: List[Node]) -
                       got=cs._short(j.get("call_id")), want=cs._short(cid), body=str(j)[:300])
 
 
+class _RingWatch:
+    """Whether a node rang for a room at ANY moment while this was open, read from its ringing list every
+    WATCH_EVERY_S on a thread of its own, so a ring that came and was cleared while the stage was busy elsewhere is
+    still seen. A ring shorter than the gap between two reads can be missed: this narrows the hole, it does not
+    close it. `looks` counts the reads the node answered: a watch that never read anything saw no ring and proves
+    nothing, which is the caller's to say."""
+
+    def __init__(self, n: Node, room: str, every: float = WATCH_EVERY_S) -> None:
+        self.n, self.room, self.every = n, room, every
+        self.t0 = time.monotonic()
+        self.looks = self.unread = 0
+        self.rang_at: Optional[float] = None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name=f"ring-watch-{n.name}", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            st, body = self.n.api("GET", "/v1/calls/ringing", timeout=10)
+            if st == 200:
+                self.looks += 1
+                if self.rang_at is None and self.room in json.dumps(body):
+                    self.rang_at = round(time.monotonic() - self.t0, 1)
+            else:
+                self.unread += 1
+            self._stop.wait(self.every)
+
+    def hold(self, seconds: float) -> None:
+        """Keep watching for `seconds` more, or until it rang."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and self.rang_at is None:
+            time.sleep(0.1)
+
+    def stop(self) -> Dict[str, Any]:
+        self._stop.set()
+        self._thread.join(timeout=15)
+        return {"rang": self.rang_at is not None, "rang_at_s": self.rang_at, "looks": self.looks,
+                "unread": self.unread}
+
+
+def _own_call_leaves_phone_quiet(ctx: Ctx, tag: str, computer: Node, phone: Node, other: Node, room: str) -> str:
+    """The computer opens a call, the other person answers, and the person's phone must not ring at any point from
+    before the call exists until WATCH_S after the answer. The call's id.
+
+    The phone is watched from BEFORE the call is opened. It used to be read only after the answer: a phone that
+    rang when the call opened and went quiet when the answer cleared the ring was then quiet at every read, and the
+    step passed."""
+    watch = _RingWatch(phone, room)
+    try:
+        cid = _ring(ctx, tag, computer, [other], room)
+        _answer(ctx, tag, other, room, cid, [computer])
+        watch.hold(WATCH_S)
+    finally:
+        seen = watch.stop()
+    ctx.step(f"{tag}:own_phone_quiet", proves="a person's own call does not ring their other device, from before "
+             "the call opens until after it is answered", **seen)
+    if seen["rang"]:
+        ctx.step.fail(f"{tag}:own_phone_quiet_NOT", "the phone rang for a call its own person opened",
+                      [phone, computer], LOG, **seen)
+    elif not seen["looks"]:
+        ctx.step.fail(f"{tag}:own_phone_quiet_NOT", "the phone's ringing list was never read, so nothing says it "
+                      "stayed quiet", [phone], LOG, **seen)
+    return cid
+
+
 def _people_seen(n: Node, room: str) -> List[Dict[str, Any]]:
     """Who `n` says is in its call beside itself: one entry per person."""
     return list(((cs._joined(n, room).get("in_call") or {}).get("people")) or [])
@@ -126,15 +196,7 @@ def stage_call_own_second_device(ctx: Ctx) -> None:
     computer, phone, other, room = _nodes(ctx)
     cs.VIDEO["on"] = False
     tag = "own_second_device"
-    cid = _ring(ctx, tag, computer, [other], room)
-    end, rang = time.monotonic() + WATCH_S, False
-    _answer(ctx, tag, other, room, cid, [computer])
-    while time.monotonic() < end and not rang:
-        rang = bool(_ringing(phone, room))
-        time.sleep(0.5)
-    ctx.step(f"{tag}:own_phone_quiet", proves="a person's own call does not ring their other device", rang=rang)
-    if rang:
-        ctx.step.fail(f"{tag}:own_phone_quiet_NOT", "the phone rang for a call its own person opened", [phone, computer], LOG)
+    cid = _own_call_leaves_phone_quiet(ctx, tag, computer, phone, other, room)
     cs._talk(ctx, f"{tag}:two", [computer, other], room)
     _answer(ctx, tag, phone, room, cid, [computer, other])
     if cs._same_call(ctx, f"{tag}:both", [computer, other, phone], room, 30):

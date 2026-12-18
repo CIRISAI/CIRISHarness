@@ -57,6 +57,9 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   takes. A topology with an AI in a home is refused with it.
 - **`ciris_harness.server.call_events`**: `EventStream`, a node's `GET /v1/calls/events` read as it comes, and
   `FrameTap`, a proxy in front of a node that adds a frame to a client's call socket and changes nothing else.
+- **Fixed: `call_own_second_device` could miss a ring on the person's own phone.** The phone was read only after the
+  other person had answered, so a ring that came when the call opened and was cleared by the answer was never seen.
+  It is now watched from before the call opens until 12 s after the answer, and a watch that read nothing fails.
 
 ## 0.11.0 (2026-12-16)
 
