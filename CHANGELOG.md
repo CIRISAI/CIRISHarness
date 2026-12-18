@@ -3,6 +3,20 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- **A journey crosses a card explored in parts (`csd:parts`)** (#73). `CardGraph` refused such a card ("a trace
+  needs the whole card"), so a card could not be split while a journey walked it (CIRISClient's People, CSD-005:
+  2,818,380 states whole, 192,698 in parts). The card is now read as the one model it is: the card model's
+  `check_parts` decides whether its parts may be walked apart (an unsound split is a plan error with its first
+  problem), and each mark of a journey walks only the parts it needs (`CardGraph.parts_for`: its act, the names its
+  guard and answers read, the parts of the overlay's `auto:` acts, the part of a sheet the mark before left open,
+  and every part that changes a crossing of those), holding the others as they stood. The plan is the whole card's, step for step, and says which parts each mark
+  walked and held (`parts` in the plan, one line each in `ciris-harness plan`). `csd_engine.OPTIONAL` names the
+  three parts functions a card model may lack (`parse_parts`, `check_parts`, `part_elements`): a model without them
+  refuses a split card by name and plans everything else as before. A first run, a dial, the exits check, `cover`
+  and `chaos` walk a split card whole.
+
 ## 0.12.1 (2026-12-18)
 
 - **Teardown waits for a group it killed to be gone.** `ciris-harness teardown` (and every caller of
