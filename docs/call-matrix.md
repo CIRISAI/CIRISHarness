@@ -184,7 +184,10 @@ touched and no other host is dialled. They are stopped by the engine's own teard
 signal is killed after 30 s. Only a process whose command line names this run's node directory is signalled; one
 that does not (a number left in a file by a run that was killed, and since given to another program) is left alone,
 with its home and its pidfile, and the run is then an `error` that names it; a later run on the same `DIR` refuses
-to start over it. That check needs process groups and `ps`. Where there are none the matrix refuses to start, with
+to start over it. A node that is still there 10 s after it was killed is an `error` on the board too, named with
+the row `mesh/teardown.json` has for it; the run exits 1 whatever its cells did. Its home is deleted like the
+others' and its pidfile is kept, so a later run on the same `DIR` looks at that process again and does not start
+while it is there. That check needs process groups and `ps`. Where there are none the matrix refuses to start, with
 exit code 2, before anything is launched: on Windows (CIRISHarness#66), and in a container with no `ps` (install
 procps). Ports come from the server scenarios' band (4600 to 4799, `HARNESS_PORT_LO`
 and `HARNESS_PORT_HI`), so do not run it beside another `ciris-harness server` run on the same band.

@@ -52,6 +52,60 @@ def test_a_group_that_refuses_sigterm_does_not_stop_teardown_of_the_rest(tmp_pat
     assert json.loads((work / "teardown.json").read_text(encoding="utf-8"))["processes"][1]["result"] == "SIGTERM"
 
 
+def _slow_to_die(monkeypatch, pgid: int, probes_after_kill: float, on_probe=lambda: None) -> dict:
+    """A group that ignores SIGTERM and, once SIGKILLed, is still there for `probes_after_kill` more looks: a kill
+    takes effect when the kernel next runs the process, not when `killpg` returns."""
+    seen = {"killed": False, "left": probes_after_kill, "sent": []}
+
+    def killpg(p, sig):
+        assert p == pgid
+        if sig == 0:
+            if seen["killed"]:
+                if seen["left"] <= 0:
+                    raise ProcessLookupError(3, "No such process")
+                seen["left"] -= 1
+            on_probe()
+            return
+        seen["sent"].append(sig)
+        seen["killed"] = seen["killed"] or sig == signal.SIGKILL
+
+    monkeypatch.setattr(td.os, "killpg", killpg)
+    monkeypatch.setattr(td, "_reap", lambda p: None)
+    return seen
+
+
+def test_a_killed_group_is_gone_before_teardown_goes_on(tmp_path, monkeypatch):
+    """The planted defect: a group that is still there for a moment after its SIGKILL, as on a busy machine.
+    Teardown that goes on at once deletes the home under it and returns with it running (seen as
+    tests/test_call_matrix.py::test_a_node_that_ignores_the_first_signal_is_still_gone failing now and then)."""
+    work = tmp_path / "w"
+    home = work / "nodes" / "a" / "home"
+    home.mkdir(parents=True)
+    td.register_process(work, 201)
+    td.register_home(work, home)
+    home_while_there = []
+    seen = _slow_to_die(monkeypatch, 201, probes_after_kill=5, on_probe=lambda: home_while_there.append(home.exists()))
+    out = td.teardown(work, grace=0.2, logout=lambda url, token: "", sleep=lambda s: None)
+    assert seen["sent"] == [signal.SIGTERM, signal.SIGKILL]
+    assert seen["left"] == 0, "teardown returned while the group it killed was still there"
+    assert all(home_while_there), "the home was deleted under a process that had not stopped"
+    assert not home.exists()
+    assert out["processes"] == [{"pgid": 201, "result": "SIGTERM, SIGKILL after 0 s"}]
+
+
+def test_a_group_still_there_after_the_wait_is_named_and_teardown_ends(tmp_path, monkeypatch):
+    work = tmp_path / "w"
+    td.register_process(work, 202)
+    seen = _slow_to_die(monkeypatch, 202, probes_after_kill=float("inf"))
+    began = time.monotonic()
+    out = td.teardown(work, grace=0.2, logout=lambda url, token: "", sleep=lambda s: None, kill_wait=0.3)
+    assert time.monotonic() - began < 5, "the wait has an end"
+    assert seen["sent"] == [signal.SIGTERM, signal.SIGKILL], "it is killed once, not again and again"
+    assert out["processes"] == [{"pgid": 202, "result": "SIGTERM, SIGKILL after 0 s, not gone 0.3 s after SIGKILL",
+                                 "not_gone": True}]
+    assert json.loads((work / "teardown.json").read_text(encoding="utf-8"))["processes"] == out["processes"]
+
+
 # ── stop_group: the one place the engine stops a process group (build, platform_leg, native, roll, suite) ──────
 
 CHILD = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
