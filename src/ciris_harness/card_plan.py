@@ -1144,12 +1144,15 @@ def steps_of(j: Journey, hops: list[Hop], wants_by_card: dict[str, Wants], start
 
 
 def mark_settle(steps: list[Step]) -> None:
-    """A step after which the screen must show what the card draws: the last before a person acts, and the last."""
+    """A step after which the screen must show what the card draws: the last before a person acts, and the last.
+    Never a press of the shell's (`navigation`): the shell draws no card state."""
     for i, st in enumerate(steps):
         # the next step on the same device (a dial interleaves devices)
         nxt = next((x for x in steps[i + 1:] if x.device == st.device), None)
         if st.kind in ("handoff", "navigate", "read", "agree", "wait", "observe", "signout") or (nxt is not None and nxt.kind == "handoff"):
             st.settle = False          # a wizard's last state is handed over at once and never drawn as such
+        elif (st.other or {}).get("navigation"):
+            st.settle = False          # a press's arrival is checked by the screen (a journey) or the card's next step
         else:
             # ... or the plan turns to another device next: what that device does may depend on this one's state
             other = i + 1 < len(steps) and steps[i + 1].device != st.device

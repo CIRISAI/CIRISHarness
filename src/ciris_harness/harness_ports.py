@@ -15,7 +15,8 @@ The engine (harness_config.ENGINE_MODULES) never imports a host module. It asks 
   PlatformHost   one app brought up on one runner: boot, install, node, launch, health, entry, teardown, in the
                  engine's order and limits (`platform_leg`). This repo's is `testing/gate/platform_host.py`.
   shell, seed    a journey's (journey.py): where a signed-in app opens and the presses that reach a screen from
-                 a place; and the state a journey starts from, made before its first step.
+                 a place (or a card's acts, for a dial's role on a card); and the state a journey starts from, made
+                 before its first step.
 
 A host registers its implementations with `register(...)`, from the module its manifest names as `adapters`
 (this repo's is `testing/gate/host_adapters.py`). `host()` imports that module by name the first time it is asked,
@@ -130,7 +131,11 @@ class Host:
     #: `opening(has_agent) -> place` (where a signed-in app opens: a dict with at least `screen`) and
     #: `hops(place, screen, has_agent, window) -> [tag, ...] | None` (the controls a person presses, in order, to
     #: reach `screen` from `place`; [] when already there, None when there is no way); optionally `place(device,
-    #: Screen) -> place` (where the app stands now; without it the engine reads `Screen.screen()`).
+    #: Screen) -> place` (where the app stands now; without it the engine reads `Screen.screen()`). A `hops` that
+    #: also takes `card=` (a keyword, None by default) is asked for a CARD's acts as well as its own `screen:`, and
+    #: answers with the presses to the page the shell draws that card on, which may be another card's: a dial then
+    #: plans those presses for a role on a card (card_dial.to_card) in place of one `navigate` step to `screen`. A
+    #: `hops` without it is never passed one, and a dial's role is navigated to `screen` as before.
     shell: Optional[Any] = None
     #: what a journey starts from that the node does not hold yet (journey.py): an object with `make(seeds, run) ->
     #: seeded` and, optionally, `check(seeds) -> [problem, ...]`. `seeds` is the journey's `seed:` list; `run` is
