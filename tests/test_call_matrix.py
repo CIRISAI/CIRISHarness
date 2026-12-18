@@ -43,8 +43,8 @@ def matrix(root: Path, **over) -> dict:
 class FakePair:
     """Two nodes that are not there: where they would answer, a session on each, a room."""
 
-    def __init__(self, fail: str = ""):
-        self.fail, self.downs, self.was_up = fail, [], False
+    def __init__(self, fail: str = "", left=()):
+        self.fail, self.downs, self.was_up, self.left = fail, [], False, list(left)
 
     def up(self) -> cm.PairUp:
         if self.fail:
@@ -53,8 +53,9 @@ class FakePair:
         return cm.PairUp(a_url="http://127.0.0.1:5001", b_url="http://127.0.0.1:5003", room="group-r",
                          a_token=TOKENS[0], b_token=TOKENS[1], server="9.9.9")
 
-    def down(self, keep: bool) -> None:
+    def down(self, keep: bool) -> dict:
         self.downs.append(keep)
+        return {"left_alone": self.left}
 
 
 def go(tmp_path, do=None, asked=None, pair=None, **kw):
@@ -251,6 +252,29 @@ def test_the_spec_file_is_gone_and_the_nodes_stopped_when_the_run_is_interrupted
         cm.run(m, cm.pick(m, None), tmp_path / "work", pair, log=lambda _s: None)
     assert seen == {"mode": 0o600, "there": True}
     assert not (tmp_path / "work" / "matrix.json").exists() and pair.downs == [False]
+
+
+def test_a_session_in_results_written_before_an_interrupt_does_not_outlive_the_run(tmp_path, monkeypatch):
+    """The planted defect: the command quotes a session in a failure, writes its results, and is then interrupted."""
+    def interrupted(argv, cwd, env, timeout, log, secrets=()):
+        spec = json.loads(Path(env["CIRIS_CALL_MATRIX"]).read_text())
+        Path(spec["results"]).write_text(json.dumps({"cells": [
+            {"name": "audio_only", "status": "failed", "failure": f"401 with {spec['b']['token']}"}]}))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cm, "run_consumer", interrupted)
+    m = matrix(tmp_path)
+    with pytest.raises(KeyboardInterrupt):
+        cm.run(m, cm.pick(m, None), tmp_path / "work", FakePair(), log=lambda _s: None)
+    left = (tmp_path / "work" / "results.json").read_text()
+    assert TOKENS[1] not in left and "401 with [redacted]" in left
+
+
+def test_a_node_that_could_not_be_told_to_be_this_runs_is_said_and_the_run_is_an_error(tmp_path):
+    pair = FakePair(left=[{"node": "bob", "pid": 4242, "why": "its command line does not name this run's node directory"}])
+    code, text, rec, _ = go(tmp_path, pair=pair)
+    assert code == 1 and rec["verdict"] == "error", "a node may still be running: every cell ran, and it is not a pass"
+    assert "not stopped, because it could not be told to be this run's node: bob (process 4242: its command line" in text
 
 
 def test_an_interrupted_command_does_not_outlive_the_run(tmp_path):
@@ -532,6 +556,35 @@ def test_a_node_that_ignores_the_first_signal_is_still_gone(tmp_path, pair_of):
     did = pair.down(keep=False)
     assert procs["alice"].poll() is not None and procs["bob"].poll() is not None
     assert sorted(x["result"] for x in did["processes"]) == ["SIGTERM", "SIGTERM, SIGKILL after 1 s"]
+
+
+def test_a_pidfile_that_names_another_program_is_left_alone(tmp_path, pair_of):
+    """The planted defect: a run was killed, its node is gone, and its pidfile's number is now another program's.
+    Signalling the group the file names would stop that program."""
+    pair, _, procs = pair_of()
+    pair.up()
+    other = subprocess.Popen([PY, "-c", "import time; time.sleep(300)"], start_new_session=True)
+    try:
+        procs["bob"].kill()
+        procs["bob"].wait(timeout=10)
+        (tmp_path / "mesh" / "bob" / "pid").write_text(str(other.pid))
+        did = pair.down(keep=False)
+        assert other.poll() is None, "the other program is still running"
+        assert did["left_alone"] == [{"node": "bob", "pid": other.pid,
+                                      "why": "its command line does not name this run's node directory"}]
+        assert [x["pgid"] for x in did["processes"]] == [procs["alice"].pid] and procs["alice"].poll() is not None
+    finally:
+        other.kill()
+        other.wait(timeout=10)
+
+
+def test_a_pidfile_of_a_node_that_has_exited_is_nothing_to_stop(tmp_path, pair_of):
+    pair, _, procs = pair_of()
+    pair.up()
+    procs["bob"].kill()
+    procs["bob"].wait(timeout=10)
+    did = pair.down(keep=False)
+    assert did["left_alone"] == [] and [x["pgid"] for x in did["processes"]] == [procs["alice"].pid]
 
 
 def test_keep_leaves_the_homes_and_still_stops_the_nodes_and_deletes_the_sessions(tmp_path, pair_of):

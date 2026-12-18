@@ -190,10 +190,11 @@ class ScenarioPair:
                       b_token=tokens[1], server=server)
 
     def _pids(self) -> list:
+        """(node directory, the process its pidfile names), for each pidfile."""
         out = []
         for f in self.dir.glob("*/pid"):
             try:
-                out.append(int(f.read_text().strip()))
+                out.append((f.parent, int(f.read_text().strip())))
             except (OSError, ValueError):
                 continue
         return out
@@ -202,22 +203,51 @@ class ScenarioPair:
         """Stop both nodes (this run's own, by the process group each wrote in its pidfile), delete each session
         file, and delete the homes unless `keep`. It is the engine's own teardown (teardown.py: SIGTERM to each
         group, the grace, then SIGKILL; homes only under this directory), so a node that ignores the first signal is
-        still gone when this returns. Safe to call when nothing came up. Returns what teardown did."""
+        still gone when this returns. A pidfile whose process is not seen to be the node of this directory is left
+        alone and named in `left_alone`. Safe to call when nothing came up. Returns what teardown did."""
         if not self.dir.is_dir():
             return {}
         # Only what the pidfiles name now: a registry left by an earlier teardown here would name groups that are
         # long gone, and a number that is gone can be another program's by now.
         (self.dir / td.STATE).unlink(missing_ok=True)
-        for pid in self._pids():
-            td.register_process(self.dir, pid)
+        left = []
+        for node_dir, pid in self._pids():
+            # A pidfile outlives a node that was killed, and its number can be another program's by now: a group is
+            # signalled only when the process is seen to be the node started on this directory.
+            why = not_this_node(pid, node_dir)
+            if why is None:
+                continue                         # it has exited: nothing to stop
+            if why:
+                left.append({"node": node_dir.name, "pid": pid, "why": why})
+            else:
+                td.register_process(self.dir, pid)
         if not keep:
             for home in self.dir.glob("*/home"):
                 td.register_home(self.dir, home)
         try:
-            return td.teardown(self.dir, grace=STOP_GRACE_S, roots=[self.dir], env={})
+            return {**td.teardown(self.dir, grace=STOP_GRACE_S, roots=[self.dir], env={}), "left_alone": left}
         finally:
             for f in (*self.dir.glob("*/pid"), *self.dir.glob("*/token"), self.dir / td.STATE):
                 f.unlink(missing_ok=True)
+
+
+def not_this_node(pid: int, node_dir: Path) -> Optional[str]:
+    """"" when process `pid` is the node started on `node_dir`: its command line, as `ps` gives it, names that
+    directory (a node is started with `--home <node_dir>/home`). None when there is no such process now. Otherwise
+    why it is not known to be that node (a command line that names another place, or no `ps` to ask), and the
+    caller then leaves the process alone and says so."""
+    try:
+        got = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "command="], capture_output=True, text=True,
+                             timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"its command line could not be read ({type(e).__name__})"
+    line = got.stdout.strip()
+    if got.returncode != 0 or not line:
+        return None
+    places = {str(node_dir), str(node_dir.resolve())}
+    if any(place + os.sep in line or line.endswith(place) for place in places):
+        return ""
+    return "its command line does not name this run's node directory"
 
 
 # ── the spec file, the consumer's command, the results file ─────────────────
@@ -427,7 +457,6 @@ def run(matrix: dict, asked: Sequence[str], work: Path, pair: Any, *, call_per_c
                 problems.append(consumer["problem"])
                 why_missing = consumer["problem"]
             results, unread = read_results(results_file)
-            _scrub_file(results_file, up.secrets())
             if unread:
                 code = consumer.get("returncode")
                 problems.append(unread + (f"; the command exited {code}" if code is not None else "")
@@ -435,8 +464,15 @@ def run(matrix: dict, asked: Sequence[str], work: Path, pair: Any, *, call_per_c
                 why_missing = why_missing or unread
     finally:
         spec_file.unlink(missing_ok=True)
+        if up is not None:
+            # Here and not on the way through: a command that was interrupted may have written part of its results,
+            # and a session quoted in them must not outlive the run either.
+            _scrub_file(results_file, up.secrets())
         try:
-            pair.down(keep)
+            left = (pair.down(keep) or {}).get("left_alone") or []
+            if left:
+                problems.append("not stopped, because it could not be told to be this run's node: "
+                                + "; ".join(f"{x['node']} (process {x['pid']}: {x['why']})" for x in left))
         except Exception as e:  # noqa: BLE001 - the board is still written; a node left running is said, loudly
             problems.append(f"stopping the nodes raised {type(e).__name__}: {e}")
     secrets = up.secrets() if up is not None else ()
