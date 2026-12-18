@@ -127,6 +127,9 @@ Python that runs the harness.
 | `call_leave_stays_gone` | | A person who left a call of three is not listed again. |
 | `call_introducer_leaves` | | The member both others were introduced to leaves; the two who stay still hear each other. |
 | `call_again_talks` | | A call, both hang up, and 3 s later a new call in the same room: both hear each other within 10 s, three times. FAILS on CIRISEdge 47.4.4 (#1148). |
+| `call_second_device` | | A ring reaches both devices of a person; one answers, the other stops ringing and then joins the same call. Everyone hears everyone, and the person counts as one member. Needs ciris-server 0.7.2. |
+| `call_own_second_device` | | A person opens a call on one device and joins it on their other one, which did not ring. Needs ciris-server 0.7.2. |
+| `call_decline_one_device` | | A ring declined on one device ends on the person's other one, and the caller hears one decline. Needs ciris-server 0.7.2. |
 | `call_ring_no_route` | | A ring sent while the other person's link is cut is heard once it is back. |
 | `call_mixed` | | Calls between two builds. Needs `CIRIS_HARNESS_MIX_BINARY`. |
 
