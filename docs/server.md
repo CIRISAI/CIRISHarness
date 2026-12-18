@@ -126,6 +126,7 @@ Python that runs the harness.
 | `call_split_ring_bob_first` | | The same when they learn of the call from someone they were never introduced to. |
 | `call_leave_stays_gone` | | A person who left a call of three is not listed again. |
 | `call_introducer_leaves` | | The member both others were introduced to leaves; the two who stay still hear each other. |
+| `call_again_talks` | | A call, both hang up, and 3 s later a new call in the same room: both hear each other within 10 s, three times. FAILS on CIRISEdge 47.4.4 (#1148). |
 | `call_ring_no_route` | | A ring sent while the other person's link is cut is heard once it is back. |
 | `call_mixed` | | Calls between two builds. Needs `CIRIS_HARNESS_MIX_BINARY`. |
 
