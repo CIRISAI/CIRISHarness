@@ -400,6 +400,7 @@ peer counts, for CEWP's scaling figures, are tracked in
 |---|---|
 | [docs/own-build.md](docs/own-build.md) | Testing your own commit: the `build` section of the manifest. |
 | [docs/server.md](docs/server.md) | `ciris-harness server`: every scenario and what it proves, topologies, settings, the full list, the wire layer, a peer for a real device. |
+| [docs/call-matrix.md](docs/call-matrix.md) | `ciris-harness call-matrix`: your own clients in a call on two nodes, cell by cell; the manifest member, the spec file and the results file, the board. |
 | [docs/server-gpa.md](docs/server-gpa.md) | The passive-observer analysis: its checks, what a run must provide, and what a pass does not prove. |
 | [docs/mesh-job.md](docs/mesh-job.md) | Suites, the built-in node provider, schedules and the upgrade rehearsal. |
 | [docs/platform-legs.md](docs/platform-legs.md) | Bringing an app up on each platform, what your adapter supplies, and cycles: an app sent to the background and brought back. |
