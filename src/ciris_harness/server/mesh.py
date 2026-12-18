@@ -157,6 +157,10 @@ class Node:
     # `key_id`: start the binary with `--key-id`, as the agent does when it
     # hands a home over to run without AI.
     key_id: str = ""
+    # `own_key`: `key_id` was minted for this node alone (`Mesh(mint_key_ids=True)`),
+    # so every CLI call on its home (`identity create`, `claim`, `login`) names
+    # it too, and none falls back to a label another install could hold.
+    own_key: bool = False
     door: Any = None          # the loopback door to a LAN-bound read API (`url`)
     proc: Optional[subprocess.Popen] = None
     token: str = ""
@@ -233,6 +237,11 @@ class Node:
         if self.key_id:
             cmd += ["--key-id", self.key_id]
         return cmd if self.production_mesh else cmd + ["--bootstrap", boot]
+
+    def key_args(self) -> List[str]:
+        """`--key-id <label>` for a CLI call on this home when the label is this
+        node's own; nothing otherwise (the CLI then finds the home's key)."""
+        return ["--key-id", self.key_id] if self.own_key and self.key_id else []
 
     def start(self, health_timeout: float = 240.0) -> float:
         """Start and wait for /health. Returns the seconds it took."""
@@ -379,12 +388,13 @@ class Node:
         pin_file = wait_for(f"{self.name} claim_pin_file", lambda: self.setup_status().get("claim_pin_file"), 90)
         if not (self.home / "identity" / "user" / "active_user_alias").exists():
             got = subprocess.run([str(self.binary), "identity", "create", "--backend", "software",
-                                  "--home", str(self.home)], capture_output=True, text=True, timeout=180)
+                                  "--home", str(self.home), *self.key_args()],
+                                 capture_output=True, text=True, timeout=180)
             if got.returncode != 0:
                 raise MeshError(f"{self.name}: identity create exited {got.returncode}: "
                                 f"{(got.stderr or got.stdout)[-800:]}")
-        out = subprocess.run([str(self.binary), "claim", "--home", str(self.home), "--node-code", code,
-                              "--claim-pin-file", pin_file, "--target-url", self.url],
+        out = subprocess.run([str(self.binary), "claim", "--home", str(self.home), *self.key_args(),
+                              "--node-code", code, "--claim-pin-file", pin_file, "--target-url", self.url],
                              capture_output=True, text=True, timeout=180)
         blob = out.stdout[out.stdout.find("{"):] if "{" in out.stdout else ""
         try:
@@ -405,8 +415,8 @@ class Node:
 
     def login(self) -> str:
         """A fresh owner session after a restart (`ciris-server login`)."""
-        out = subprocess.run([str(self.binary), "login", "--home", str(self.home), "--target-url", self.url],
-                             capture_output=True, text=True, timeout=120)
+        out = subprocess.run([str(self.binary), "login", "--home", str(self.home), *self.key_args(),
+                              "--target-url", self.url], capture_output=True, text=True, timeout=120)
         blob = out.stdout[out.stdout.find("{"):] if "{" in out.stdout else ""
         try:
             self.token = json.loads(blob)["access_token"]
@@ -523,12 +533,23 @@ class WebSocket:
 # ── the mesh ────────────────────────────────────────────────────────────────
 
 
+def mint_key_id(name: str) -> str:
+    """A key label no other node on this machine holds: `ciris-harness-<node>-<8 hex>`."""
+    return f"ciris-harness-{name}-{os.urandom(4).hex()}"
+
+
 class Mesh:
     """The nodes of one topology. `with Mesh(binary, work) as m:` stops every
-    node it started on exit unless `keep`."""
+    node it started on exit unless `keep`.
+
+    `mint_key_ids`: every node is started with a `--key-id` minted for this
+    run (`mint_key_id`), and its `identity create`, `claim` and `login` name
+    it. Without it a node takes the server's default label, which is the one
+    a real install on the same machine takes: on a machine that has one, run
+    with it. A home with an AI (`fold`) is refused: its label is the agent's."""
 
     def __init__(self, binary: Path, work: Path, keep: bool = False,
-                 rust_log: str = "info", fold_python: str = "") -> None:
+                 rust_log: str = "info", fold_python: str = "", mint_key_ids: bool = False) -> None:
         self.binary = Path(binary).resolve()
         if not self.binary.is_file():
             raise MeshError(f"no binary at {self.binary}")
@@ -536,6 +557,7 @@ class Mesh:
         self.keep = keep
         self.rust_log = rust_log
         self.fold_python = fold_python
+        self.mint_key_ids = mint_key_ids
         self.nodes: Dict[str, Node] = {}
         self.proxies: Dict[str, List[Any]] = {}
         # `wired` nodes: every link they dial runs through a wire.WireLink
@@ -629,6 +651,11 @@ class Mesh:
                  dial=list(dict.fromkeys(upstream + extra)), env={"RUST_LOG": self.rust_log},
                  fold=fold, fold_python=self.fold_python, hidden=hidden,
                  wrap=shlex.split(os.environ.get("CIRIS_HARNESS_SEAT_WRAP", "")) if canonical and not fold else [])
+        if self.mint_key_ids:
+            if fold:
+                raise MeshError(f"{name}: a home with an AI takes the agent's key label, so it cannot run with "
+                                "minted key ids; run this topology without --mint-key-ids")
+            n.key_id, n.own_key = mint_key_id(name), True
         self.nodes[name] = n  # before start, so a failed boot is still torn down
         if start:
             n.start()

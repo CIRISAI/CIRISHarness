@@ -85,6 +85,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--scenarios", action="append", default=[], metavar="DIR", type=Path,
                     help="load more scenario modules (*_scenarios.py) from DIR (repeatable; also "
                          "CIRIS_HARNESS_SERVER_SCENARIOS, separated like PATH)")
+    ap.add_argument("--mint-key-ids", action="store_true",
+                    help="start every node with a --key-id minted for this run, for a machine that also has a real "
+                         "install (not for a topology with an AI in a home)")
     ap.add_argument("--ready-wait", type=float, default=240)
     ap.add_argument("--arrive-wait", type=float, default=180)
     ap.add_argument("--rust-log", default="info")
@@ -137,7 +140,8 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["HARNESS_AGENT_DIR"] = args.agent_dir
 
     # A home that starts without an AI may be given one by a stage (home_gains_ai), so the option counts there too.
-    mesh = Mesh(args.binary, work, keep=args.keep, rust_log=args.rust_log, fold_python=fold_py or args.fold_python)
+    mesh = Mesh(args.binary, work, keep=args.keep, rust_log=args.rust_log, fold_python=fold_py or args.fold_python,
+                mint_key_ids=args.mint_key_ids)
     code = 0
     with mesh:
         try:

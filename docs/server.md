@@ -25,6 +25,10 @@ Exit code 0 is PASS (or SKIPPED: read the report). The record is `DIR/report.jso
   only when that is what you want.
 - **Ports** come from 4600 to 4799. `HARNESS_PORT_LO` and `HARNESS_PORT_HI` give a run a band of its own.
 - **A known-red step** names its issue and does not fail the run. `--include-known-red` runs it.
+- **`--mint-key-ids`** gives every node a key label minted for the run and names it on every command that opens
+  the node's home. Without it a node takes the server's default label, which on a machine with a real install is that
+  install's: use the option there. A topology with an AI in a home is refused with it, by name. On macOS a node
+  keeps a wrapper key in the login keychain under its label, and nothing removes a minted one after the run.
 
 ## The scenarios
 
@@ -132,6 +136,24 @@ Python that runs the harness.
 | `call_decline_one_device` | | A ring declined on one device ends on the person's other one, and the caller hears one decline. Needs ciris-server 0.7.2. |
 | `call_ring_no_route` | | A ring sent while the other person's link is cut is heard once it is back. |
 | `call_mixed` | | Calls between two builds. Needs `CIRIS_HARNESS_MIX_BINARY`. |
+
+### What a node tells a client about a call
+
+A client does not poll for a call: it listens. These hold a node to the words a client is written against, on its
+event stream (`GET /v1/calls/events`), its room list and the call socket. Two people, a pair room, no media and no
+client. For a consumer's own clients in a call, see [call-matrix.md](call-matrix.md).
+
+| scenario | list | what it proves |
+|---|---|---|
+| `call_ring_answered` | | A ring comes on the other person's event stream naming the caller's call; the answer ends it `answered`; each call socket says `leg_up` for the other's node. |
+| `call_ring_declined` | | A decline ends the ring `declined` on the stream of the person who declined. |
+| `call_ring_cancelled` | | The caller leaves before an answer: the ring ends `cancelled`. |
+| `call_ring_timeout` | | Nobody answers: the ring ends `timeout`, and the caller's socket says the call ended `no_answer`. |
+| `call_join_live` | | A call opened with no ring is listed as live on the other node and named on its stream; it does not ring; pressing call joins that call; after both leave, the stream says it is over. |
+| `call_live_minute` | | 70 s into a call that goes on: what the other node's list and stream say of it, and that pressing call still joins it. A node that no longer lists it is CIRISServer#1019, a known red. |
+| `call_link_drops` | | One node's process is stopped and continued: the other's call socket says `leg_down`, cause `link_closed`, and `leg_up` again once it is back. |
+| `call_contract` | | All seven on one pair, in about three and a half minutes. Then what cannot be made here is skipped by name: a link replaced, a call in a second room, a person's second device in the call (that one is `call_second_device` and its two neighbours above). |
+| `pair_room` | | No call: two people linked by contact code and a room between them, and nothing else. With `--keep` it is the pair another tool runs against; `ciris-harness call-matrix` starts it. |
 
 ### Continuous call media
 
@@ -270,6 +292,9 @@ A scenario is a topology and a list of stages. Put a module in `ciris_harness/se
 `SCENARIOS`, `PLANS` and `TOPOLOGIES`; it is found by name. Import by full name
 (`from ciris_harness.server.scenarios import Ctx`), and add it to the tables above. A stage may stop a node, change it
 and start it again on the same home: `node.binary`, `node.fold`, and `node.key_id` (passed to the server as `--key-id`).
+A stage that reads a node's event stream uses `ciris_harness.server.call_events.EventStream`; the same module has
+`FrameTap`, a proxy in front of a node that adds a frame to a client's call socket (for a client check of a frame no
+real node can be made to send on demand).
 
 A scenario that does not belong here yet can stay in a folder of its own, as `<name>_scenarios.py`. A name the package
 already has is refused.
