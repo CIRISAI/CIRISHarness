@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.12.1 (2026-12-18)
 
 - **Teardown waits for a group it killed to be gone.** `ciris-harness teardown` (and every caller of
   `teardown.teardown`, `call-matrix` among them) sent SIGKILL to a group still there after the grace and went straight
