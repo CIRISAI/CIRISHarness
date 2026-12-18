@@ -10,8 +10,12 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   on to scrub evidence, delete homes and return. A kill is asked for, not done, when the call returns: the process
   was still there for a fraction of a millisecond, longer on a busy machine, so a caller that looked at once could
   find it running. It now waits up to 10 s (`KILL_WAIT_S`, or `kill_wait=`) and returns as soon as the group is gone;
-  a group still there after that gets ", not gone 10 s after SIGKILL" in its row of `teardown.json`. This was
+  a group still there after that gets ", not gone 10 s after SIGKILL" in its row of `teardown.json`, and
+  `"not_gone": true`. This was
   `tests/test_call_matrix.py::test_a_node_that_ignores_the_first_signal_is_still_gone` failing now and then.
+- **`call-matrix`: a node not gone after its kill is an `error` on the board**, named with that row, and the run
+  exits 1 whatever its cells did. The node keeps its pidfile, and a later run on the same `--work` does not start
+  while the process is still there.
 
 ## 0.12.0 (2026-12-18)
 

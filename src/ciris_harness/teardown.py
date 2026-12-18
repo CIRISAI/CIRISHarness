@@ -646,6 +646,7 @@ def _teardown(work: Path, grace, logout, roots, sleep, docker, env, evidence, ki
             if _alive(x["pgid"]):
                 # Also what an exited process looks like while its parent, another program, has not collected it.
                 x["result"] += f", not gone {kill_wait:g} s after SIGKILL"
+                x["not_gone"] = True                     # for a caller to read without reading the sentence
     out["containers"] = remove_containers(doc["containers"], docker)
     out["evidence"] = _evidence(doc, dict(os.environ if env is None else env), roots, evidence)
     for h in doc["homes"]:

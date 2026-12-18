@@ -43,8 +43,8 @@ def matrix(root: Path, **over) -> dict:
 class FakePair:
     """Two nodes that are not there: where they would answer, a session on each, a room."""
 
-    def __init__(self, fail: str = "", left=()):
-        self.fail, self.downs, self.was_up, self.left = fail, [], False, list(left)
+    def __init__(self, fail: str = "", left=(), not_gone=()):
+        self.fail, self.downs, self.was_up, self.left, self.not_gone = fail, [], False, list(left), list(not_gone)
 
     def up(self) -> cm.PairUp:
         if self.fail:
@@ -55,7 +55,7 @@ class FakePair:
 
     def down(self, keep: bool) -> dict:
         self.downs.append(keep)
-        return {"left_alone": self.left}
+        return {"left_alone": self.left, "not_gone": self.not_gone}
 
 
 def go(tmp_path, do=None, asked=None, pair=None, **kw):
@@ -310,6 +310,17 @@ def test_a_node_that_could_not_be_told_to_be_this_runs_is_said_and_the_run_is_an
     code, text, rec, _ = go(tmp_path, pair=pair)
     assert code == 1 and rec["verdict"] == "error", "a node may still be running: every cell ran, and it is not a pass"
     assert "not stopped, because it could not be told to be this run's node: bob (process 4242: its command line" in text
+
+
+def test_a_node_not_gone_after_its_kill_is_said_and_the_run_is_an_error(tmp_path):
+    """The planted defect: a node that was killed and is still there. Every cell ran, so a board that only reads the
+    cells says pass, and the node is found by the next run on this directory or not at all."""
+    row = "SIGTERM, SIGKILL after 30 s, not gone 10 s after SIGKILL"
+    code, text, rec, _ = go(tmp_path, pair=FakePair(not_gone=[{"node": "bob", "pid": 4242, "result": row}]))
+    assert code == 1 and rec["verdict"] == "error", "a node is still there: it is not a pass"
+    assert f"not gone after it was killed: bob (process 4242: {row})" in text
+    # and with nothing left behind the same run is a pass: it is the node that makes it an error
+    assert go(tmp_path / "clean", pair=FakePair())[0] == 0
 
 
 def test_an_interrupted_command_does_not_outlive_the_run(tmp_path):
@@ -674,6 +685,33 @@ def test_a_node_that_ignores_the_first_signal_is_still_gone(tmp_path, pair_of):
     did = pair.down(keep=False)
     assert procs["alice"].poll() is not None and procs["bob"].poll() is not None
     assert sorted(x["result"] for x in did["processes"]) == ["SIGTERM", "SIGTERM, SIGKILL after 1 s"]
+
+
+def test_a_node_not_gone_after_its_kill_is_named_and_keeps_its_pidfile(tmp_path, pair_of, monkeypatch):
+    """The planted defect: a node that is still there after SIGKILL and the wait (the kernel has not let it go).
+    Its pidfile stays, so the next run on this directory looks at that process again before it starts."""
+    pair, _, procs = pair_of(stubborn="bob")
+    pair.up()
+    alive = cm.td._alive
+    monkeypatch.setattr(cm.td, "_alive", lambda pgid: pgid == procs["bob"].pid or alive(pgid))
+    monkeypatch.setattr(cm.td, "KILL_WAIT_S", 0.2)
+    did = pair.down(keep=False)
+    row = "SIGTERM, SIGKILL after 1 s, not gone 0.2 s after SIGKILL"
+    assert did["not_gone"] == [{"node": "bob", "pid": procs["bob"].pid, "result": row}]
+    mesh = tmp_path / "mesh"
+    assert (mesh / "bob" / "pid").read_text() == str(procs["bob"].pid) and not (mesh / "alice" / "pid").exists()
+    assert not list(mesh.glob("*/token")), "the sessions go either way"
+
+
+def test_a_run_does_not_start_over_a_node_that_is_not_gone(tmp_path, pair_of, monkeypatch):
+    pair, calls, _ = pair_of()
+    (tmp_path / "mesh" / "bob").mkdir(parents=True)
+    row = "SIGTERM, SIGKILL after 30 s, not gone 10 s after SIGKILL"
+    monkeypatch.setattr(pair, "down", lambda keep: {"left_alone": [], "not_gone": [
+        {"node": "bob", "pid": 4242, "result": row}]})
+    with pytest.raises(cm.MatrixError, match="bob \\(process 4242: SIGTERM, SIGKILL after 30 s, not gone 10 s"):
+        pair.up()
+    assert calls == [] and (tmp_path / "mesh" / "bob").is_dir(), "no node was started and nothing was deleted"
 
 
 def test_a_pidfile_that_names_another_program_is_left_alone(tmp_path, pair_of):

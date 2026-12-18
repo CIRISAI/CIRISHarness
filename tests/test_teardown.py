@@ -101,7 +101,8 @@ def test_a_group_still_there_after_the_wait_is_named_and_teardown_ends(tmp_path,
     out = td.teardown(work, grace=0.2, logout=lambda url, token: "", sleep=lambda s: None, kill_wait=0.3)
     assert time.monotonic() - began < 5, "the wait has an end"
     assert seen["sent"] == [signal.SIGTERM, signal.SIGKILL], "it is killed once, not again and again"
-    assert out["processes"] == [{"pgid": 202, "result": "SIGTERM, SIGKILL after 0 s, not gone 0.3 s after SIGKILL"}]
+    assert out["processes"] == [{"pgid": 202, "result": "SIGTERM, SIGKILL after 0 s, not gone 0.3 s after SIGKILL",
+                                 "not_gone": True}]
     assert json.loads((work / "teardown.json").read_text(encoding="utf-8"))["processes"] == out["processes"]
 
 

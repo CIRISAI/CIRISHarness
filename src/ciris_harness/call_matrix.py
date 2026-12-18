@@ -171,13 +171,20 @@ class ScenarioPair:
         if self.dir.exists():
             # Nodes an earlier run under this directory left, if it was killed. One that cannot be told to be that
             # run's is not stopped, and then its home is not deleted from under it either: the run does not start.
-            left = self.down(keep=False).get("left_alone") or []
+            did = self.down(keep=False)
+            left = did.get("left_alone") or []
             if left:
                 raise MatrixError(
                     f"{self.dir} holds a pidfile from an earlier run whose process could not be told to be that "
                     "run's node, so nothing here was stopped or deleted: "
                     + "; ".join(f"{x['node']} (process {x['pid']}: {x['why']})" for x in left)
                     + ". Use another --work, or stop that node and delete the directory")
+            still = did.get("not_gone") or []
+            if still:
+                raise MatrixError(
+                    f"{self.dir} holds a node of an earlier run that was killed and is not gone, so no node is "
+                    "started over it: " + not_gone_text(still)
+                    + ". Use another --work, or wait for that process to go and delete the directory")
             shutil.rmtree(self.dir)             # a run starts on homes of its own, never on an earlier run's
         cmd = self._harness(PAIR_SCENARIO, "--binary", str(self.binary), "--work", str(self.dir), "--keep",
                             "--mint-key-ids")
@@ -228,14 +235,17 @@ class ScenarioPair:
         """Stop both nodes (this run's own, by the process group each wrote in its pidfile), delete each session
         file, and delete the homes unless `keep`. It is the engine's own teardown (teardown.py: SIGTERM to each
         group, the grace, then SIGKILL and a wait for the group to be gone; homes only under this directory), so a
-        node that ignores the first signal is still gone when this returns. A pidfile whose process is not seen to be the node of this directory is left
-        alone and named in `left_alone`. Safe to call when nothing came up. Returns what teardown did."""
+        node that ignores the first signal is still gone when this returns. A pidfile whose process is not seen to
+        be the node of this directory is left alone and named in `left_alone`. A node still there after its kill
+        and teardown's wait is named in `not_gone`, with teardown's own row for it, and keeps its pidfile, so the
+        next run on this directory looks at that process again before it starts. Safe to call when nothing came
+        up. Returns what teardown did."""
         if not self.dir.is_dir():
             return {}
         # Only what the pidfiles name now: a registry left by an earlier teardown here would name groups that are
         # long gone, and a number that is gone can be another program's by now.
         (self.dir / td.STATE).unlink(missing_ok=True)
-        left = []
+        left, ours = [], {}
         for node_dir, pid in self._pids():
             # A pidfile outlives a node that was killed, and its number can be another program's by now: a group is
             # signalled only when the process is seen to be the node started on this directory.
@@ -246,18 +256,30 @@ class ScenarioPair:
                 left.append({"node": node_dir.name, "pid": pid, "why": why})
             else:
                 td.register_process(self.dir, pid)
+                ours[pid] = node_dir.name
         # A node that was left alone may still be running: its home and its pidfile stay where they are.
         running = {x["node"] for x in left}
+        not_gone: list = []
         if not keep:
             for home in self.dir.glob("*/home"):
                 if home.parent.name not in running:
                     td.register_home(self.dir, home)
         try:
-            return {**td.teardown(self.dir, grace=STOP_GRACE_S, roots=[self.dir], env={}), "left_alone": left}
+            did = td.teardown(self.dir, grace=STOP_GRACE_S, roots=[self.dir], env={})
+            not_gone += [{"node": ours[x["pgid"]], "pid": x["pgid"], "result": x["result"]}
+                         for x in did.get("processes") or [] if x.get("not_gone") and x["pgid"] in ours]
+            return {**did, "left_alone": left, "not_gone": not_gone}
         finally:
-            for f in (*(f for f in self.dir.glob("*/pid") if f.parent.name not in running),
+            # The pidfile of a node that is not gone stays: it is how the next run here finds that process.
+            kept = running | {x["node"] for x in not_gone}
+            for f in (*(f for f in self.dir.glob("*/pid") if f.parent.name not in kept),
                       *self.dir.glob("*/token"), self.dir / td.STATE):
                 f.unlink(missing_ok=True)
+
+
+def not_gone_text(rows: Sequence[dict]) -> str:
+    """The nodes still there after their kill, each with the row teardown wrote for it."""
+    return "; ".join(f"{x['node']} (process {x['pid']}: {x['result']})" for x in rows)
 
 
 def not_this_node(pid: int, node_dir: Path) -> Optional[str]:
@@ -520,10 +542,14 @@ def run(matrix: dict, asked: Sequence[str], work: Path, pair: Any, *, call_per_c
     finally:
         spec_file.unlink(missing_ok=True)
         try:
-            left = (pair.down(keep) or {}).get("left_alone") or []
+            did = pair.down(keep) or {}
+            left = did.get("left_alone") or []
             if left:
                 problems.append("not stopped, because it could not be told to be this run's node: "
                                 + "; ".join(f"{x['node']} (process {x['pid']}: {x['why']})" for x in left))
+            if did.get("not_gone"):
+                # Every cell may have run, and it is still not a pass: a node of this run is still there.
+                problems.append("not gone after it was killed: " + not_gone_text(did["not_gone"]))
         except Exception as e:  # noqa: BLE001 - the board is still written; a node left running is said, loudly
             problems.append(f"stopping the nodes raised {type(e).__name__}: {e}")
         finally:
