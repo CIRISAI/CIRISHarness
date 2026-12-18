@@ -227,8 +227,8 @@ class ScenarioPair:
     def down(self, keep: bool) -> dict:
         """Stop both nodes (this run's own, by the process group each wrote in its pidfile), delete each session
         file, and delete the homes unless `keep`. It is the engine's own teardown (teardown.py: SIGTERM to each
-        group, the grace, then SIGKILL; homes only under this directory), so a node that ignores the first signal is
-        still gone when this returns. A pidfile whose process is not seen to be the node of this directory is left
+        group, the grace, then SIGKILL and a wait for the group to be gone; homes only under this directory), so a
+        node that ignores the first signal is still gone when this returns. A pidfile whose process is not seen to be the node of this directory is left
         alone and named in `left_alone`. Safe to call when nothing came up. Returns what teardown did."""
         if not self.dir.is_dir():
             return {}

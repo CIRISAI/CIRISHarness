@@ -5,7 +5,8 @@
 Whatever started something registered it in `<work>/harness-state.json` (`register_*` below). Teardown then:
   1. signs every registered session out (`POST <node>/v1/auth/logout`, as card_reach.sign_out does);
   2. SIGTERMs each registered process group and SIGKILLs what is left after the grace (30 s, as CIRISServer's
-     harness/native/mesh.py does);
+     harness/native/mesh.py does), then waits for what it killed to be gone (KILL_WAIT_S): a kill is asked for,
+     not done, when `killpg` returns, and the steps below are for after the processes have stopped;
   3. stops and removes the registered docker containers (`docker rm -f`), by name, or every container carrying a
      label (`label=<key>[=<value>]`); with no `docker` on the runner each is named as an error;
   4. replaces every secret value it has (rr.env_secrets of its own environment) in each registered evidence
@@ -43,6 +44,9 @@ from ciris_harness import run_record as rr
 
 STATE = "harness-state.json"
 GRACE_S = 30.0
+#: How long teardown waits for a group it SIGKILLed to be gone. A kill takes effect when the kernel next runs the
+#: process, which on a busy machine is not before `killpg` returns; a group still there after this is named.
+KILL_WAIT_S = 10.0
 #: The registry is read, changed and written; nodes may register from several threads (peer_churn).
 _LOCK = threading.RLock()
 
@@ -576,14 +580,16 @@ def _alive(pgid: int) -> bool:
 
 def teardown(work: Path, grace: float = GRACE_S, logout: Callable[[str, str], str] = _logout,
              roots: Optional[list] = None, sleep: Callable[[float], None] = time.sleep,
-             docker: Optional[Callable] = None, env: Optional[dict] = None, evidence=()) -> dict:
+             docker: Optional[Callable] = None, env: Optional[dict] = None, evidence=(),
+             kill_wait: Optional[float] = None) -> dict:
     """Everything above, in order. `evidence`: directories to scrub besides the registered ones (the platform leg's
-    `evidence/`). ON ANY EXCEPTION, here or in what it calls (or a cancel's KeyboardInterrupt), every evidence
+    `evidence/`). `kill_wait`: seconds to wait for a SIGKILLed group to be gone (KILL_WAIT_S). ON ANY EXCEPTION, here or in what it calls (or a cancel's KeyboardInterrupt), every evidence
     directory teardown knows of is deleted, the deletion is written to teardown.json, and the exception goes on:
     raw evidence is never left for the upload."""
     work = Path(work)
     try:
-        return _teardown(work, grace, logout, roots, sleep, docker, env, evidence)
+        return _teardown(work, grace, logout, roots, sleep, docker, env, evidence,
+                         KILL_WAIT_S if kill_wait is None else kill_wait)
     except BaseException as e:
         rows = purge_evidence(work, evidence)
         try:
@@ -595,7 +601,7 @@ def teardown(work: Path, grace: float = GRACE_S, logout: Callable[[str, str], st
         raise
 
 
-def _teardown(work: Path, grace, logout, roots, sleep, docker, env, evidence) -> dict:
+def _teardown(work: Path, grace, logout, roots, sleep, docker, env, evidence, kill_wait) -> dict:
     doc = _state(work)
     roots = [Path(r).resolve() for r in (roots if roots is not None else
                                          [work, *([os.environ["RUNNER_TEMP"]] if os.environ.get("RUNNER_TEMP") else [])])]
@@ -619,15 +625,27 @@ def _teardown(work: Path, grace, logout, roots, sleep, docker, env, evidence) ->
         end = time.monotonic() + grace
         while any(_alive(x["pgid"]) for x in out["processes"]) and time.monotonic() < end:
             sleep(0.2)
+        killed = []
         for x in out["processes"]:
             if _alive(x["pgid"]):
                 try:
                     os.killpg(x["pgid"], signal.SIGKILL)
                     x["result"] += f", SIGKILL after {grace:.0f} s"
+                    killed.append(x)
                 except ProcessLookupError:
                     pass
                 except PermissionError as e:
                     x["result"] += f", SIGKILL refused ({e})"
+        # `killpg` returning is the kill asked for, not the group gone: the kernel ends each process when it next
+        # runs it. Without this wait a caller that looked at once found the process still there, and the evidence
+        # and the homes below were handled under a process that had not stopped yet.
+        end = time.monotonic() + kill_wait
+        while any(_alive(x["pgid"]) for x in killed) and time.monotonic() < end:
+            sleep(0.05)
+        for x in killed:
+            if _alive(x["pgid"]):
+                # Also what an exited process looks like while its parent, another program, has not collected it.
+                x["result"] += f", not gone {kill_wait:g} s after SIGKILL"
     out["containers"] = remove_containers(doc["containers"], docker)
     out["evidence"] = _evidence(doc, dict(os.environ if env is None else env), roots, evidence)
     for h in doc["homes"]:

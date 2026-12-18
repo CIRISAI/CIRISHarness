@@ -5,6 +5,14 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- **Teardown waits for a group it killed to be gone.** `ciris-harness teardown` (and every caller of
+  `teardown.teardown`, `call-matrix` among them) sent SIGKILL to a group still there after the grace and went straight
+  on to scrub evidence, delete homes and return. A kill is asked for, not done, when the call returns: the process
+  was still there for a fraction of a millisecond, longer on a busy machine, so a caller that looked at once could
+  find it running. It now waits up to 10 s (`KILL_WAIT_S`, or `kill_wait=`) and returns as soon as the group is gone;
+  a group still there after that gets ", not gone 10 s after SIGKILL" in its row of `teardown.json`. This was
+  `tests/test_call_matrix.py::test_a_node_that_ignores_the_first_signal_is_still_gone` failing now and then.
+
 ## 0.12.0 (2026-12-18)
 
 - Server: `call_second_device`, `call_own_second_device` and `call_decline_one_device`: one person with two devices in a call (ringing both, joining from the second device, declining on one). They need ciris-server 0.7.2.
