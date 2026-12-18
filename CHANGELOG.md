@@ -5,6 +5,8 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+## 0.12.0 (2026-12-18)
+
 - Server: `call_second_device`, `call_own_second_device` and `call_decline_one_device`: one person with two devices in a call (ringing both, joining from the second device, declining on one). They need ciris-server 0.7.2.
 
 - **`ciris-harness server`: fifteen scenarios.**
