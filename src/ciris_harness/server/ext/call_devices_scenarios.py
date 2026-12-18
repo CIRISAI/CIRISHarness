@@ -90,8 +90,9 @@ class _RingWatch:
     """Whether a node rang for a room at ANY moment while this was open, read from its ringing list every
     WATCH_EVERY_S on a thread of its own, so a ring that came and was cleared while the stage was busy elsewhere is
     still seen. A ring shorter than the gap between two reads can be missed: this narrows the hole, it does not
-    close it. `looks` counts the reads the node answered: a watch that never read anything saw no ring and proves
-    nothing, which is the caller's to say."""
+    close it. `looks` counts the reads the node answered and `unread` the ones it did not: a ring can come and go
+    in a read that was not answered, so a watch with any of those, or with no read at all, did not see the whole
+    window, which is the caller's to say."""
 
     def __init__(self, n: Node, room: str, every: float = WATCH_EVERY_S) -> None:
         self.n, self.room, self.every = n, room, every
@@ -148,6 +149,11 @@ def _own_call_leaves_phone_quiet(ctx: Ctx, tag: str, computer: Node, phone: Node
     elif not seen["looks"]:
         ctx.step.fail(f"{tag}:own_phone_quiet_NOT", "the phone's ringing list was never read, so nothing says it "
                       "stayed quiet", [phone], LOG, **seen)
+    elif seen["unread"]:
+        # Quiet at every read that was answered is not quiet throughout: a ring can come and go in the gap.
+        ctx.step.fail(f"{tag}:own_phone_quiet_NOT", f"the phone did not answer {seen['unread']} of "
+                      f"{seen['looks'] + seen['unread']} reads of its ringing list, so it was not watched for the "
+                      "whole window and nothing says it stayed quiet", [phone], LOG, **seen)
     return cid
 
 

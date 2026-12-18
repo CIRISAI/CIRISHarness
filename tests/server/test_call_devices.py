@@ -21,13 +21,13 @@ class Phone:
 
     name = "phone"
 
-    def __init__(self, answers: bool = True) -> None:
-        self.ringing, self.answers, self.reads = False, answers, 0
+    def __init__(self, answers: bool = True, unanswered=()) -> None:
+        self.ringing, self.answers, self.reads, self.unanswered = False, answers, 0, set(unanswered)
 
     def api(self, method, path, body=None, **kw):
         assert (method, path) == ("GET", "/v1/calls/ringing")
         self.reads += 1
-        if not self.answers:
+        if not self.answers or self.reads in self.unanswered:
             return 0, {"detail": "refused"}
         return 200, {"ringing": [{"room": ROOM, "call_id": "c1"}] if self.ringing else []}
 
@@ -107,6 +107,22 @@ def test_a_phone_that_was_never_read_is_not_a_quiet_phone(monkeypatch):
     assert [f["step"] for f in ctx.step.failures] == ["own_second_device:own_phone_quiet_NOT"]
     assert "never read" in ctx.step.failures[0]["means"] and ctx.step.failures[0]["looks"] == 0
     assert ctx.step.failures[0]["unread"] >= 1
+
+
+def test_one_read_the_phone_did_not_answer_is_a_gap_and_the_step_fails(monkeypatch):
+    """The planted defect: the phone answers every read but one, and is quiet at each it answers. A ring can come
+    and go in the read that was not answered, so `rang: false` over that window is not known."""
+    phone = Phone(unanswered={3})
+    a_call(monkeypatch, phone, rings_own_phone=False)
+    ctx = ctx_of()
+    cd._own_call_leaves_phone_quiet(ctx, "own_second_device", SimpleNamespace(name="computer"), phone,
+                                    SimpleNamespace(name="other"), ROOM)
+    assert [f["step"] for f in ctx.step.failures] == ["own_second_device:own_phone_quiet_NOT"]
+    failed = ctx.step.failures[0]
+    assert failed["unread"] == 1 and failed["looks"] >= 3 and failed["rang"] is False
+    assert f"did not answer 1 of {failed['looks'] + 1} reads" in failed["means"] and ctx.step.verdict() == "FAIL"
+    # the same phone answering every read is the green step of the test above: it is the one read that makes it red
+    assert Phone().unanswered == set()
 
 
 def test_the_watch_ends_when_the_stage_breaks_off(monkeypatch):
