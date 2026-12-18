@@ -12,8 +12,9 @@ assigning the module's own globals (`COLLAPSE`, `FORCE_COLLAPSE`, `read_mentione
 into their own module would make every one of those plants patch a name the moved code no longer reads, and the
 self-test would go on reporting green while testing less. That is not a mechanical move, so it is not done here
 (EXTRACTION.md, open questions). Instead this module is the boundary: it names exactly what the runner uses
-(`EXPORTS`), loads the gate module from the path the configuration gives (`card_model`) without touching
-`sys.path`, and the runner imports this module and never check_csd5. The layering test holds the runner to that.
+(`EXPORTS`, and `OPTIONAL` where the model has it), loads the gate module from the path the configuration gives
+(`card_model`) without touching `sys.path`, and the runner imports this module and never check_csd5. The layering
+test holds the runner to that.
 
 The module is loaded once per path and registered as `check_csd5` in `sys.modules` (when that name is free), so
 the gate's own tests and the runner share one module object and one set of globals.
@@ -51,6 +52,13 @@ RENAMED = {
     "effect_kind": "_kind",         # which effect an effect entry is
     "option_owns": "_option_owns",  # does an old `was:` tag belong to a Choice option
 }
+#: What the runner takes when the card model has it, and asks for by name only where it needs it (`optional`): a
+#: card model that predates one of these still loads, and only a card that needs it is refused.
+OPTIONAL = (
+    "parse_parts",      # a card's `csd:parts`: its parts, its crossings, the problems of shape
+    "check_parts",      # the soundness of a card's parts: every problem, or none
+    "part_elements",    # every element of a card, with what it refers to and what it changes
+)
 
 _LOADED: dict[Path, object] = {}
 
@@ -84,9 +92,22 @@ def gate_module(cfg: hc.HarnessConfig | None = None):
     return mod
 
 
+def optional(name: str, cfg: hc.HarnessConfig | None = None):
+    """A name of OPTIONAL from the card model, or None when the model predates it."""
+    if name not in OPTIONAL:
+        raise AttributeError(f"csd_engine's optional names are {list(OPTIONAL)}; `{name}` is not one")
+    return getattr(gate_module(cfg), name, None)
+
+
 def __getattr__(name: str):
     if name in EXPORTS:
         return getattr(gate_module(), name)
     if name in RENAMED:
         return getattr(gate_module(), RENAMED[name])
-    raise AttributeError(f"csd_engine exports {sorted(EXPORTS + tuple(RENAMED))}; `{name}` is the gate's, not the runner's")
+    if name in OPTIONAL:
+        got = optional(name)
+        if got is None:
+            raise AttributeError(f"the card model predates `{name}`; ask csd_engine.optional(`{name}`)")
+        return got
+    raise AttributeError(f"csd_engine exports {sorted(EXPORTS + tuple(RENAMED) + OPTIONAL)}; `{name}` is the gate's, "
+                         "not the runner's")

@@ -170,6 +170,35 @@ file's `needs`, `owned_by`, `seed` and `texts` are its own. When two files give 
 (`Overlay.conflicts`), each destination is planned, and each file's one-card destinations checked, with its own
 file's members only. A journey is checked by planning it, not by the destinations check.
 
+### A card explored in parts
+
+A card may declare `csd:parts` (CSD5.md section 7.2): parts the card model explores apart, because nothing one part
+holds is read or changed by another except through a declared crossing. The planner reads such a card as the one
+model it is. The card model's own soundness check (`check_parts`) decides whether the parts may be walked apart: an
+unsound split is a plan error with its first problem, and a card model without the parts functions (`parse_parts`,
+`check_parts`, `part_elements`; `csd_engine.OPTIONAL`) refuses a split card by name and plans every other card as
+before.
+
+A journey walks such a card, to each mark, in the parts that mark needs (`CardGraph.parts_for`):
+
+- the part of the act a `through:` goes through, of every name an `until:` reads (a def opened, `rooms.pair` is
+  `rooms`'s), and of every answer and local the mark's `answers:` want;
+- the parts of the overlay's `auto:` acts: while one is possible the person does nothing, so the whole card would
+  take it;
+- the part of a sheet the mark before left open: while it is open nothing else is pressed;
+- then, until none is added, every part that changes a crossing one of those lists.
+
+A name no part lists, or a guard the model cannot read, walks every part. A part not walked takes no step there and
+is drawn as it stood: as the card opened (`at_entry`), or as an earlier mark left it. The path is the one the whole
+card gives, step for step, with what each step draws: a shortest path never takes a step its goal does not need,
+and nothing outside these parts can change what they read. The plan says which parts each mark walked:
+
+    CSD-005 is explored in parts: path[1] to[0] walks contacts; holds groups as at entry (no step there; drawn as it stood)
+
+and the plan's `parts` lists them (`card`, `leg`, `mark`, `walked`, `held`, `at_entry`); a plan through whole cards
+has no `parts`. A first run, a dial, the exits check, `cover` and `chaos` walk a split card whole, as they did before
+it was split; a search or an exploration over its bound fails by name.
+
 ### Plan and run
 
     ciris-harness plan chat_with_person --mode node            # from where the host's shell says the app opens
@@ -208,7 +237,7 @@ may name `{capture}` and `{capture_dir}`.
 
 | member | what it holds |
 |---|---|
-| `plan` | the trace, with `journey`, `place` (where it started), `has_agent`, `window`, `not_asked`, `unexpanded`, and `counts` |
+| `plan` | the trace, with `journey`, `place` (where it started), `has_agent`, `window`, `not_asked`, `unexpanded`, and `counts`; `parts` when a card was walked in parts ([A card explored in parts](#a-card-explored-in-parts)) |
 | `counts` | `steps`; `person`, the steps the person takes; `navigation`, of them the shell's presses; `app`, its own acts; `node`, its answers |
 | `steps` | each driven step: `n`, `card`, `kind`, `by` (`person`, `app`, `node`), `navigation` when it was one, `label`, `seconds` |
 | `start` | `place`, `opening`, `at_opening`, `has_agent`, `window`, `needs` |

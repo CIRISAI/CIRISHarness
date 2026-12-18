@@ -41,6 +41,12 @@ THE STEPS AND WHO TAKES THEM. Each `reach:` is one `press` per tag the shell nam
 `poll:`), or the node (its answers). The counts (card_plan.counts) are the journey's: every step, the person's, of
 them navigation, the app's, the node's.
 
+A CARD EXPLORED IN PARTS (`csd:parts`, which the card model checks sound) is walked, to each mark, in the parts the
+mark needs (card_plan.CardGraph.parts_for: the act it goes through, the names its guard and answers read, the parts
+of the app's own `auto:` acts, the part of a sheet the mark before left open, and every part that changes a crossing
+of those). The other parts take no step and are drawn as they stood. That is the path the whole card gives, step for
+step, and the plan names the parts walked and held at each mark (`parts`).
+
 A LEG. With `needs: owned`, a platform leg first takes the app to the destination that makes it owned (`owned_by`,
 else the leg's `target`), recorded apart and not filmed, then runs the journey: seed, plan from where the app
 stands, film, drive, read the node (platform_leg.run_mode).
@@ -231,6 +237,9 @@ class JourneyPlan:
     trace: cp.Trace
     #: screens a `reach:` names that were not turned into presses (no shell part: resolve and the gate count)
     unexpanded: list = field(default_factory=list)
+    #: for each mark of a card explored in parts: {card, mark, walked, held, at_entry}. A held part takes no step
+    #: there and the screen draws it as it stood: `at_entry`, as the card opened; the rest, as an earlier mark left it
+    parts: list = field(default_factory=list)
 
     @property
     def steps(self) -> list:
@@ -248,9 +257,10 @@ class JourneyPlan:
         return out
 
     def as_dict(self) -> dict:
+        # `parts` only when a card was walked in parts: the plan of a journey through whole cards is as it was
         return {**self.trace.as_dict(), "journey": self.name, "place": dict(self.place),
                 "has_agent": self.has_agent, "window": self.window, "not_asked": self.not_asked(),
-                "unexpanded": list(self.unexpanded)}
+                "unexpanded": list(self.unexpanded), **({"parts": list(self.parts)} if self.parts else {})}
 
 
 def window_of(platform: Optional[str] = None) -> str:
@@ -281,7 +291,10 @@ def _reach(shell, place: dict, screen: str, has_agent: bool, window: str) -> lis
 
 
 def _card_leg(j: cp.Journey, leg: dict, facts: dict, where: str) -> tuple:
-    """(steps, context, the card's values where its leg ends): the card from its start to each mark in turn."""
+    """(steps, context, the card's values where its leg ends, the parts each mark walked): the card from its start
+    to each mark in turn. A card explored in parts (`csd:parts`) is walked, to each mark, in the parts that mark
+    needs from where the mark before left it (CardGraph.parts_for); the others are held where they stand, which is
+    the path the whole card gives."""
     card = str(leg["card"])
     g = j.graph(card)
     declared = list(getattr(g.m, "context", None) or [])
@@ -291,6 +304,9 @@ def _card_leg(j: cp.Journey, leg: dict, facts: dict, where: str) -> tuple:
             ctx[name] = str(facts[name])        # the run's own: `mode` only to a card that declares it
     state = g.start(ctx)
     steps: list = []
+    split = getattr(g, "split", None)
+    walked: set = set()
+    noted: list = []
     defaults = j.ov.node_default(card)
     for i, mark in enumerate(leg["to"]):
         asked = {**(leg.get("answers") or {}), **(mark.get("answers") or {})}
@@ -304,20 +320,27 @@ def _card_leg(j: cp.Journey, leg: dict, facts: dict, where: str) -> tuple:
             act = str(mark["through"])
             if act not in g.by_id:
                 raise JourneyError(f"{where} to[{i}]: `through: {act}` is no instance of {card}")
-            hops = cp.search(g, [state], wants, goal_edge=lambda s, e, act=act: e.inst == act)
+            parts = g.parts_for(acts=[act], wants=wants, at=state) if split is not None else None
+            hops = cp.search(g, [state], wants, goal_edge=lambda s, e, act=act: e.inst == act, parts=parts)
             said = f"`{act}` is taken"
         else:
             until = g.guard(str(mark["until"]), f"{where} to[{i}] until")
-            hops = cp.search(g, [state], wants, goal_state=until)
+            parts = g.parts_for(guards=[str(mark["until"])], wants=wants, at=state) if split is not None else None
+            hops = cp.search(g, [state], wants, goal_state=until, parts=parts)
             said = f"`{mark['until']}` holds"
         if hops is None:
             raise JourneyError(f"{where} to[{i}]: {card} has no path to where {said}, from where the mark before left "
                                f"it, with {mark.get('answers') or leg.get('answers') or 'the node defaults'}")
+        if parts is not None:
+            held = sorted(set(split.parts) - set(parts))
+            noted.append({"card": card, "mark": i, "walked": sorted(parts), "held": held,
+                          "at_entry": [p for p in held if p not in walked]})
+            walked |= set(parts)
         seg, _ = cp.steps_of(j, hops, {card: wants}, real=True)
         steps += seg
         if hops:
             state = hops[-1].after
-    return steps, ctx, g.values(state)
+    return steps, ctx, g.values(state), noted
 
 
 def plan(j: cp.Journey, jd: Journey, place: dict, has_agent: bool, window: str, mode: str = "",
@@ -330,7 +353,7 @@ def plan(j: cp.Journey, jd: Journey, place: dict, has_agent: bool, window: str, 
     j = j.for_destination(jd.name)
     texts = {**jd.texts, **(texts or {})}
     facts = {"mode": mode, "window": window} if mode else {"window": window}
-    steps, cards, contexts, finals, unexpanded = [], [], {}, {}, []
+    steps, cards, contexts, finals, unexpanded, parts = [], [], {}, {}, [], []
     at = dict(place)
     for i, leg in enumerate(jd.legs):
         where = f"{jd.name} path[{i}]"
@@ -342,7 +365,8 @@ def plan(j: cp.Journey, jd: Journey, place: dict, has_agent: bool, window: str, 
                 steps += _reach(shell, at, screen, has_agent, window)
             at = {**at, "screen": screen}
             continue
-        seg, ctx, vals = _card_leg(j, leg, facts, where)
+        seg, ctx, vals, noted = _card_leg(j, leg, facts, where)
+        parts += [{**n, "leg": i} for n in noted]
         card = str(leg["card"])
         steps += seg
         if card not in cards:
@@ -366,7 +390,14 @@ def plan(j: cp.Journey, jd: Journey, place: dict, has_agent: bool, window: str, 
     if not ends(tuple(finals[last].get(n, "-") if g.m.kind[n] != "snapshot" else "-" for n in g.m.slots)):
         raise JourneyError(f"{jd.name}: the path ends in a state of {last} where `ends:` ({jd.ends}) does not hold")
     trace = cp.Trace(jd.name, cards, contexts, {}, sorted({s.text_key for s in steps if s.text_key}), steps, finals)
-    return JourneyPlan(jd.name, dict(place), has_agent, window, trace, unexpanded)
+    return JourneyPlan(jd.name, dict(place), has_agent, window, trace, unexpanded, parts)
+
+
+def parts_line(n: dict) -> str:
+    """One mark of a card explored in parts, as the plan says it: the parts walked, and the parts held."""
+    held = [f"{h} as at entry" if h in n["at_entry"] else f"{h} as an earlier mark left it" for h in n["held"]]
+    return (f"{n['card']} is explored in parts: path[{n['leg']}] to[{n['mark']}] walks {', '.join(n['walked'])}"
+            + (f"; holds {', '.join(held)} (no step there; drawn as it stood)" if held else ""))
 
 
 def print_plan(p: JourneyPlan, texts: Optional[dict] = None, out: Callable = print) -> None:
@@ -378,6 +409,8 @@ def print_plan(p: JourneyPlan, texts: Optional[dict] = None, out: Callable = pri
     for card, insts in p.not_asked().items():
         for inst, gap in insts.items():
             out(f"not asked of the app: {card} `{inst}` (code gap `{gap}`)")
+    for n in p.parts:
+        out(parts_line(n))
     if p.unexpanded:
         out(f"not expanded (no shell part): reach {', '.join(p.unexpanded)}")
     out(f"counts: {c['steps']} steps; {c['person']} the person takes, {c['navigation']} of them navigation; "

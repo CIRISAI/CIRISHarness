@@ -24,6 +24,11 @@ answer is the happy one (a read answered, a write done) unless the run names ano
 (`claim=failed,done`: the first claim gets no answer, the next is done). A text the model does not hold (a name,
 a password) is asked of the run by the Field's variable and never invented.
 
+A CARD EXPLORED IN PARTS (`csd:parts`, CSD5.md section 7.2) is still one model: the parts are a way to check it, and
+the model says they are sound (`check_parts`), or the card is refused with its first problem. A search may be held
+to some parts (`parts=`, CardGraph.parts_for); a journey's leg is (journey.py). A first run, a dial, the exits
+check, cover and chaos walk the whole card, as before the card was split.
+
 What this does not do: it does not prove the Kotlin draws what the card says (the driver, `card_drive.py`, does
 that on a running app), and it cannot plan an answer the card does not model (a text's content, a write's
 answer body beyond done/refused/no answer; CSD5.md section 6).
@@ -102,8 +107,51 @@ class Edge:
 _ANSWERED = re.compile(r"^(\w+) answered \((.*)\)$")
 
 
+# ─── a card explored in parts ────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Split:
+    """A card explored in parts (`csd:parts`, CSD5.md section 7.2), as the planner reads it. The card model checks
+    that the parts are sound (`check_parts`): nothing one part holds is read or changed by another except through a
+    declared crossing. So a walk may take the transitions of some parts and hold the others where they stand, and
+    it reaches what the whole card reaches there, by the same path (CardGraph.parts_for says which parts)."""
+    parts: dict            # part -> frozenset of its elements: ("i", input) or ("v", instance or act)
+    crossings: frozenset   # the inputs parts share
+    owner: dict            # element -> the parts that list it, in name order
+    changes: dict          # element -> the inputs it changes (sets, toggles, asks, calls, drops; a Field's variable)
+
+
+#: What a plan through a card's parts reads of the card model (csd_engine.OPTIONAL).
+PARTS_FUNCTIONS = ("parse_parts", "check_parts", "part_elements")
+
+
+def split_of(card_id: str, m) -> Split:
+    """The parts of a card that declares `csd:parts`, or a PlanError: a card model without the parts functions, or
+    parts the model finds unsound (then a walk of some of them would not be the whole card's)."""
+    fns = {n: csd5.optional(n) for n in PARTS_FUNCTIONS}
+    missing = [n for n, f in fns.items() if f is None]
+    if missing:
+        raise PlanError(f"{card_id}: the card is explored in parts (`csd:parts`), and the card model has no "
+                        f"{missing}, which a plan through its parts reads")
+    problems = list(fns["check_parts"](m) or [])
+    if problems:
+        more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
+        raise PlanError(f"{card_id}: its `csd:parts` is not sound, so a walk of some of its parts would not be the "
+                        f"whole card's: {problems[0]}{more}")
+    parts, crossings, _ = fns["parse_parts"](m)
+    els = fns["part_elements"](m)
+    owner: dict = {}
+    for pid in sorted(parts):
+        for k in parts[pid]:
+            owner.setdefault(k, []).append(pid)
+    return Split({str(p): frozenset(mem) for p, mem in parts.items()}, frozenset(str(c) for c in crossings),
+                 {k: tuple(v) for k, v in owner.items()},
+                 {k: frozenset(str(x) for x in (e.get("changes") or ())) for k, e in els.items()})
+
+
 class CardGraph:
-    """A card's Model and Explorer, with what the overlay says of its acts."""
+    """A card's Model and Explorer, with what the overlay says of its acts. A card explored in parts (`split`) is
+    the same whole model: a walk may be held to some of its parts (`parts_for`, `edges(s, parts)`)."""
 
     def __init__(self, card_id: str, extra: dict | None = None, reg: dict | None = None,
                  cfg: hc.HarnessConfig | None = None):
@@ -118,8 +166,9 @@ class CardGraph:
         m, err = csd5.load_model(self.path, reg)
         if m is None:
             raise PlanError(f"{card_id}: the card does not load: {err}")
-        if m.parts_decl is not None:
-            raise PlanError(f"{card_id}: the card is explored in parts (`csd:parts`); a trace needs the whole card")
+        #: the card's parts (`csd:parts`), or None for a card explored whole. The model is the whole card either
+        #: way: a walk that names no parts takes every transition, as on a card that is not split.
+        self.split = split_of(card_id, m) if getattr(m, "parts_decl", None) is not None else None
         self.m = m
         self.ex = csd5.Explorer(m)
         self.inputs = (self.m.blocks.get("inputs") or {})
@@ -287,19 +336,94 @@ class CardGraph:
 
     # ── edges ────────────────────────────────────────────────────────────────
 
-    def edges(self, s: tuple) -> list[Edge]:
+    def edges(self, s: tuple, parts: Iterable[str] | None = None) -> list[Edge]:
         """Every transition from `s`, classified. A press whose effect sends a write that is not in flight is split
-        into one edge per answer (the explorer gives them one label)."""
+        into one edge per answer (the explorer gives them one label). `parts`: of a card explored in parts, only the
+        transitions of those parts (`takes`); None, every transition."""
         out: list[Edge] = []
         split_done: set[str] = set()
         for label, t in self.ex.successors(s):
             e = self._classify(label, t)
+            if parts is not None and not self.takes(e, parts):
+                continue
             if e.kind in ("press", "auto", "poll", "confirm") and e.inst in self._instant:
                 if e.inst not in split_done:
                     split_done.add(e.inst)
                     out += self._split(s, e)
                 continue
             out.append(e)
+        return out
+
+    # ── parts ────────────────────────────────────────────────────────────────
+
+    def takes(self, e: Edge, parts: Iterable[str]) -> bool:
+        """Is `e` a transition of one of `parts`? A node's answer is its read's or its write's; an act is its
+        Action's, Field's, Choice's or ConfirmSheet's. On a card explored whole, and for an element no part lists,
+        yes."""
+        if self.split is None:
+            return True
+        got = self.split.owner.get(("i", e.member) if e.kind == "answer" else ("v", e.inst))
+        return got is None or any(p in parts for p in got)
+
+    def parts_for(self, acts: Iterable[str] = (), guards: Iterable[str] = (), wants: "Wants | None" = None,
+                  at: tuple | None = None) -> frozenset | None:
+        """The parts a walk must take to find the path the whole card gives, or None for a card explored whole.
+
+        They are the parts of the acts it goes through, of every name the guards read (a def opened) and of every
+        answer and local it wants; the parts of the acts the app performs by itself (`auto:`), since while one is
+        possible the person does nothing, and the whole card would take it; the part of a sheet open in `at`, the
+        state the walk starts from (an earlier mark left it open), since while it is open nothing else is pressed;
+        then, until none is added, every part that changes a crossing one of them lists. A name no part lists, or a
+        guard that does not parse, walks every part. What else is held where it stands: a held part takes no
+        transition, so the path is the whole card's (the shortest path never takes a transition its goal does not
+        need) and so is every state on it."""
+        sp = self.split
+        if sp is None:
+            return None
+        every = frozenset(sp.parts)
+        els = {("v", str(a)) for a in list(acts) + sorted(self.auto)}
+        if at is not None and at[self.ex.sheet_i] != "none":
+            els.add(("v", str(at[self.ex.sheet_i])))
+        for src in guards:
+            names = self._guard_inputs(src)
+            if names is None:
+                return every
+            els |= {("i", n) for n in names}
+        if wants is not None:
+            els |= {("i", n) for n in list(wants.locals) + list(wants.seqs)}
+            els |= {("i", n.split(".", 1)[0]) for n in wants.carries}
+        active: set = set()
+        for k in els:
+            got = sp.owner.get(k)
+            if got is None:
+                return every
+            active |= set(got)
+        while True:
+            listed = {c for c in sp.crossings if any(("i", c) in sp.parts[p] for p in active)}
+            more = {p for k, ch in sp.changes.items() if ch & listed for p in sp.owner.get(k, ())} - active
+            if not more:
+                return frozenset(active)
+            active |= more
+
+    def _guard_inputs(self, src: str) -> set | None:
+        """The inputs a guard reads, its defs opened (`contacts.rows` is `contacts`); None when it does not parse."""
+        defs = dict(getattr(self.m, "defs_src", None) or
+                    {str(k): str(v) for k, v in (self.inputs.get("defs") or {}).items()})
+        out: set = set()
+        todo, seen = [str(src)], set()
+        while todo:
+            try:
+                names = csd5.guard_names(csd5.parse_guard(todo.pop()))
+            except Exception:  # noqa: BLE001 — a guard the model cannot read is walked through every part
+                return None
+            for n in names:
+                base = str(n).split(".", 1)[0]
+                if base in defs:
+                    if base not in seen:
+                        seen.add(base)
+                        todo.append(defs[base])
+                else:
+                    out.add(base)
         return out
 
     def _classify(self, label: str, t: tuple) -> Edge:
@@ -769,12 +893,13 @@ def _answer_allowed(g: CardGraph, e: Edge, wants: Wants, ctr: dict[str, int], an
 
 
 def allowed_edges(g: CardGraph, s: tuple, wants: Wants | None = None, ctr: dict | None = None,
-                  any_answer: bool = False) -> list[tuple[Edge, dict]]:
+                  any_answer: bool = False, parts: Iterable[str] | None = None) -> list[tuple[Edge, dict]]:
     """The transitions a run may take from `s`: the app's own acts first, never a person's act while one is possible;
-    no clearing or retyping a text; node answers as asked (or any, for the exploring checks)."""
+    no clearing or retyping a text; node answers as asked (or any, for the exploring checks). `parts`: of a card
+    explored in parts, those parts' transitions only (CardGraph.parts_for)."""
     wants = wants or Wants()
     ctr = ctr or {}
-    es = g.edges(s)
+    es = g.edges(s) if parts is None else g.edges(s, parts)
     app_first = any(e.kind == "auto" for e in es)
     out = []
     for e in es:
@@ -800,9 +925,10 @@ def allowed_edges(g: CardGraph, s: tuple, wants: Wants | None = None, ctr: dict 
 
 
 def search(g: CardGraph, starts: Iterable[tuple], wants: Wants, goal_state=None, goal_edge=None,
-           limit: int = 2_000_000) -> list[Hop] | None:
+           limit: int = 2_000_000, parts: Iterable[str] | None = None) -> list[Hop] | None:
     """Breadth first to the first state `goal_state` holds in (and every wanted local has its value), or the first
-    edge `goal_edge` takes. The shortest such path, the same one every time."""
+    edge `goal_edge` takes. The shortest such path, the same one every time. `parts`: of a card explored in parts,
+    the parts walked (CardGraph.parts_for); the others take no transition."""
     def locals_ok(s, ctr=None):
         done = ctr is None or all(ctr.get(k, 0) >= len(q) for k, q in wants.seqs.items())
         return done and all(s[g.ex.ix[k]] == v for k, v in wants.locals.items())
@@ -821,7 +947,7 @@ def search(g: CardGraph, starts: Iterable[tuple], wants: Wants, goal_state=None,
         s, ctr = queue.popleft()
         if goal_state is not None and goal_state(s) and locals_ok(s, ctr):
             return _unwind(g, parent, key(s, ctr))
-        for e, nctr in allowed_edges(g, s, wants, ctr):
+        for e, nctr in allowed_edges(g, s, wants, ctr, parts=parts):
             if goal_edge is not None and goal_edge(s, e) and locals_ok(s, nctr):
                 hops = _unwind(g, parent, key(s, ctr))
                 return hops + [Hop(g.id, e, s, e.target)]
