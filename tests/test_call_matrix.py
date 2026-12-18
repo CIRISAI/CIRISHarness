@@ -270,6 +270,41 @@ def test_a_session_in_results_written_before_an_interrupt_does_not_outlive_the_r
     assert TOKENS[1] not in left and "401 with [redacted]" in left
 
 
+class LeakyPair(FakePair):
+    """A pair whose own output and whose nodes' logs hold a session, as a careless tool or a node might write one."""
+
+    def __init__(self, work: Path):
+        super().__init__()
+        self.work = work
+
+    def up(self) -> cm.PairUp:
+        (self.work / "mesh" / "alice").mkdir(parents=True)
+        (self.work / "pair.txt").write_text(f"claimed; session {TOKENS[0]}\n")
+        (self.work / "mesh" / "report.json").write_text(json.dumps({"verdict": "PASS", "token": TOKENS[1]}))
+        (self.work / "mesh" / "alice" / "node.log").write_text(f"auth ok bearer={TOKENS[0]}\nnothing else\n")
+        return super().up()
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_no_text_the_run_leaves_holds_a_session_however_it_ends(tmp_path, monkeypatch, interrupted):
+    work = tmp_path / "work"
+    work.mkdir()
+    pair = LeakyPair(work)
+    if interrupted:
+        monkeypatch.setattr(cm, "run_consumer", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+        m = matrix(tmp_path)
+        with pytest.raises(KeyboardInterrupt):
+            cm.run(m, cm.pick(m, None), work, pair, log=lambda _s: None)
+    else:
+        assert go(tmp_path, {"say_token": True}, pair=pair)[0] == 0
+    texts = [f for f in work.rglob("*") if f.is_file()]
+    assert {"pair.txt", "report.json", "node.log"} <= {f.name for f in texts}
+    for f in texts:
+        assert not any(t in f.read_text() for t in TOKENS), f.name
+    assert "bearer=[redacted]\nnothing else" in (work / "mesh" / "alice" / "node.log").read_text()
+    assert pair.downs == [False]
+
+
 def test_a_node_that_could_not_be_told_to_be_this_runs_is_said_and_the_run_is_an_error(tmp_path):
     pair = FakePair(left=[{"node": "bob", "pid": 4242, "why": "its command line does not name this run's node directory"}])
     code, text, rec, _ = go(tmp_path, pair=pair)

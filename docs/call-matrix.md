@@ -166,7 +166,9 @@ some of the matrix out and what was asked for ran) over `pass`. A part of the ma
 | `pair.txt` | The output of bringing the two nodes up. |
 | `mesh/<node>/node.log` | Each node's log. `mesh/report.json` is the pair's own report; `mesh/teardown.json` is what stopping them did. |
 
-Never left: the spec file, the session files. Left only with `--keep`: the node homes.
+Never left: the spec file, the session files. Every file in the table is read once more when the run ends, however
+it ends, and any session found in it is replaced. Left only with `--keep`: the node homes, which are a node's own
+store and are not read.
 
 ## The nodes
 

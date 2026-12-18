@@ -292,12 +292,23 @@ def run_consumer(argv: Sequence[str], cwd: Path, env: dict, timeout: float, log:
     return {"returncode": code, "seconds": round(time.monotonic() - t0, 1), "problem": problem}
 
 
+def left_texts(work: Path, results: Path) -> list:
+    """Every text file a run leaves under its directory that a session could have been written into: the consumer's
+    results and output, the output of bringing the pair up, the pair's report, each node's log. (Not a node's home,
+    which is deleted unless `--keep` and is the node's own store.)"""
+    mesh = work / "mesh"
+    return [results, work / "consumer.txt", work / "pair.txt", mesh / "report.json", *sorted(mesh.glob("*/node.log"))]
+
+
 def _scrub_file(path: Path, secrets: tuple) -> None:
+    """Replace every session in a file that is there; a file that holds none is not rewritten."""
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return
-    path.write_text(rr.scrub_text(text, secrets), encoding="utf-8")
+    clean = rr.scrub_text(text, secrets)
+    if clean != text:
+        path.write_text(clean, encoding="utf-8")
 
 
 def read_results(path: Path) -> tuple:
@@ -464,10 +475,6 @@ def run(matrix: dict, asked: Sequence[str], work: Path, pair: Any, *, call_per_c
                 why_missing = why_missing or unread
     finally:
         spec_file.unlink(missing_ok=True)
-        if up is not None:
-            # Here and not on the way through: a command that was interrupted may have written part of its results,
-            # and a session quoted in them must not outlive the run either.
-            _scrub_file(results_file, up.secrets())
         try:
             left = (pair.down(keep) or {}).get("left_alone") or []
             if left:
@@ -475,6 +482,13 @@ def run(matrix: dict, asked: Sequence[str], work: Path, pair: Any, *, call_per_c
                                 + "; ".join(f"{x['node']} (process {x['pid']}: {x['why']})" for x in left))
         except Exception as e:  # noqa: BLE001 - the board is still written; a node left running is said, loudly
             problems.append(f"stopping the nodes raised {type(e).__name__}: {e}")
+        finally:
+            if up is not None:
+                # Here and not on the way through: a command that was interrupted may have written part of its
+                # results, and a session quoted in them must not outlive the run either. The same for every other
+                # text the run leaves, once the nodes have stopped writing theirs.
+                for f in left_texts(work, results_file):
+                    _scrub_file(f, up.secrets())
     secrets = up.secrets() if up is not None else ()
     # A consumer may quote a session in a failure: it is replaced before the rows are printed or written anywhere.
     rows = rr.redact(judge(matrix, asked, results, why_missing), secrets)
