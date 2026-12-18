@@ -335,9 +335,16 @@ class FrameTap:
                 for f in pending:
                     client.sendall(f.raw)
                 for body in self.state.take():
-                    client.sendall(encode_frame(OP_TEXT, body))
+                    # Recorded before it is written, so whoever has read the frame finds it recorded; a frame that
+                    # could not be written is taken back off the record.
                     with self.state.lock:
                         self.state.injected.append(json.loads(body))
+                    try:
+                        client.sendall(encode_frame(OP_TEXT, body))
+                    except OSError:
+                        with self.state.lock:
+                            self.state.injected.pop()
+                        raise
                 try:
                     data = node.recv(65536)
                 except socket.timeout:
