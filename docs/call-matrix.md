@@ -148,7 +148,7 @@ call matrix: desktop, two nodes (ciris-server 0.7.1), every cell in one call
 |---|---|
 | `ran` | Your command reported `ran`. The only pass. |
 | `FAILED` | Your command reported `failed`. A wait that ran out is one of these. |
-| `error` | The run cannot say. A cell asked for and not in the results; a cell reported twice, with another status word, or not in the matrix; no results file, or one that is not JSON; the command ran out of `--timeout` or did not start; the command exited non-zero though no cell it reported failed; the nodes did not come up. |
+| `error` | The run cannot say. A cell asked for and not in the results; a cell reported twice, with another status word, or not in the matrix; no results file, or one that is not JSON; the command ran out of `--timeout` or did not start; the command exited non-zero though no cell it reported failed; the nodes did not come up, or one could not be stopped. |
 | `not run` | Not asked for in this run (`--cells`), the `again` row of a one-call run, or one of your `not_run` rows. |
 
 The exit code is 1 when any row is `FAILED` or `error`, 0 otherwise, and 2 when the run was refused before a node
@@ -174,7 +174,9 @@ They are this run's own, made by the package's scenario `pair_room`
 (`ciris-harness server pair_room --keep --mint-key-ids`, [server.md](server.md)): each gets a key label minted for
 the run and a home under `DIR`, and neither is given a bootstrap, so a real install on the same machine is not
 touched and no other host is dialled. They are stopped by the engine's own teardown: a node that ignores the first
-signal is killed after 30 s. Ports come from the server scenarios' band (4600 to 4799, `HARNESS_PORT_LO`
+signal is killed after 30 s. Only a process whose command line names this run's node directory is signalled; one
+that does not (a number left in a file by a run that was killed, and since given to another program) is left alone,
+and the run is then an `error` that names it. Ports come from the server scenarios' band (4600 to 4799, `HARNESS_PORT_LO`
 and `HARNESS_PORT_HI`), so do not run it beside another `ciris-harness server` run on the same band.
 
 On macOS a node keeps a wrapper key for its store in the login keychain, under its key label; the node's log says
