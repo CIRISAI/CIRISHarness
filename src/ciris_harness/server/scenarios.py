@@ -564,7 +564,13 @@ def _events(ws: WebSocket, want: Callable[[Dict[str, Any]], bool], timeout: floa
     seen: List[Any] = []
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        got = ws.recv(timeout=max(0.5, deadline - time.monotonic()))
+        try:
+            got = ws.recv(timeout=max(0.5, deadline - time.monotonic()))
+        except (EOFError, OSError) as e:
+            # The node closed the socket (a ring that ran out ends the call):
+            # the event never came, which is the step's to say, not a crash.
+            seen.append({"socket_closed": str(e)})
+            break
         if got is None:
             break
         op, data = got
