@@ -33,7 +33,11 @@ def main() -> int:
         with open(do["seen"], "w", encoding="utf-8") as f:
             json.dump({"mode": stat.S_IMODE(os.stat(path).st_mode), "spec": {**spec, "a": {**spec["a"], "token": "?"},
                                                                              "b": {**spec["b"], "token": "?"}},
-                       "has_tokens": bool(spec["a"]["token"] and spec["b"]["token"]), "cwd": os.getcwd()}, f)
+                       "has_tokens": bool(spec["a"]["token"] and spec["b"]["token"]), "cwd": os.getcwd(),
+                       # the files beside the results file, as they are WHILE the command runs
+                       "modes": {name: stat.S_IMODE(os.stat(os.path.join(os.path.dirname(spec["results"]), name)).st_mode)
+                                 for name in sorted(os.listdir(os.path.dirname(spec["results"])))
+                                 if os.path.isfile(os.path.join(os.path.dirname(spec["results"]), name))}}, f)
     if do.get("say_token"):
         print(f"joining with Authorization: Bearer {spec['a']['token']} and again {spec['a']['token']}")
     time.sleep(float(do.get("sleep", 0)))

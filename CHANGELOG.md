@@ -46,6 +46,7 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   A wait that ran out is `FAILED`; a cell asked for and not reported, or a missing results file, is `error`; a cell
   not asked for is `not run`; a run of part of the matrix is `unimplemented`, never `pass`. `--call-per-cell` and
   `--wait-between-calls` ask the consumer for a call per cell. `examples/client` carries CIRISClient's member.
+  It does not run on Windows yet (CIRISHarness#66): it refuses there before anything is started.
 - **`ciris-harness server`: eight scenarios for what a node tells a client about a call**, on its event stream, its
   room list and the call socket: `call_ring_answered`, `call_ring_declined`, `call_ring_cancelled`,
   `call_ring_timeout`, `call_join_live`, `call_live_minute`, `call_link_drops`, and `call_contract`, which runs the

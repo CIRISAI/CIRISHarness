@@ -105,7 +105,9 @@ ends, however the run ends, and the sessions stop working when the nodes stop. D
 
 ## The results file (schema 1)
 
-JSON, written by your command at the path the spec file's `results` names:
+JSON, written by your command at the path the spec file's `results` names. The file is already there when your
+command starts, empty and readable by its owner only: write into it, and what you write stays that private. A file
+still empty at the end is a command that wrote no results.
 
 ```json
 {"cells": [
@@ -160,11 +162,14 @@ some of the matrix out and what was asked for ran) over `pass`. A part of the ma
 | file | content |
 |---|---|
 | `board.txt` | The board. |
-| `record.json` | The run record: the engine's name and version, the server's version and the binary's sha256, the command, every row, the verdict. `ciris-harness verdict` reads it like any other record. |
+| `record.json` | The run record: the engine's name and version, the server's version and the binary's sha256, the command, the directory it ran in (`cwd`, in full; `cwd_in_manifest` when the manifest named it, `cwd_from` otherwise `--cwd`), every row, the verdict. `ciris-harness verdict` reads it like any other record. |
 | `results.json` | Your command's results file, as written. |
 | `consumer.txt` | Your command's output, with any session replaced. Mode 0600. |
-| `pair.txt` | The output of bringing the two nodes up. |
+| `pair.txt` | The output of bringing the two nodes up. Mode 0600. |
 | `mesh/<node>/node.log` | Each node's log. `mesh/report.json` is the pair's own report; `mesh/teardown.json` is what stopping them did. |
+
+The spec file, `results.json`, `consumer.txt` and `pair.txt` are made new for each run, mode 0600 from before
+anything is written to them: a file of the same name left in a reused `DIR` is removed, never written over.
 
 Never left: the spec file, the session files. Every file in the table is read once more when the run ends, however
 it ends, and any session found in it is replaced. Left only with `--keep`: the node homes, which are a node's own
@@ -178,7 +183,10 @@ the run and a home under `DIR`, and neither is given a bootstrap, so a real inst
 touched and no other host is dialled. They are stopped by the engine's own teardown: a node that ignores the first
 signal is killed after 30 s. Only a process whose command line names this run's node directory is signalled; one
 that does not (a number left in a file by a run that was killed, and since given to another program) is left alone,
-and the run is then an `error` that names it. Ports come from the server scenarios' band (4600 to 4799, `HARNESS_PORT_LO`
+with its home and its pidfile, and the run is then an `error` that names it; a later run on the same `DIR` refuses
+to start over it. That check needs process groups and `ps`. Where there are none the matrix refuses to start, with
+exit code 2, before anything is launched: on Windows (CIRISHarness#66), and in a container with no `ps` (install
+procps). Ports come from the server scenarios' band (4600 to 4799, `HARNESS_PORT_LO`
 and `HARNESS_PORT_HI`), so do not run it beside another `ciris-harness server` run on the same band.
 
 On macOS a node keeps a wrapper key for its store in the login keychain, under its key label; the node's log says

@@ -356,6 +356,37 @@ def test_a_spec_file_is_never_wider_than_its_owner_even_over_an_old_one(tmp_path
     assert spec.stat().st_mode & 0o777 == 0o600 and json.loads(spec.read_text())["a"]["token"] == TOKENS[0]
 
 
+def test_a_reused_directory_does_not_lend_its_wider_files_to_the_run(tmp_path):
+    """The planted defect: an earlier run, or another tool, left these files readable by everyone. Opened for
+    truncation they keep that, and what the command prints could be read by others until the run's end."""
+    work = tmp_path / "work"
+    work.mkdir()
+    for name in ("consumer.txt", "results.json", "matrix.json"):
+        (work / name).write_text("an earlier run's")
+        (work / name).chmod(0o644)
+    seen = tmp_path / "seen.json"
+    code, _, _, _ = go(tmp_path, {"seen": str(seen), "say_token": True})
+    during = json.loads(seen.read_text())["modes"]
+    assert during == {"consumer.txt": 0o600, "matrix.json": 0o600, "results.json": 0o600}, "while the command ran"
+    assert code == 0
+    assert {n: (work / n).stat().st_mode & 0o777 for n in ("consumer.txt", "results.json")} == {
+        "consumer.txt": 0o600, "results.json": 0o600}
+
+
+def test_a_results_file_the_command_replaced_with_a_wider_one_is_narrowed_when_the_run_ends(tmp_path, monkeypatch):
+    def replaces(argv, cwd, env, timeout, log, secrets=()):
+        results = Path(json.loads(Path(env["CIRIS_CALL_MATRIX"]).read_text())["results"])
+        results.unlink()
+        results.write_text(json.dumps({"cells": [{"name": c["name"], "status": "ran"} for c in CELLS[:-1]]}))
+        results.chmod(0o644)
+        return {"returncode": 0, "seconds": 1.0, "problem": ""}
+
+    monkeypatch.setattr(cm, "run_consumer", replaces)
+    m = matrix(tmp_path)
+    assert cm.run(m, cm.pick(m, None), tmp_path / "work", FakePair(), log=lambda _s: None) == 0
+    assert (tmp_path / "work" / "results.json").stat().st_mode & 0o777 == 0o600
+
+
 def test_no_session_reaches_the_board_the_record_or_the_saved_output(tmp_path):
     code, text, rec, _ = go(tmp_path, {"say_token": True, "report": {"audio_only": "failed"},
                                        "failure": {"audio_only": f"401 with {TOKENS[1]}"}})
@@ -472,6 +503,9 @@ def test_the_command_runs_the_manifests_matrix(tmp_path, fake_pair, monkeypatch,
     assert seen["spec"]["cells"] == ["audio_only"] and seen["spec"]["call_per_cell"] is True
     rec = json.loads((tmp_path / "w" / "record.json").read_text())
     assert rec["request"]["cmd"][:3] == ["/usr/bin/env", "FAKE_WRAPPED=1", PY], "--wrap goes before the command"
+    # where the command ran, in full, and as the manifest names it
+    assert rec["request"]["cwd"] == str((tmp_path / "client").resolve())
+    assert (rec["request"]["cwd_from"], rec["request"]["cwd_in_manifest"]) == ("manifest", "client")
     assert rec["harness"]["config"]["host"] == "T" and rec["components"]["server"]["binary_sha256"]
     assert fake_pair[0].downs == [True]
 
@@ -493,6 +527,53 @@ def test_the_command_takes_the_matrix_from_flags_where_there_is_no_manifest(tmp_
         assert entry.main(bad) == 2
         assert says in capsys.readouterr().err
     assert len(fake_pair) == 1
+
+
+def test_the_record_says_where_the_command_ran_when_a_flag_says_where(tmp_path, fake_pair, monkeypatch, capsys):
+    """The planted defect: with --cwd the record said `.`, which is nowhere."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    seen = tmp_path / "seen.json"
+    monkeypatch.setenv("FAKE_CONSUMER", json.dumps({"setup": "call_setup", "seen": str(seen)}))
+    base = ["call-matrix", "--node-binary", PY, "--cells", "audio_only", "--cwd", str(elsewhere)]
+    # over a manifest's own `cwd`
+    assert entry.main([*base, "--work", str(tmp_path / "w1"), "--manifest", str(manifest(tmp_path, MEMBER))]) == 0
+    # and with no manifest at all
+    monkeypatch.chdir(tmp_path / "client")
+    (tmp_path / hc.MANIFEST_NAME).unlink()
+    monkeypatch.delenv("CIRIS_HARNESS_MANIFEST", raising=False)
+    monkeypatch.setenv("FAKE_CONSUMER", json.dumps({"seen": str(seen)}))      # flags name no setup row
+    assert entry.main([*base, "--work", str(tmp_path / "w2"), "--cmd", f"{PY} {FAKE}"]) == 0
+    capsys.readouterr()
+    for w in ("w1", "w2"):
+        request = json.loads((tmp_path / w / "record.json").read_text())["request"]
+        assert request["cwd"] == str(elsewhere.resolve()) and request["cwd"] != "."
+        assert (request["cwd_from"], request["cwd_in_manifest"]) == ("--cwd", None)
+    assert Path(json.loads(seen.read_text())["cwd"]).resolve() == elsewhere.resolve(), "and it is where it did run"
+    assert entry.main([*base[:-1], str(tmp_path / "nowhere"), "--work", str(tmp_path / "w3"), "--manifest",
+                       str(manifest(tmp_path, MEMBER))]) == 2
+    assert "which is not a directory" in capsys.readouterr().err
+
+
+def test_a_system_that_cannot_stop_the_nodes_is_refused_before_anything_starts(tmp_path, fake_pair, monkeypatch, capsys):
+    """Windows has no process groups and no `ps`; a slim container may have no `ps`. A pair brought up there could
+    not be told from other programs or stopped, so none is."""
+    assert cm.cannot_stop_nodes(which=lambda _n: "/bin/ps", groups=True) == ""
+    assert "no process groups" in cm.cannot_stop_nodes(groups=False) and "CIRISHarness#66" in cm.cannot_stop_nodes(groups=False)
+    assert "needs `ps`" in cm.cannot_stop_nodes(which=lambda _n: None, groups=True)
+    monkeypatch.setattr(cm, "cannot_stop_nodes", lambda: "the call matrix does not run on this system yet")
+    code = entry.main(["call-matrix", "--node-binary", PY, "--work", str(tmp_path / "w"), "--manifest",
+                       str(manifest(tmp_path, MEMBER))])
+    assert code == 2 and "does not run on this system yet" in capsys.readouterr().err
+    assert fake_pair == [] and not (tmp_path / "w").exists(), "no pair, no directory, nothing launched"
+
+
+def test_the_pair_itself_starts_nothing_where_it_could_not_stop_it(tmp_path, pair_of, monkeypatch):
+    pair, calls, procs = pair_of()
+    monkeypatch.setattr(cm, "cannot_stop_nodes", lambda: "no process groups")
+    with pytest.raises(cm.MatrixError, match="no process groups"):
+        pair.up()
+    assert calls == [] and procs == {} and not (tmp_path / "mesh").exists()
 
 
 def test_an_unknown_cell_on_the_command_line_starts_nothing(tmp_path, fake_pair, capsys):
@@ -556,7 +637,9 @@ def pair_of(tmp_path, monkeypatch):
     def make(**kw):
         run, calls, procs = scenario(tmp_path, **kw)
         started.append(procs)
-        return cm.ScenarioPair(Path(PY), tmp_path, run=run), calls, procs
+        pair = cm.ScenarioPair(Path(PY), tmp_path, run=run)
+        pair._calls = calls
+        return pair, calls, procs
 
     yield make
     for procs in started:
@@ -608,6 +691,17 @@ def test_a_pidfile_that_names_another_program_is_left_alone(tmp_path, pair_of):
         assert did["left_alone"] == [{"node": "bob", "pid": other.pid,
                                       "why": "its command line does not name this run's node directory"}]
         assert [x["pgid"] for x in did["processes"]] == [procs["alice"].pid] and procs["alice"].poll() is not None
+        # A node that was not stopped may still be running: its home and its pidfile are not deleted from under it.
+        mesh = tmp_path / "mesh"
+        assert (mesh / "bob" / "home" / "key").is_file() and (mesh / "bob" / "pid").read_text() == str(other.pid)
+        assert not (mesh / "alice" / "home").exists() and not (mesh / "alice" / "pid").exists()
+        assert not list(mesh.glob("*/token")), "the sessions go either way"
+        # and a new run on this directory does not start over it
+        calls_before = len(pair._calls)
+        with pytest.raises(cm.MatrixError, match="could not be told to be that run's node, so nothing here was stopped"):
+            pair.up()
+        assert len(pair._calls) == calls_before and (mesh / "bob" / "home" / "key").is_file()
+        assert other.poll() is None
     finally:
         other.kill()
         other.wait(timeout=10)
@@ -620,6 +714,15 @@ def test_a_pidfile_of_a_node_that_has_exited_is_nothing_to_stop(tmp_path, pair_o
     procs["bob"].wait(timeout=10)
     did = pair.down(keep=False)
     assert did["left_alone"] == [] and [x["pgid"] for x in did["processes"]] == [procs["alice"].pid]
+
+
+def test_the_output_of_bringing_the_pair_up_is_this_users_only_even_over_an_old_file(tmp_path, pair_of):
+    (tmp_path / "pair.txt").write_text("an earlier run's")
+    (tmp_path / "pair.txt").chmod(0o644)
+    pair, _, _ = pair_of()
+    pair.up()
+    assert (tmp_path / "pair.txt").stat().st_mode & 0o777 == 0o600
+    pair.down(keep=False)
 
 
 def test_keep_leaves_the_homes_and_still_stops_the_nodes_and_deletes_the_sessions(tmp_path, pair_of):

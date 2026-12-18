@@ -78,6 +78,19 @@ class MatrixError(RuntimeError):
     """The run could not be set up or read; the message says what, and it becomes an `error` on the board."""
 
 
+def cannot_stop_nodes(which: Callable = shutil.which, groups: Optional[bool] = None) -> str:
+    """Why this machine cannot run the matrix, or "": the run must be able to tell its own node from any other
+    program and stop it. That takes process groups (POSIX; Windows has none) and `ps`. Asked before anything is
+    started: a pair that cannot be stopped is never brought up."""
+    if not (hasattr(os, "getpgid") if groups is None else groups):      # where there are groups, both are there
+        return ("the call matrix does not run on this system yet: it has no process groups, so the run could not "
+                "stop the two nodes it starts (Windows; CIRISHarness#66)")
+    if not which("ps"):
+        return ("the call matrix needs `ps` to tell its own nodes from other programs before it stops them, and "
+                "there is none on PATH (in a slim container, install procps)")
+    return ""
+
+
 # ── the cells ────────────────────────────────────────────────────────────────
 
 def own_rows(matrix: dict) -> tuple:
@@ -115,7 +128,8 @@ def flag_matrix(cmd: str, cells: str, cwd: Path, spec_env: str) -> dict:
         raise hc.HarnessError(f"--cells: a cell's name is lower case letters, digits and `_`, each once, not {names}")
     if not cwd.is_dir():
         raise hc.HarnessError(f"--cwd names {cwd}, which is not a directory")
-    return {"cmd": hc.matrix_cmd(cmd, at), "cwd": ".", "root": cwd, "spec_env": hc.matrix_spec_env(spec_env, at),
+    return {"cmd": hc.matrix_cmd(cmd, at), "cwd": ".", "root": cwd, "cwd_from": "--cwd",
+            "spec_env": hc.matrix_spec_env(spec_env, at),
             "title": "", "setup": "", "again": "", "cells": [{"name": n, "what": ""} for n in names], "not_run": []}
 
 
@@ -149,14 +163,25 @@ class ScenarioPair:
         return [sys.executable, "-m", hc.ENGINE_PACKAGE, "server", *argv]
 
     def up(self) -> PairUp:
+        why = cannot_stop_nodes()
+        if why:
+            raise MatrixError(why)
         if not self.binary.is_file():
             raise MatrixError(f"no ciris-server at {self.binary}")
         if self.dir.exists():
-            self.down(keep=False)               # nodes an earlier run under this directory left, if it was killed
+            # Nodes an earlier run under this directory left, if it was killed. One that cannot be told to be that
+            # run's is not stopped, and then its home is not deleted from under it either: the run does not start.
+            left = self.down(keep=False).get("left_alone") or []
+            if left:
+                raise MatrixError(
+                    f"{self.dir} holds a pidfile from an earlier run whose process could not be told to be that "
+                    "run's node, so nothing here was stopped or deleted: "
+                    + "; ".join(f"{x['node']} (process {x['pid']}: {x['why']})" for x in left)
+                    + ". Use another --work, or stop that node and delete the directory")
             shutil.rmtree(self.dir)             # a run starts on homes of its own, never on an earlier run's
         cmd = self._harness(PAIR_SCENARIO, "--binary", str(self.binary), "--work", str(self.dir), "--keep",
                             "--mint-key-ids")
-        with open(self.log, "w", encoding="utf-8") as out:
+        with private_file(self.log) as out:
             try:
                 got = self._run(cmd, stdout=out, stderr=subprocess.STDOUT, timeout=PAIR_TIMEOUT_S)
             except subprocess.TimeoutExpired:
@@ -221,13 +246,17 @@ class ScenarioPair:
                 left.append({"node": node_dir.name, "pid": pid, "why": why})
             else:
                 td.register_process(self.dir, pid)
+        # A node that was left alone may still be running: its home and its pidfile stay where they are.
+        running = {x["node"] for x in left}
         if not keep:
             for home in self.dir.glob("*/home"):
-                td.register_home(self.dir, home)
+                if home.parent.name not in running:
+                    td.register_home(self.dir, home)
         try:
             return {**td.teardown(self.dir, grace=STOP_GRACE_S, roots=[self.dir], env={}), "left_alone": left}
         finally:
-            for f in (*self.dir.glob("*/pid"), *self.dir.glob("*/token"), self.dir / td.STATE):
+            for f in (*(f for f in self.dir.glob("*/pid") if f.parent.name not in running),
+                      *self.dir.glob("*/token"), self.dir / td.STATE):
                 f.unlink(missing_ok=True)
 
 
@@ -252,16 +281,27 @@ def not_this_node(pid: int, node_dir: Path) -> Optional[str]:
 
 # ── the spec file, the consumer's command, the results file ─────────────────
 
+def private_file(path: Path, mode: str = "w"):
+    """A new, empty file only this user can read, open for writing. A file already at `path` is removed first and
+    never reused: opening one for truncation would keep whatever wider permissions an earlier run or another tool
+    left on it, and what is then written could be read by others until the run's end."""
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    return os.fdopen(fd, mode, **({} if "b" in mode else {"encoding": "utf-8"}))
+
+
 def write_spec(path: Path, pair: PairUp, cells: Sequence[str], results: Path, call_per_cell: bool,
                wait_between_calls: float) -> None:
-    """The spec file, readable by this user only from the moment it exists (created 0600, never widened)."""
+    """The spec file, readable by this user only from the moment it exists (created 0600, never widened). The
+    results file is put there too, empty and 0600, for the consumer to write into: a command that quotes a session
+    in a failure then writes it to a file nobody else reads. (A consumer that replaces the file, and does not write
+    into it, chooses its own permissions.)"""
     doc = {"schema": SCHEMA,
            "a": {"url": pair.a_url, "token": pair.a_token}, "b": {"url": pair.b_url, "token": pair.b_token},
            "room": pair.room, "cells": list(cells), "results": str(results),
            "call_per_cell": bool(call_per_cell), "wait_between_calls_s": float(wait_between_calls)}
-    path.unlink(missing_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
+    private_file(results).close()
+    with private_file(path) as f:
         json.dump(doc, f)
 
 
@@ -271,9 +311,8 @@ def run_consumer(argv: Sequence[str], cwd: Path, env: dict, timeout: float, log:
     t0 = time.monotonic()
     code: Optional[int] = None
     problem = ""
-    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        with os.fdopen(fd, "wb") as out:
+        with private_file(log, "wb") as out:
             try:
                 proc = subprocess.Popen(list(argv), cwd=str(cwd), env=env, stdout=out, stderr=subprocess.STDOUT,
                                         start_new_session=True)
@@ -313,7 +352,8 @@ def _scrub_file(path: Path, secrets: tuple) -> None:
 
 def read_results(path: Path) -> tuple:
     """(the results file's cells, why it could not be read). A missing or unreadable file is said, never guessed."""
-    if not path.is_file():
+    # Empty is the file as the engine put it there for the command to write into: nothing was written.
+    if not path.is_file() or path.stat().st_size == 0:
         return [], f"the consumer's command wrote no results file ({path.name})"
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -444,7 +484,11 @@ def run(matrix: dict, asked: Sequence[str], work: Path, pair: Any, *, call_per_c
     narrowed = set(asked) != set(pick(matrix, None, call_per_cell))
     request = {"cells": list(asked), "call_per_cell": bool(call_per_cell),
                "wait_between_calls_s": float(wait_between_calls), "timeout_s": float(timeout), "keep": bool(keep),
-               "cmd": argv, "cwd": matrix["cwd"], "spec_env": matrix["spec_env"]}
+               # Where the command ran, in full, and where that came from: the manifest's own `cwd` (relative to
+               # the manifest, the same on every machine) or the `--cwd` flag.
+               "cmd": argv, "cwd": str(cwd), "cwd_from": matrix.get("cwd_from") or "manifest",
+               "cwd_in_manifest": None if matrix.get("cwd_from") else matrix["cwd"],
+               "spec_env": matrix["spec_env"]}
     up: Optional[PairUp] = None
     problems: list = []
     results: list = []
@@ -489,6 +533,10 @@ def run(matrix: dict, asked: Sequence[str], work: Path, pair: Any, *, call_per_c
                 # text the run leaves, once the nodes have stopped writing theirs.
                 for f in left_texts(work, results_file):
                     _scrub_file(f, up.secrets())
+                try:
+                    os.chmod(results_file, 0o600)        # also when the consumer replaced it with a file of its own
+                except OSError:
+                    pass
     secrets = up.secrets() if up is not None else ()
     # A consumer may quote a session in a failure: it is replaced before the rows are printed or written anywhere.
     rows = rr.redact(judge(matrix, asked, results, why_missing), secrets)
@@ -575,10 +623,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.cmd:
                 matrix["cmd"] = hc.matrix_cmd(args.cmd, "--cmd")
             if args.cwd:
-                matrix["root"], matrix["cwd"] = args.cwd.resolve(), "."
+                if not args.cwd.is_dir():
+                    raise hc.HarnessError(f"--cwd names {args.cwd}, which is not a directory")
+                matrix["root"], matrix["cwd"], matrix["cwd_from"] = args.cwd.resolve(), ".", "--cwd"
             if args.spec_env:
                 matrix["spec_env"] = hc.matrix_spec_env(args.spec_env, "--spec-env")
         asked = pick(matrix, args.cells, args.call_per_cell)
+        why = cannot_stop_nodes()
+        if why:
+            raise hc.HarnessError(why)
         wrap = shlex.split(args.wrap)
         if args.timeout <= 0 or args.wait_between_calls < 0:
             raise hc.HarnessError("--timeout is more than 0 and --wait-between-calls is 0 or more")
