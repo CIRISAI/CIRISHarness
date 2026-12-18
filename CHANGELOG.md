@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.13.0 (2026-12-18)
 
 - **A journey crosses a card explored in parts (`csd:parts`)** (#73). `CardGraph` refused such a card ("a trace
   needs the whole card"), so a card could not be split while a journey walked it (CIRISClient's People, CSD-005:
