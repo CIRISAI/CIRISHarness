@@ -152,7 +152,7 @@ client. For a consumer's own clients in a call, see [call-matrix.md](call-matrix
 | `call_join_live` | | A call opened with no ring is listed as live on the other node and named on its stream; it does not ring; pressing call joins that call; after both leave, the stream says it is over. |
 | `call_live_minute` | | 70 s into a call that goes on: what the other node's list and stream say of it, and that pressing call still joins it. A node that no longer lists it is CIRISServer#1019, a known red. |
 | `call_link_drops` | | One node's process is stopped and continued: the other's call socket says `leg_down`, cause `link_closed`, and `leg_up` again once it is back. |
-| `call_contract` | | All seven on one pair, in about three and a half minutes. Then what cannot be made here is skipped by name: a link replaced, a call in a second room, a person's second device in the call (that one is `call_second_device` and its two neighbours above). |
+| `call_contract` | | All seven on one pair, in about three and a half minutes. Then what cannot be made here is skipped by name: a link replaced (CIRISHarness#67), a call in a second room, a person's second device in the call (that one is `call_second_device` and its two neighbours above). |
 | `pair_room` | | No call: two people linked by contact code and a room between them, and nothing else. With `--keep` it is the pair another tool runs against; `ciris-harness call-matrix` starts it. |
 
 ### Continuous call media
@@ -292,9 +292,7 @@ A scenario is a topology and a list of stages. Put a module in `ciris_harness/se
 `SCENARIOS`, `PLANS` and `TOPOLOGIES`; it is found by name. Import by full name
 (`from ciris_harness.server.scenarios import Ctx`), and add it to the tables above. A stage may stop a node, change it
 and start it again on the same home: `node.binary`, `node.fold`, and `node.key_id` (passed to the server as `--key-id`).
-A stage that reads a node's event stream uses `ciris_harness.server.call_events.EventStream`; the same module has
-`FrameTap`, a proxy in front of a node that adds a frame to a client's call socket (for a client check of a frame no
-real node can be made to send on demand).
+A stage that reads a node's event stream uses `ciris_harness.server.call_events.EventStream`.
 
 A scenario that does not belong here yet can stay in a folder of its own, as `<name>_scenarios.py`. A name the package
 already has is refused.

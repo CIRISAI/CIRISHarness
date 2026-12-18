@@ -68,7 +68,8 @@ KNOWN_RED.setdefault(
 
 NOT_RUN: Dict[str, str] = {
     "link_replaced": "nothing on two idle nodes makes edge replace a link, so no node here says `leg_down {cause: "
-                     "replaced}`; an app's handling of it is tested by arming that frame on a call_events.FrameTap",
+                     "replaced}`; putting that frame in front of an app needs a tap on its call socket, which "
+                     "this package does not have yet (CIRISHarness#67)",
     "second_call": "needs a second keyed room between the same two people; these stages have one room",
     "second_device": "needs a second node of the same person, and these stages have two people with one node each; "
                      "`call_second_device`, `call_own_second_device` and `call_decline_one_device` run it, on a "
