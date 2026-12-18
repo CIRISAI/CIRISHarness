@@ -16,6 +16,15 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   three parts functions a card model may lack (`parse_parts`, `check_parts`, `part_elements`): a model without them
   refuses a split card by name and plans everything else as before. A first run, a dial, the exits check, `cover`
   and `chaos` walk a split card whole.
+- **A dial asks the host's shell for the card, not only its screen** (#74). A dial's role on a card (CIRISClient's
+  approver, on CSD-094) was one `navigate` step to the card's own `screen:`, which is the wrong page under a shell
+  that draws the card on another card's page (CIRISClient's destinations shell draws CSD-094 on the page *Your
+  devices* opens on). The shell's `hops` may now take `card=` (a keyword): a dial whose host's shell takes it asks
+  for the card, from where a signed-in app opens and with the approving device's mode and window, and plans the
+  answer as the person's presses, marked `navigation` (card_dial.to_card; journey.takes_card). A host whose `hops`
+  takes no `card`, or that has no shell, plans as before; an assertion's phases stay `navigate` steps. Opting in
+  moves a dial's plan (the presses in place of one step, a different number of them under each shell), so a still
+  named by its step number in an A/B scene should be named by its act.
 
 ## 0.12.1 (2026-12-18)
 

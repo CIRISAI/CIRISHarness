@@ -31,7 +31,9 @@ when the journey is loaded, each problem a JourneyError naming it.
 WHAT IS WHOSE. The engine plans and drives; what is the consumer's arrives through its host parts and its files:
 
     shell   where a signed-in app opens (`opening(has_agent)`), the presses that reach a screen from a place
-            (`hops(place, screen, has_agent, window)`), and optionally where the app stands (`place(device, screen)`)
+            (`hops(place, screen, has_agent, window)`; with `card=`, when the host's method takes it, the presses that
+            reach that card's acts: a dial's, takes_card), and optionally where the app stands (`place(device,
+            screen)`)
     seed    the state the journey starts from (`make(seeds, run)`, optionally `check(seeds)`): a peer, a room
     files   the journey (the overlay), the cards, and the run spec
 
@@ -57,6 +59,7 @@ journey's record.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -269,23 +272,41 @@ def window_of(platform: Optional[str] = None) -> str:
     return "compact" if p in COMPACT_PLATFORMS else "wide"
 
 
-def _reach(shell, place: dict, screen: str, has_agent: bool, window: str) -> list:
-    """The shell's presses from `place` to `screen`, each a step the person takes, marked as navigation."""
+def takes_card(shell) -> bool:
+    """Does the host's shell answer for a card (`hops(place, screen, has_agent, window, card=...)`), and not only
+    for a screen? A shell may draw one card on another card's page, which the card's own `screen:` cannot say."""
+    fn = getattr(shell, "hops", None) if shell is not None else None
+    if fn is None:
+        return False
     try:
-        tags = shell.hops(dict(place), screen, has_agent, window)
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):     # a callable with no signature to read: asked by screen, as before
+        return False
+    return any(p.name == "card" or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+def _reach(shell, place: dict, screen: str, has_agent: bool, window: str, card: Optional[str] = None) -> list:
+    """The shell's presses from `place` to `screen`, each a step the person takes, marked as navigation. With
+    `card` (a shell that takes_card), the presses to that card's acts, which may be on another card's page than its
+    own `screen`: the screen they end on is then the host's to know, and the card's next step, waited for by its
+    tags, is what says the person got there."""
+    to = card or screen
+    try:
+        tags = (shell.hops(dict(place), screen, has_agent, window) if card is None
+                else shell.hops(dict(place), screen, has_agent, window, card=card))
     except Exception as e:  # noqa: BLE001 — the host's part broke: said with its words
-        raise JourneyError(f"reach {screen}: the host's shell.hops raised {type(e).__name__}: {e}") from None
+        raise JourneyError(f"reach {to}: the host's shell.hops raised {type(e).__name__}: {e}") from None
     if tags is None:
-        raise JourneyError(f"reach {screen}: the host's shell has no way there from {place} "
+        raise JourneyError(f"reach {to}: the host's shell has no way there from {place} "
                            f"({'with' if has_agent else 'without'} an assistant, {window})")
     if not isinstance(tags, (list, tuple)) or not all(isinstance(t, str) and t for t in tags):
-        raise JourneyError(f"reach {screen}: the host's shell.hops answered {tags!r}, not a list of tags")
+        raise JourneyError(f"reach {to}: the host's shell.hops answered {tags!r}, not a list of tags")
     out = []
     for i, tag in enumerate(tags):
-        other: dict = {"navigation": True, "reach": screen}
-        if i == len(tags) - 1:
+        other: dict = {"navigation": True, "reach": to}
+        if i == len(tags) - 1 and card is None:
             other["arrive"] = screen
-        out.append(cp.Step(0, SHELL, "press", f"press {tag} (on the way to {screen})", inst=tag, primitive="Action",
+        out.append(cp.Step(0, SHELL, "press", f"press {tag} (on the way to {to})", inst=tag, primitive="Action",
                            tags=[tag], other=other))
     return out
 
@@ -377,9 +398,6 @@ def plan(j: cp.Journey, jd: Journey, place: dict, has_agent: bool, window: str, 
     for n, s in enumerate(steps, 1):
         s.n = n
     cp.mark_settle(steps)
-    for s in steps:
-        if s.other.get("navigation"):
-            s.settle = False          # the shell draws no card state; a press's arrival is checked by the screen
     missing = sorted({s.text_key for s in steps if s.text_key and s.text_key not in texts})
     if missing:
         raise JourneyError(f"{jd.name}: the plan types into {missing}, texts the model does not hold; the journey's "

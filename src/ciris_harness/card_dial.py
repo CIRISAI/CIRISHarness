@@ -23,6 +23,13 @@ and Apply's join item finds the seat. An assertion is the same kind of thing ove
 file). Devices are planned in dependency order (a device is approved by one that already got there), ties broken
 by name, so the same dial gives the same plan, step for step.
 
+A ROLE ON A CARD (the approver, on CSD-094) is a device of the ID, signed in, taken to that card. When the host's
+`shell` part answers for a card (journey.takes_card: its `hops` takes `card=`), the dial asks it for the presses
+from where a signed-in app opens to that card's acts, which a shell may draw on another card's page; each is a step
+the person takes, marked `navigation`, as a journey's are. A host whose shell knows only screens, or that has no
+shell, is asked nothing: the role opens the card's own `screen:` in one `navigate` step, which the host's
+`navigator` walks, as before. An assertion's phases open their card in a context (a circle) and stay `navigate`.
+
 The plan is data (a list of `card_plan.Step`, each naming its device); `card_coordinator.py` executes it against one
 automation server per device, locally or through a rendezvous.
 """
@@ -191,9 +198,21 @@ class DialPlan:
                 "steps": [asdict(s) for s in self.steps], "finals": self.finals}
 
 
-def resolve(dial: Dial, j: cp.Journey | None = None) -> DialPlan:
+def card_shell():
+    """The host's shell part when it answers for a card (journey.takes_card), else None (the navigator's way)."""
+    from ciris_harness import journey as jr  # noqa: PLC0415
+    shell = jr._part("shell")
+    return shell if jr.takes_card(shell) else None
+
+
+def resolve(dial: Dial, j: cp.Journey | None = None, shell=None) -> DialPlan:
+    """The dial's plan. `shell`: a shell part to ask for a role's card, by default the registered host's; one that
+    does not answer for a card (journey.takes_card) is not asked, and a role on a card is one `navigate` step."""
+    from ciris_harness import journey as jr  # noqa: PLC0415
     j = j or cp.Journey()
     ov = j.ov
+    shell = card_shell() if shell is None else shell if jr.takes_card(shell) else None
+    layout = {d: ((b.get("mode") or "") == "agent", jr.window_of(b.get("platform"))) for d, b in dial.devices.items()}
     order = _order(dial.devices)
     steps: list[cp.Step] = []
     devices, finals, texts_by = {}, {}, {}
@@ -204,7 +223,7 @@ def resolve(dial: Dial, j: cp.Journey | None = None) -> DialPlan:
         texts_by[dev] = texts
         if dest == "add_device":
             new = conversation(j, "add_device", {"approver": body["of"], "joiner": dev}, texts, answers,
-                               mode=body.get("mode"))
+                               mode=body.get("mode"), shell=shell, layout=layout)
             origin, ctx = _origin_ctx(ov, dest, body.get("mode"))
             devices[dev] = {"platform": body["platform"], "destination": dest, "of": body["of"], "card": origin,
                             "context": ctx, "section": (ov.destinations[dest].section or {}).get("card")}
@@ -236,6 +255,23 @@ def _screen(j: cp.Journey, card: str) -> str:
     return str((j.graph(card).m.blocks.get("surface") or {}).get("screen") or "")
 
 
+def to_card(j: cp.Journey, card: str, device: str, who: str, shell=None, layout: dict | None = None) -> list[cp.Step]:
+    """The steps that take `device` to `card`'s acts: with a shell that answers for a card, its presses from where a
+    signed-in app opens (`layout[device]`: has_agent, window); else one `navigate` step to the card's own screen."""
+    screen = _screen(j, card)
+    if shell is None:
+        return [cp.Step(0, card, "navigate", f"open {screen} ({who})", device=device, other={"screen": screen})]
+    from ciris_harness import journey as jr  # noqa: PLC0415
+    has_agent, window = (layout or {}).get(device, (False, "wide"))
+    try:
+        steps = jr._reach(shell, jr.opening(shell, has_agent), screen, has_agent, window, card=card)
+    except jr.JourneyError as e:
+        raise DialError(f"{who}: {e}") from None
+    for s in steps:
+        s.device = device
+    return steps
+
+
 def _journey_role(j: cp.Journey, b: dict, mode: str | None) -> tuple[str, dict, list[str]]:
     """A role taken to a destination: (origin, context, the cards it walks, section first)."""
     dest = b["destination"]
@@ -249,12 +285,13 @@ def _journey_role(j: cp.Journey, b: dict, mode: str | None) -> tuple[str, dict, 
 
 
 def conversation(j: cp.Journey, name: str, devices: dict[str, str], texts: dict, answers: dict | None = None,
-                 mode: str | None = None) -> dict:
+                 mode: str | None = None, shell=None, layout: dict | None = None) -> dict:
     """The steps of a two-device conversation (`conversations.<name>` in the overlay), each on its device.
 
     A role is on one card (`card:`), or is taken to a destination (`destination:`): its whole run is planned once,
     from its phases' answers, and a phase drives it `until: section` (to the end of the section its wizard draws)
-    or `until: end` (the rest)."""
+    or `until: end` (the rest). A role on a card that `needs` a set-up device is first taken to the card (to_card:
+    the shell's presses, with a `shell` that answers for a card, else one `navigate` step)."""
     conv = (j.ov.doc.get("conversations") or {}).get(name)
     if not conv:
         raise DialError(f"overlay: no conversation `{name}`")
@@ -278,9 +315,7 @@ def conversation(j: cp.Journey, name: str, devices: dict[str, str], texts: dict,
 
     for r, b in roles.items():
         if b.get("needs"):
-            g = graphs[r]
-            steps.append(cp.Step(0, g.id, "navigate", f"open {_screen(j, g.id)} (the {r}, a device of the ID, signed in)",
-                                 device=devices[r], other={"screen": _screen(j, g.id)}))
+            steps += to_card(j, graphs[r].id, devices[r], f"the {r}, a device of the ID, signed in", shell, layout)
     for i, ph in enumerate(conv["phases"]):
         if "agree" in ph:
             for pair in ph["agree"]:

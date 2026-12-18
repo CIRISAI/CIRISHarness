@@ -84,10 +84,26 @@ optional ([capture-and-ab.md](capture-and-ab.md) has each in full), and so are `
 | `display_name` | `(device, screen, name) -> bool` | the name is `unimplemented` |
 | `facts` | `(device, screen) -> {input name: str | bool}`: what is true of the device and not a choice of the person (`device.on_device`), under the cards' input names as `--answers` takes them. Asked once per device, after the app is up and before the plan; used as answers under every explicit one | nothing changes: the plan is made from the spec's answers and the defaults |
 | `lifecycle` | an object with `background(device, screen) -> bool`, `foreground(device, screen) -> bool`, `process(device, screen) -> {"pid": int, "started": str}`, `log(device, screen, since_s) -> Iterable[str]`, `session(device, screen) -> bool` and `probe(device, screen) -> {name: bool}`. `since_s` is a wall-clock epoch (`time.time()` on the runner), read before the engine called `background` or `foreground`. A method no cycle's `expect` needs may be left out | every cycle of the run spec is `unimplemented` |
-| `shell` | an object with `opening(has_agent) -> place` (where a signed-in app opens: a dict with at least `screen`), `hops(place, screen, has_agent, window) -> [tag, ...] or None` (the controls a person presses, in order, to reach `screen` from `place`; `[]` when already there, `None` when there is no way) and, optionally, `place(device, screen) -> place` (where the app stands now; without it the engine reads `Screen.screen()`) | a journey whose `path:` has a `reach:` is an `error` that names the part; `plan` lists the `reach:` as not expanded |
+| `shell` | an object with `opening(has_agent) -> place` (where a signed-in app opens: a dict with at least `screen`), `hops(place, screen, has_agent, window) -> [tag, ...] or None` (the controls a person presses, in order, to reach `screen` from `place`; `[]` when already there, `None` when there is no way) and, optionally, `place(device, screen) -> place` (where the app stands now; without it the engine reads `Screen.screen()`). A `hops` that also takes `card=` (a keyword, `None` by default) answers for a card as well as its screen: the presses to the page the shell draws that card on, which may be another card's ([A dial asks the shell for the card](#a-dial-asks-the-shell-for-the-card)) | a journey whose `path:` has a `reach:` is an `error` that names the part; `plan` lists the `reach:` as not expanded. A dial opens a role's card with the `navigator`, as it does with a `hops` that takes no `card` |
 | `seed` | an object with `make(seeds, run) -> seeded` and, optionally, `check(seeds) -> [problem, ...]`. `seeds` is the journey's `seed:` list; `run` is the leg's values (`node_url`, `test_url`, `work`, the host's own `vars`). `seeded` has `values` (name to text), `sessions` (host to `(url, owner session)`, kept in memory and never written) and, optionally, `shown` (`[{screen, tag, text}]`), `notes` and `down()` | a journey that seeds is `unimplemented`, by name |
 
-`shell` and `seed` are a journey's (below).
+`shell` and `seed` are a journey's (below); a dial asks the `shell` too, when it answers for a card.
+
+### A dial asks the shell for the card
+
+A role of a dial's conversation that is on a card and `needs` a set-up device (CIRISClient's approver, on CSD-094)
+is a device of the ID, signed in, taken to that card. A shell may draw one card on another card's page (CIRISClient's
+destinations shell draws CSD-094 on the page *Your devices* opens on), and the card's own `screen:` then names the
+wrong page. So when the host's `shell.hops` takes `card=`, the dial asks it for the card, with the card's own screen,
+from where a signed-in app opens (`shell.opening`) and with the approving device's `mode` and window, and plans its
+answer: one `press` per tag, a step the person takes, marked `navigation` and counted so, filed under the card
+`shell` and on that device. The card's next step, waited for by its own tags, is what says the person got there.
+
+A host whose `hops` takes no `card`, or that has no `shell`, is asked nothing: the role opens the card's own
+`screen:` in one `navigate` step, which the host's `navigator` walks, as before. An assertion's phases open their card
+in a context (a circle) the shell is not asked about, and stay `navigate` steps either way. A host that opts in moves
+every dial plan with such a role (the presses in place of one step), so a recorded dial run made before replays as a
+plan that moved, and a still named by its step number (`after: 33`) should be named by its act.
 
 `quiet` is the one part that cannot fail a still. If it raises, if its undo raises, or if it returns something
 that cannot be undone, the still is taken all the same and the manifest records `quiet: "error"` with the text in
