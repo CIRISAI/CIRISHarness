@@ -38,6 +38,30 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 - **`ciris-harness server`: a topology `fold-codes-only`**, a home with an AI and one without that meet by code, and a
   node's `key_id`, passed to the server as `--key-id`.
 
+- **`ciris-harness call-matrix`: a consumer's own clients in a call on two nodes, cell by cell**
+  ([docs/call-matrix.md](docs/call-matrix.md)). The engine brings up two nodes and a room, writes a spec file (mode
+  0600, deleted however the run ends), runs the consumer's command, reads its results file, and prints and records the
+  board. The command, its directory, the variable's name, the cells and the rows the matrix does not cover come from a
+  new manifest member, `call_matrix` (a version 2 member; the manifest version does not change), or from flags.
+  A wait that ran out is `FAILED`; a cell asked for and not reported, or a missing results file, is `error`; a cell
+  not asked for is `not run`; a run of part of the matrix is `unimplemented`, never `pass`. `--call-per-cell` and
+  `--wait-between-calls` ask the consumer for a call per cell. `examples/client` carries CIRISClient's member.
+  It does not run on Windows yet (CIRISHarness#66): it refuses there before anything is started.
+- **`ciris-harness server`: eight scenarios for what a node tells a client about a call**, on its event stream, its
+  room list and the call socket: `call_ring_answered`, `call_ring_declined`, `call_ring_cancelled`,
+  `call_ring_timeout`, `call_join_live`, `call_live_minute`, `call_link_drops`, and `call_contract`, which runs the
+  seven on one pair. All pass on ciris-server 0.7.1. `call_live_minute` records that a node which is not in a call
+  stops listing it after a minute (CIRISServer#1019, a known red) and still holds pressing call to joining it.
+  `pair_room` is a pair and a room with no call, for another tool to run against.
+- **`ciris-harness server --mint-key-ids`** gives every node a key label minted for the run, on the serve command and
+  on the claim. Without it a node takes the server's default label, which a real install on the same machine also
+  takes. A topology with an AI in a home is refused with it.
+- **`ciris_harness.server.call_events`**: `EventStream`, a node's `GET /v1/calls/events` read as it comes.
+- **Fixed: `call_own_second_device` could miss a ring on the person's own phone.** The phone was read only after the
+  other person had answered, so a ring that came when the call opened and was cleared by the answer was never seen.
+  It is now watched from before the call opens until 12 s after the answer, and a watch with a read the phone did
+  not answer fails: that part of the window was not seen.
+
 ## 0.11.0 (2026-12-16)
 
 - **`ciris-harness server`: CIRISServer's own scenarios live here.** CIRISServer's `harness/native` is ported as

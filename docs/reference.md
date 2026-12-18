@@ -25,6 +25,8 @@ Back to the [README](../README.md).
     ciris-harness server list --binary B --work DIR            # the full list a server release is checked with
     ciris-harness server roll --binary OLD --roll-to NEW --work DIR   # nodes replaced one at a time, canonical first
     ciris-harness server peer up --binary B --work DIR         # one node kept running for a real phone or desktop
+    ciris-harness server call_contract --binary B --work DIR   # what a node tells a client about a call (server.md)
+    ciris-harness call-matrix --node-binary B --work DIR       # a consumer's own clients in a call, cell by cell
     ciris-harness --version
 
 `python -m ciris_harness ...` is the same entry.
@@ -60,9 +62,11 @@ Back to the [README](../README.md).
 | `peer_churn` | the native provider's built-in case `seat_peer_memory` (CIRISEdge#1117): throwaway peers against one seat, its heap read; under `reach: canonical` against the production canonical, with the seat's readings attached afterwards (`churn attach`) |
 | `server` | CIRISServer's own scenarios ([server.md](server.md)): `cli`, `scenarios` and `ext/` (stages and scenarios), `topology`, `mesh` (the nodes), `fold_node` (a node started with an AI), `roll`, `list_run` (`list`), `peer`, `prod_churn` |
 | `server.wire`, `server.flap`, `server.mediastream` | the forwarder between nodes that logs and impairs a link; the proxy that cuts one; the paced call media and its figures |
+| `server.call_events` | a node's event stream (`GET /v1/calls/events`) read as it comes: `EventStream` |
 | `server.gpa`, `server.gpa_synth`, `server.truth` | the passive-observer analysis, its synthetic traces and the ground-truth log ([server-gpa.md](server-gpa.md)); `gpa` and `gpa_synth` need the extra `ciris-harness[gpa]` |
 | `fetch_retry` | `retry-on-fetch`: a build retried only when its output names a fetch failure, never on a compile error |
 | `build` | the `build` job: the consumer's own build of a component, run, checked, hashed and handed to the mesh and platform jobs |
+| `call_matrix` | `call-matrix` ([call-matrix.md](call-matrix.md)): two scratch nodes and a room, the consumer's command from the manifest's `call_matrix`, the spec file and the results file, the board, the record |
 
 ## The host's optional parts
 

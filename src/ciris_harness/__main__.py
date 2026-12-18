@@ -31,6 +31,7 @@ OTHER TOOLS:
     ciris-harness churn attach --record mesh-all.json --readings seat.jsonl   # reach: canonical, judged afterwards
     ciris-harness mailbox probe --shapes                       # the artifact mailbox by hand: probe, place, sweep
     ciris-harness server call --binary target/debug/ciris-server   # CIRISServer's own scenarios (docs/server.md)
+    ciris-harness call-matrix --node-binary B --work DIR       # the consumer's own clients in one call, cell by cell
     ciris-harness --version
 
 THE CARD RUNNER. Anything that is not one of the tools above is the card runner's command line (`first_run.main`):
@@ -57,7 +58,7 @@ TOOLS = {"resolve": "resolve", "components": "components", "mesh": "mesh", "tear
          "verdict": "verdict", "platform": "platform_leg", "retry-on-fetch": "fetch_retry", "install": "install",
          "build": "build", "ab": "ab", "scene": "scene", "capture": "capture",
          "rendezvous": "crossrun", "mailbox": "artifact_mailbox", "churn": "peer_churn", "joint": "joint",
-         "server": "server.cli"}
+         "server": "server.cli", "call-matrix": "call_matrix"}
 
 
 def help_text() -> str:

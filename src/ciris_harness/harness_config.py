@@ -20,6 +20,8 @@ server's suites, edge, RATCHET) loads a configuration without vendoring the clie
 members in `V2_MEMBERS`; naming one in a version-1 manifest fails by name and says to bump the version. One of
 them are not paths: `build` maps a component to how the consumer builds it (builds_of, BUILD_KEYS; build.py), and
 `pins` maps the server or the client to the file and regex its `pin` is read from (pins_of; resolve.host_pins).
+`call_matrix` is the consumer's own clients in one call: the command, where it runs, and its cells
+(call_matrix_of, CALL_MATRIX_KEYS; call_matrix.py).
 
 THE CARD BUNDLE. `cards_bundle` (version 2) names another repository's release that publishes the card members
 (cards_bundle.py): resolve fetches it (or takes it from the runner's cache), verifies every file, and sets the members
@@ -87,6 +89,7 @@ ENGINE_MODULES = (
     "cycles",             # cycles: an app sent to the background and brought back, judged resumed and not restarted
     "facts",              # a device's own facts, from the host, as answers under every explicit one; where each came from
     "journey",            # journeys: a task across cards from an owned app, the shell's presses, a seed, the counts
+    "call_matrix",        # the call matrix: two scratch nodes, a keyed room, and the consumer's own clients in one call
 )
 #: The package the engine modules live in.
 ENGINE_PACKAGE = "ciris_harness"
@@ -128,6 +131,7 @@ MEMBERS: dict[str, str] = {
     "build": "builds",            # component -> how the consumer builds it ({cmd, output, ...}; see BUILD_KEYS)
     "cards_bundle": "bundle",     # the card members from another repository's release ({repo, version, pin_from})
     "pins": "pins",               # component -> "<path>:<regex>": its `pin` read from a file, never from the adapters
+    "call_matrix": "matrix",      # the consumer's clients in one call: {cmd, cwd, spec_env, cells, ...} (call_matrix.py)
 }
 #: Members a manifest of each version knows.
 V1_MEMBERS = ("host", "cards", "registry", "card_model", "overlays", "destinations", "cases", "dials", "source_root",
@@ -176,6 +180,8 @@ class HarnessConfig:
     cards_bundle: dict | None = field(default=None, hash=False)
     #: component -> {"from": "<path>:<regex>", "path": Path, "regex": str} (pins_of); None without one
     pins: dict | None = field(default=None, hash=False)
+    #: the consumer's call matrix (call_matrix_of): cmd, cwd, root, spec_env, title, setup, cells, not_run; or None
+    call_matrix: dict | None = field(default=None, hash=False)
     manifest: Path | None = None
     #: the manifest version the configuration was read as (the current one when there is no manifest)
     version: int = MANIFEST_VERSION
@@ -293,6 +299,8 @@ class HarnessConfig:
         out = {k: rel(getattr(self, k)) for k in MEMBERS if k in V1_MEMBERS or getattr(self, k) is not None}
         if self.pins is not None:
             out["pins"] = {n: v["from"] for n, v in self.pins.items()}
+        if self.call_matrix is not None:
+            out["call_matrix"] = {k: v for k, v in self.call_matrix.items() if k != "root"}
         out["manifest"] = self.manifest.as_posix() if self.manifest is not None else None
         out["harness"] = self.version
         out["origin"] = dict(self.origin)
@@ -526,11 +534,120 @@ def pinned_version(name: str, pin: dict) -> str:
     return found[0]
 
 
+# ─── the `call_matrix` member: the consumer's own clients in one call ────────
+
+#: The keys of the member; `cmd` and `cells` are required.
+CALL_MATRIX_KEYS = ("cmd", "cwd", "spec_env", "title", "setup", "again", "cells", "not_run")
+#: The variable the consumer's command reads the spec file's path from, when the member names none.
+CALL_MATRIX_SPEC_ENV = "CIRIS_CALL_MATRIX"
+ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+CELL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_]*$")
+
+
+def matrix_cmd(cmd, at: str) -> str:
+    """One command line, checked as a build's is: an argv run without a shell. Every refusal names `at`."""
+    if not isinstance(cmd, str) or not cmd.strip():
+        raise HarnessError(f"{at}: `cmd` is required, a non-empty string, not {cmd!r}")
+    bad = [op for op in SHELL_OPERATORS if op in cmd]
+    if bad:
+        raise HarnessError(f"{at}: `cmd` is one command line, run without a shell; it contains {bad}. Put a "
+                           "pipeline or a sequence in a script in your repository and name the script")
+    try:
+        shlex.split(cmd)
+    except ValueError as e:
+        raise HarnessError(f"{at}: `cmd` does not split into words ({e})") from None
+    return cmd
+
+
+def matrix_spec_env(name, at: str) -> str:
+    if not isinstance(name, str) or not ENV_NAME_RE.match(name):
+        raise HarnessError(f"{at}: `spec_env` is an environment variable's name (A-Z, 0-9, _), not {name!r}")
+    if name.startswith(ENV_PREFIX):
+        raise HarnessError(f"{at}: `spec_env` is {name!r}; names that start with {ENV_PREFIX} are the manifest "
+                           "members' own, so a command that reads the manifest would take the path for a member")
+    return name
+
+
+def _matrix_rows(raw, key: str, second: str, at: str) -> list:
+    """`cells` ([{name, what}]) or `not_run` ([{name, why}]), checked: a list of objects, each name once."""
+    if not isinstance(raw, list):
+        raise HarnessError(f"{at}: `{key}` is a list of {{\"name\": ..., \"{second}\": ...}}, not {raw!r}")
+    out, seen = [], set()
+    for i, row in enumerate(raw):
+        if not isinstance(row, dict) or set(row) != {"name", second}:
+            raise HarnessError(f"{at}: `{key}[{i}]` is {{\"name\": ..., \"{second}\": ...}} and nothing else, not "
+                               f"{row!r}")
+        name, text = row["name"], row[second]
+        if not isinstance(name, str) or not name.strip() or not isinstance(text, str) or not text.strip():
+            raise HarnessError(f"{at}: `{key}[{i}]`: `name` and `{second}` are non-empty strings, not {row!r}")
+        if key == "cells" and not CELL_NAME_RE.match(name):
+            raise HarnessError(f"{at}: `cells[{i}].name` is lower case letters, digits and `_` (it is typed after "
+                               f"--cells), not {name!r}")
+        if name in seen:
+            raise HarnessError(f"{at}: `{key}` names {name!r} twice")
+        seen.add(name)
+        out.append({"name": name, second: text})
+    return out
+
+
+def call_matrix_of(raw, base: Path, where: str) -> dict:
+    """The `call_matrix` member, validated, with its defaults filled: {cmd, cwd, root, spec_env, title, setup,
+    again, cells: [{name, what}], not_run: [{name, why}]}. `cmd` is one command line run without a shell in `cwd`
+    (relative to the manifest, inside it); `cells` is the matrix in the order it is run and printed. Two of its rows
+    may be the command's own, made without being named to it: `setup` (the call itself, a row of every run) and
+    `again` (what a run with a call per cell adds: of the calls made again, how many connected; a row of such a run
+    and of no other). `not_run` is what the matrix does not cover, printed with every run. Every refusal names the
+    key."""
+    at = f"harness member `call_matrix` ({where})"
+    if isinstance(raw, str):                       # from the environment: JSON
+        try:
+            raw = json.loads(raw)
+        except ValueError as e:
+            raise HarnessError(f"{at} is not JSON ({e})") from None
+    if not isinstance(raw, dict):
+        raise HarnessError(f"{at} is an object with {list(CALL_MATRIX_KEYS)}, not {raw!r}")
+    unknown = sorted(set(raw) - set(CALL_MATRIX_KEYS))
+    if unknown:
+        raise HarnessError(f"{at}: unknown key(s) {unknown}; a call matrix has {list(CALL_MATRIX_KEYS)}")
+    cmd = matrix_cmd(raw.get("cmd"), at)
+    cwd = raw.get("cwd", ".")
+    cp = Path(cwd) if isinstance(cwd, str) and cwd else None
+    if cp is None or cp.is_absolute() or ".." in cp.parts:
+        raise HarnessError(f"{at}: `cwd` is a directory relative to the manifest, inside it, not {cwd!r}")
+    if not (base / cp).is_dir():
+        raise HarnessError(f"{at}: `cwd` names {base / cp}, which is not a directory")
+    cells = _matrix_rows(raw.get("cells"), "cells", "what", at)
+    if not cells:
+        raise HarnessError(f"{at}: `cells` is required and names at least one cell")
+    names = [c["name"] for c in cells]
+    setup, again = raw.get("setup", ""), raw.get("again", "")
+    for key, own in (("setup", setup), ("again", again)):
+        if own and own not in names:
+            raise HarnessError(f"{at}: `{key}` names {own!r}, which is not one of `cells` ({', '.join(names)})")
+    if setup and setup == again:
+        raise HarnessError(f"{at}: `setup` and `again` both name {setup!r}; they are two rows")
+    if len(names) == len([n for n in (setup, again) if n]):
+        raise HarnessError(f"{at}: `cells` names only the command's own rows ({', '.join(names)}); a matrix has a "
+                           "cell to ask for")
+    not_run = _matrix_rows(raw.get("not_run", []), "not_run", "why", at)
+    both = sorted(set(names) & {r["name"] for r in not_run})
+    if both:
+        raise HarnessError(f"{at}: {both} are in `cells` and in `not_run`; a cell is run or it is not")
+    title = raw.get("title", "")
+    if not isinstance(title, str):
+        raise HarnessError(f"{at}: `title` is a string, not {title!r}")
+    return {"cmd": cmd, "cwd": cp.as_posix(), "root": base,
+            "spec_env": matrix_spec_env(raw.get("spec_env", CALL_MATRIX_SPEC_ENV), at), "title": title,
+            "setup": setup, "again": again, "cells": cells, "not_run": not_run}
+
+
 def _value(name: str, kind: str, raw, base: Path, where: str):
     if kind == "builds":
         return builds_of(raw, base, where)
     if kind == "pins":
         return pins_of(raw, base, where)
+    if kind == "matrix":
+        return call_matrix_of(raw, base, where)
     if kind == "bundle":
         from ciris_harness import cards_bundle as cb  # noqa: PLC0415 - it imports this module
         return cb.parse_spec(raw, where)
