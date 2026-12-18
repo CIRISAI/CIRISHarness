@@ -271,3 +271,29 @@ def test_another_socket_is_tunnelled_and_gets_no_armed_frame(tapped):
     assert _next(app) == {"type": "share_started"}
     assert app.recv(timeout=0.5) is None and tap.state.sockets == 0 and tap.state.injected == []
     app.close()
+
+
+def test_a_handshake_that_arrives_in_two_reads_is_still_a_call_socket(tapped):
+    """The planted defect: the request line comes alone, and the `Upgrade` header in a later read. A tap that
+    decided on the first read would pipe this socket and never add a frame to it."""
+    node, tap = tapped
+    key = base64.b64encode(b"0123456789abcdef").decode()
+    app = socket.create_connection(("127.0.0.1", tap.port), timeout=5)
+    try:
+        app.sendall(b"GET /v1/chat/group-r/call/frames HTTP/1.1\r\n")
+        time.sleep(0.3)
+        app.sendall(f"Host: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                    "Sec-WebSocket-Version: 13\r\n\r\n".encode())
+        answer = b""
+        while b"\r\n\r\n" not in answer:
+            answer += app.recv(4096)
+        assert answer.startswith(b"HTTP/1.1 101 ")
+        assert node.requests[-1].startswith("GET /v1/chat/group-r/call/frames "), "the node got the whole request"
+        tap.arm({"type": "leg_down", "node": "n", "cause": "replaced"})
+        reader, frames, deadline = ce.FrameReader(), [], time.monotonic() + 5
+        frames += reader.feed(answer.split(b"\r\n\r\n", 1)[1])
+        while not frames and time.monotonic() < deadline:
+            frames += reader.feed(app.recv(4096))
+        assert json.loads(frames[0].payload)["cause"] == "replaced" and tap.state.sockets == 1
+    finally:
+        app.close()

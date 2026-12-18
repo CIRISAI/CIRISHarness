@@ -92,6 +92,25 @@ def test_the_streams_last_word_on_a_room_decides_whether_it_is_live():
     assert cc._stream_says_live(Stream(), "r") is None, "a stream that said nothing did not say live"
 
 
+def test_a_ring_that_comes_late_in_a_call_opened_without_one_is_a_failed_step():
+    """The planted defect: the room did not ring when the stage first asked, and rang while it waited for the
+    stream. Asked once, at the start, that is `rang: False`."""
+    import inspect
+    said = Stream(("call_live", {"room": "r"}))
+    mark = 0
+    cc._never_rang(said, "r", mark, "call_join_live")              # the first ask: quiet so far
+    said.events.append({"event": "call_ringing", "data": {"room": "another"}, "_t": 3.0})
+    cc._never_rang(said, "r", mark, "call_join_live")              # another room's ring is not this room's
+    said.events.append({"event": "call_ringing", "data": {"room": "r"}, "_t": 9.5})
+    with pytest.raises(cc._Not) as e:
+        cc._never_rang(said, "r", mark, "call_join_live")
+    assert e.value.step == "call_join_live:no_ring" and e.value.seen["rang_at_s"] == [9.5]
+    # and the stage asks again after everything else it waits for
+    body = inspect.getsource(cc._join_live)
+    assert body.count("_never_rang(sb, room, mark, tag)") == 2
+    assert body.rindex("_never_rang(") > body.index("call_over after both left")
+
+
 def test_a_record_keeps_an_events_words_and_no_ticket():
     kept = cc.brief({"type": "leg_down", "cause": "link_closed", "up_for_ms": 9, "node": "urn:x:node-123456",
                      "member": "urn:x:key-abcdef", "frames_ticket": "t", "access_token": "s", "_t": 1.5})

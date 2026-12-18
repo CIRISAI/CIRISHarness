@@ -313,6 +313,14 @@ def _listed_live(n: Node, room: str) -> Optional[Dict[str, Any]]:
     return call if call and call.get("live") else None
 
 
+def _never_rang(said: Any, room: str, mark: int, tag: str) -> None:
+    """The stream has not said `call_ringing` for the room since `mark`, up to now."""
+    rings = [e for e in said.seen("call_ringing", mark) if (e.get("data") or {}).get("room") == room]
+    if rings:
+        raise _Not(f"{tag}:no_ring", "a call opened with alert=open rang the other node",
+                   rang_at_s=[e.get("_t") for e in rings], stream_said=_stream_said(said, mark))
+
+
 def _join_live(ctx: Ctx, a: Node, b: Node, room: str) -> Dict[str, Any]:
     tag = "call_join_live"
     sb = _stream(ctx, b)
@@ -327,8 +335,7 @@ def _join_live(ctx: Ctx, a: Node, b: Node, room: str) -> Dict[str, Any]:
         raise _Not(f"{tag}:listed", "the room list must say joined_here false and opened_by the opener's room key",
                    listed={k: listed.get(k) for k in ("live", "joined_here", "people")},
                    opened_by_is_opener=listed.get("opened_by") == me_a.get("room_key"))
-    if sb.seen("call_ringing", mark):
-        raise _Not(f"{tag}:no_ring", "a call opened with alert=open rang the other node")
+    _never_rang(sb, room, mark, tag)
     # The stream says a room's state when it CHANGES between the node's reads (every 5 s), so a call opened within
     # seconds of one that ended may bring no new `call_live`: what is asked is the stream's last word on the room.
     live = _wait("the other node's stream to say the room has a live call", lambda: _stream_says_live(sb, room), 30.0,
@@ -346,6 +353,8 @@ def _join_live(ctx: Ctx, a: Node, b: Node, room: str) -> Dict[str, Any]:
         cs._hang_up(ctx, n, room)
     _wait("the stream to say call_over after both left", lambda: _stream_says_live(sb, room) is None, 45.0,
           f"{tag}:call_over", stream_said=_stream_said(sb, mark))
+    # Asked again at the end: a ring may come late, while the stage waits for the stream, joins or leaves.
+    _never_rang(sb, room, mark, tag)
     return {"listed_live_after_s": listed_s, "listed_people": listed.get("people"), "stream_people": live.get("people"),
             "rang": False, "same_call": True, "call_over_after_both_left": True}
 

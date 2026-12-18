@@ -245,6 +245,10 @@ def is_call_socket(path: str) -> bool:
     return len(parts) == 5 and parts[:2] == ["v1", "chat"] and parts[3:] == ["call", "frames"]
 
 
+#: The most of a request's head the tap reads before it stops looking for its end.
+MAX_HEAD = 65536
+
+
 class FrameTap:
     """Listens on `listen` (0: a free port, read back from `port`); every connection is piped to `upstream`. On a
     socket `tapped` accepts (the call socket, unless told otherwise), frames armed with `arm()` are written to the
@@ -285,7 +289,9 @@ class FrameTap:
         head = b""
         client.settimeout(15)
         try:
-            while b"\r\n" not in head:
+            # The whole request head, not its first line: the `Upgrade` header that makes this a socket to tap may
+            # come in a later read than the request line.
+            while b"\r\n\r\n" not in head and len(head) < MAX_HEAD:
                 chunk = client.recv(65536)
                 if not chunk:
                     break
