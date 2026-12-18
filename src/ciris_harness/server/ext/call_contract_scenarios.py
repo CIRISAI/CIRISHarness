@@ -20,7 +20,8 @@ scripted owner on each node to those words. Two people, a pair room, no media.
   says it is live, not joined here, and who opened it; it did not ring; its
   stream's last word on the room is `call_live`; pressing call joins THAT
   call (`attendee_joined` on the opener's socket, `joined_here` on the list);
-  after both leave the stream says `call_over`.
+  once the two are linked both leave, and the stream says `call_over`. It
+  never rang, asked again at the end.
 - `call_live_minute`: 70 s into a call that goes on, what the other node's
   list and stream say of it, and that pressing call still joins it. A node
   that stops listing a live call is CIRISServer#1019, a known red: the step
@@ -340,7 +341,7 @@ def _join_live(ctx: Ctx, a: Node, b: Node, room: str) -> Dict[str, Any]:
     # seconds of one that ended may bring no new `call_live`: what is asked is the stream's last word on the room.
     live = _wait("the other node's stream to say the room has a live call", lambda: _stream_says_live(sb, room), 30.0,
                  f"{tag}:stream_live", stream_said=_stream_said(sb, mark))
-    theirs, _ = _press(ctx, b, room, f"{tag}:join", None)
+    theirs, sock_b = _press(ctx, b, room, f"{tag}:join", None)
     if theirs.get("call_id") != answer.get("call_id"):
         raise _Not(f"{tag}:join", "pressing call in a room with a live call opened a second call")
     me_b = _me(ctx, b, room)
@@ -349,6 +350,14 @@ def _join_live(ctx: Ctx, a: Node, b: Node, room: str) -> Dict[str, Any]:
                f"{tag}:attendee_joined")
     if (_room_call(b, room) or {}).get("joined_here") is not True:
         raise _Not(f"{tag}:joined_here", "after joining, the joiner's room list does not say joined_here")
+    # Nobody leaves before the two are linked, as two people in a call are. Left 0.3 s after the join, the joiner
+    # was gone before its leg came up on the opener's node: on ciris-server 0.7.1 that leg then counted a person
+    # who had left, the opener "left a call others are still in", and the stream said `call_live` for the rest of
+    # the minute (2026-12-18, one run of two). That is a leave before the link, and not what this stage asks.
+    _on_socket(sock_a, "leg_up for the joiner's node",
+               lambda e: e.get("type") == "leg_up" and e.get("node") == me_b.get("node"), 30.0, f"{tag}:leg_up")
+    _on_socket(sock_b, "leg_up for the opener's node",
+               lambda e: e.get("type") == "leg_up" and e.get("node") == me_a.get("node"), 30.0, f"{tag}:leg_up")
     for n in (b, a):
         cs._hang_up(ctx, n, room)
     _wait("the stream to say call_over after both left", lambda: _stream_says_live(sb, room) is None, 45.0,
