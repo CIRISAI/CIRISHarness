@@ -8,7 +8,8 @@
     devices:
       a: {platform: api, destination: new_id, display_name: "Maya"}
     stills:
-      - {name: add_code_shown, device: a, after: 7}     # after step 7, or `end`
+      - {name: add_code_shown, device: a, after: 7}     # after step 7, an act, or `end`
+      - {name: match, device: a, after: {act: CSD-093.send, answered: true, answer: join}}  # the node's answer
       - {name: done, device: a, mask: [{x: 0, y: 0, w: 1, h: 0.04, why: "the status bar's clock"}]}
     stills_floor: {frames: 2, interval_s: 0.4, minimum: 0.0025}   # the frames of each still (stills.py), and the
                                                         # least floor `ab compare` reads a difference against
@@ -77,6 +78,10 @@ IDENT = re.compile(r"^[a-z][a-z0-9_]*$")
 #: A still's `after:` that names an act: `<act>` or `<card>.<act>` (stills.Camera takes it after the first step on
 #: that act, so two plans of different lengths take it at the same moment).
 AFTER_ACT = re.compile(r"^(?:[A-Za-z][A-Za-z0-9_-]*\.)?[a-z][a-z0-9_]*$")
+#: A still's `after:` that names the node's answer to an act (stills.answered_step): `act` and `answered: true`, and
+#: `answer`, the member answered, to narrow it.
+AFTER_ANSWERED_KEYS = {"act", "answered", "answer"}
+MEMBER = re.compile(r"^[a-z][a-z0-9_]*$")
 #: Printable, no control characters, at most 64 (the server's device-label bound).
 DISPLAY_NAME_MAX = 64
 TEST_LABEL_PREFIX = "qa-"
@@ -282,12 +287,30 @@ def _stills(where: str, stills, devices: dict) -> None:
             raise SpecError(f"{where}: stills[{i}] ({name}): device {s.get('device')!r} is not one of the spec's "
                             f"devices {sorted(devices)}")
         after = s.get("after", "end")
-        if not (after == "end" or (isinstance(after, int) and not isinstance(after, bool) and after >= 1)
+        if isinstance(after, dict):
+            _after_answered(f"{where}: stills[{i}] ({name})", after)
+        elif not (after == "end" or (isinstance(after, int) and not isinstance(after, bool) and after >= 1)
                 or (isinstance(after, str) and AFTER_ACT.match(after))):
             raise SpecError(f"{where}: stills[{i}] ({name}): `after` is a step number (1 or more), an act "
-                            f"(`send`, or `CSD-091.send`: the first step that takes it) or `end`, not {after!r}")
+                            f"(`send`, or `CSD-091.send`: the first step that takes it), {{act, answered: true}} "
+                            f"(the node's answer to it) or `end`, not {after!r}")
         if "mask" in s:
             _mask(f"{where}: stills[{i}] ({name})", s["mask"])
+
+
+def _after_answered(where: str, after: dict) -> None:
+    """`after: {act, answered: true[, answer]}`: the node's answer to an act (stills.answered_step)."""
+    bad = sorted(set(after) - AFTER_ANSWERED_KEYS)
+    if bad:
+        raise SpecError(f"{where}: `after` as a mapping has {sorted(AFTER_ANSWERED_KEYS)}, not {bad}")
+    if not (isinstance(after.get("act"), str) and AFTER_ACT.match(after["act"])):
+        raise SpecError(f"{where}: after.act is an act (`send`, or `CSD-093.send`), not {after.get('act')!r}")
+    if after.get("answered") is not True:
+        raise SpecError(f"{where}: after.answered is `true` (the still is taken after the node's answer to "
+                        f"{after['act']}), not {after.get('answered')!r}")
+    if "answer" in after and not (isinstance(after["answer"], str) and MEMBER.match(after["answer"])):
+        raise SpecError(f"{where}: after.answer is the member answered (a lower-case id, `join`), not "
+                        f"{after['answer']!r}")
 
 
 def _number(v) -> bool:
