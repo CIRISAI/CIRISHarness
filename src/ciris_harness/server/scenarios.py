@@ -2978,23 +2978,51 @@ def stage_traces(ctx: Ctx) -> None:
                           [n], r"trace")
 
 
+def _portable_keyset(ctx: Ctx, tag: str, binary: Any, keys: Any, alias: str) -> str:
+    """A portable owner keyset in `keys`, made the way a person makes one:
+    `ciris-server identity create --portable` (ciris-server 0.7.4), which
+    writes the two seeds AND the key's first key record beside them. From
+    0.7.3 a claim never makes a key record (it made a second one for an owner
+    who already had one, and the owner then read as no one), so a keyset that
+    is only two seed files cannot claim (CIRISServer#1037).
+
+    A server before 0.7.4 has no such option. There the two seeds are written
+    here, which is how such keysets were made while a claim still minted the
+    record. Answers "created" or "seeds"."""
+    keys.mkdir(mode=0o700, exist_ok=True)
+    out = subprocess.run([str(binary), "identity", "create", "--portable", str(keys), "--alias", alias],
+                         capture_output=True, text=True, timeout=180)
+    said = (out.stderr or "") + (out.stdout or "")
+    if out.returncode == 0:
+        made = "created"
+    elif "unknown identity-create arg" in said:
+        for half in ("ed25519", "mldsa65"):
+            f = keys / f"{alias}.{half}.seed"
+            f.write_bytes(os.urandom(32))
+            f.chmod(0o600)
+        made = "seeds"
+    else:
+        ctx.step.fail(f"{tag}:keyset_NOT", "the portable keyset could not be created", [], seen=said[-600:])
+        raise MeshError("portable keyset not created")
+    ctx.step(f"{tag}:keyset", proves="the owner's portable keyset exists before the claim", made=made,
+             files=sorted(f.name for f in keys.iterdir()))
+    return made
+
+
 def stage_claim_portable(ctx: Ctx) -> None:
     """THE OWNER'S KEY STAYS ON ITS MEDIUM: an unclaimed node is claimed with
-    a portable keyset (`<alias>.ed25519.seed` + `<alias>.mldsa65.seed`) read in
-    place by `ciris-server claim --owner-key-dir`, at federation scope. The
-    folder is left exactly as it was, and no owner home is made."""
+    a portable keyset (`<alias>.ed25519.seed` + `<alias>.mldsa65.seed`, and
+    from ciris-server 0.7.4 the key's first record `<alias>.key_record`,
+    `_portable_keyset`) read in place by `ciris-server claim --owner-key-dir`,
+    at federation scope. The claim leaves the folder exactly as it was, and no
+    owner home is made."""
     import hashlib
-    import os
     import subprocess
     new = next(n for n in ctx.mesh.nodes.values() if not n.token)
     keys = ctx.mesh.work / "portable-owner"
-    keys.mkdir(mode=0o700, exist_ok=True)
     alias = "harness-portable-owner"
-    for half in ("ed25519", "mldsa65"):
-        f = keys / f"{alias}.{half}.seed"
-        f.write_bytes(os.urandom(32))
-        f.chmod(0o600)
-    (keys / f"{alias}.backend").write_text("software")
+    if _portable_keyset(ctx, "claim_portable", new.binary, keys, alias) == "seeds":
+        (keys / f"{alias}.backend").write_text("software")
 
     def listing() -> Dict[str, str]:
         return {f.name: hashlib.sha256(f.read_bytes()).hexdigest()[:12] for f in sorted(keys.iterdir())}
@@ -3071,7 +3099,6 @@ def stage_fed_claim_link(ctx: Ctx) -> None:
     among its owner's announced nodes, which only rows crossing a completed
     link can do (CI 12-06: the canonical refused every agent 3.0 node,
     `mesh_peer_no_route_after_hello`, because their route still said `self`)."""
-    import os
     import subprocess
     import urllib.parse
     alice = ctx.mesh.nodes["alice"]
@@ -3079,12 +3106,8 @@ def stage_fed_claim_link(ctx: Ctx) -> None:
     st, body = alice.api("POST", "/v1/federation/announce", {})
     ctx.step("fed_link:alice_announced", proves="the dialled node is announced (a seat)", status=st)
     keys = ctx.mesh.work / "fed-owner"
-    keys.mkdir(mode=0o700, exist_ok=True)
     alias = "harness-fed-owner"
-    for half in ("ed25519", "mldsa65"):
-        f = keys / f"{alias}.{half}.seed"
-        f.write_bytes(os.urandom(32))
-        f.chmod(0o600)
+    _portable_keyset(ctx, "fed_link", phone.binary, keys, alias)
     code = phone.node_code()["code"]
     pin_file = wait_for("phone claim_pin_file", lambda: phone.setup_status().get("claim_pin_file"), 90)
     out = subprocess.run([str(phone.binary), "claim", "--owner-key-dir", str(keys), "--node-code", code,

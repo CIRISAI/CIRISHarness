@@ -40,7 +40,7 @@ every scenario, topology and setting must be here.
 | scenario | list | what it proves |
 |---|---|---|
 | `claim` | yes | A node is claimed over the console claim, first run ends, and it names its owner. |
-| `claim_portable` | yes | A node is claimed with a portable key folder read in place. The folder is left as it was. |
+| `claim_portable` | yes | A node is claimed with a portable key folder read in place. The folder is made by `ciris-server identity create --portable` where the server has it (0.7.4), and the claim leaves it as it was. |
 | `fed_claim_link` | yes | A node claimed at federation scope is held by the node it dials. |
 | `owner_accepts_roots` | yes | The owner's acceptance of each trust root is written once, kept over a restart, and withdrawn by the un-trust. |
 | `owner_after_a_day` | | A person signed in with Google before the node had an owner, joined by code, and their session ran out: every way back in works. |
@@ -131,7 +131,7 @@ Python that runs the harness.
 | `call_leave_stays_gone` | | A person who left a call of three is not listed again. |
 | `call_introducer_leaves` | | The member both others were introduced to leaves; the two who stay still hear each other. |
 | `call_again_talks` | | A call, both hang up, and 3 s later a new call in the same room: both hear each other within 10 s, three times. FAILS on CIRISEdge 47.4.4 (#1148). |
-| `both_press_again` | | After a call, both press call at once, three times: the two nodes land in one call each time, and each hears the other on the socket of the call its node is in (CIRISServer#1036). |
+| `both_press_again` | yes | After a call, both press call at once, three times: the two nodes land in one call each time, and each hears the other on the socket of the call its node is in (CIRISServer#1036). |
 | `stale_socket` | | Both press call at once; the socket of the call that gave way publishes into no call and is ended by the node, and a new socket carries media both ways (CIRISServer#1036). Needs ciris-server 0.7.4. |
 | `call_second_device` | | A ring reaches both devices of a person; one answers, the other stops ringing and then joins the same call. Everyone hears everyone, and the person counts as one member. Needs ciris-server 0.7.2. |
 | `call_own_second_device` | | A person opens a call on one device and joins it on their other one, which did not ring. Needs ciris-server 0.7.2. |
@@ -202,7 +202,7 @@ chat and a call after each.
 
 ## The full list
 
-`ciris-harness server list` runs 47 scenarios, the ones CIRISServer checks a release with: 44 in lanes, two at a time
+`ciris-harness server list` runs 48 scenarios, the ones CIRISServer checks a release with: 45 in lanes, two at a time
 (`--lanes`, up to 4), then the three that measure rates, memory or CPU one at a time. `--only a,b` and `--skip c`
 choose, and only from those 47: a scenario with no "yes" above runs by its own name. `--wrap "CMD"` puts a command
 before each scenario, such as a build box's scheduler.

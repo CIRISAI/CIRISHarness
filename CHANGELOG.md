@@ -3,6 +3,23 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## 0.14.1 (2026-12-19)
+
+- **A call's frames socket is for one call** (#84, CIRISServer#1036). `Sock`, the scenarios' model of a client's
+  call socket, counted a socket usable until the connection itself failed. After a give-way (two people press call
+  at once; one node leaves its call and joins the other's) the node says `call_replaced`, `call_ended` and a Close
+  frame on the old socket, and a client opens a new one. The scenarios went on with the old socket, which on
+  ciris-server 0.7.3 still published into the replacing call and received or not by timing. `Sock` now records the
+  call it was opened for and is over at the node's last word; `_sock` gives the socket of the call the node is in
+  now. New scenarios: `both_press_again`, which joins the list `server list` runs (it passes on ciris-server 0.7.3
+  and later), and `stale_socket`, run by name (it needs ciris-server 0.7.4).
+
+- **The claim scenarios make their keyset the way a person does** (CIRISServer#1037). `claim_portable` and
+  `fed_claim_link` wrote two seed files and claimed with them. From ciris-server 0.7.3 a claim never makes a key
+  record, so such a keyset cannot claim, and both scenarios were red on every 0.7.3 run. They now create the keyset
+  with `ciris-server identity create --portable` (ciris-server 0.7.4), which writes the seeds and the key's first
+  record together; on a server without that option they write the two seeds as before.
+
 ## 0.14.0 (2026-12-19)
 
 - **Off CI, the names a driven run types are minted per run** (#85). Every local `run new_id` typed the owner label
