@@ -55,6 +55,21 @@ from ciris_harness import run_record as rr
 from ciris_harness import stills
 
 DEFAULT_TEXTS = {"username": "qaadmin", "password": "QaAdmin!2345", "label": "gate", "name": "gate"}
+#: The texts a first run that drives a node mints off CI when nothing gives them (minted_texts, CIRISHarness#85).
+MINTED_TEXTS = ("label", "name")
+
+
+def minted_texts(texts: dict, given=(), env: dict | None = None) -> dict:
+    """The owner's `label` and `name` a driven first run types: off CI, one value minted for the run
+    (`gate-<8 hex>`, card_reach.minted) in place of each default nobody gave (`given`: the command line's, the run
+    spec's, a replayed record's). On CI, and for a text given, nothing changes. Plans (`plan`, `--dry`) keep the
+    defaults, so a plan reads the same on every machine."""
+    from ciris_harness import card_reach  # noqa: PLC0415
+    todo = [k for k in MINTED_TEXTS if k not in given and texts.get(k) == DEFAULT_TEXTS[k]]
+    if not todo or card_reach.on_ci(env):
+        return {}
+    value = card_reach.minted(DEFAULT_TEXTS["label"], env)
+    return {k: value for k in todo}
 
 
 def _texts(args) -> dict:
@@ -202,6 +217,7 @@ def establish(drv, username: str, password: str, llm=None, log=print, out_dir: P
     strict = os.environ.get("CIRIS_CARD_STRICT", "1") != "0"
     out = out_dir or os.environ.get("CIRIS_FIRST_RUN_OUT") or None
     texts = {**DEFAULT_TEXTS, "username": username, "password": password}
+    texts.update(minted_texts(texts))
     record: dict = {"first_run": "card", "destination": dest, "mode": mode, "strict": strict, "ok": False,
                     "stage": "plan", "failure": None, "plan": None, "plan_lines": [], "report": None,
                     "node_url": None, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -553,6 +569,8 @@ def cmd_run(args) -> int:
         return 1
     given = _given_texts(args)
     texts.update({k: v for k, v in spec_texts.items() if k not in given})
+    if not args.dry:
+        texts.update(minted_texts(texts, given | set(spec_texts)))
     observed, said = None, fx.absent()
     if args.test_url and not args.dry:
         live = _screen(args.test_url)
@@ -810,6 +828,16 @@ def _dial_path(name: str) -> Path:
     return p
 
 
+def default_run(word: str, given: str | None, workers: bool, env: dict | None = None) -> str:
+    """`--run` of `dial run` and `scene run`: the one given; else `word` on CI or when workers on other processes
+    share it (they were started with their own `--run`, whose default is the word); else minted for the run
+    (card_reach.minted), so two local runs do not type one device name and one owner label (CIRISHarness#85)."""
+    from ciris_harness import card_reach  # noqa: PLC0415
+    if given:
+        return given
+    return word if workers else card_reach.minted(word, env)
+
+
 def cmd_dial(args) -> int:
     from ciris_harness import card_dial as cd  # noqa: PLC0415
     from ciris_harness import facts as fx  # noqa: PLC0415
@@ -839,8 +867,11 @@ def cmd_dial(args) -> int:
         return 0
     from ciris_harness import card_coordinator as cc  # noqa: PLC0415
     from ciris_harness import card_drive as dr  # noqa: PLC0415
+    args.run = default_run("dial", args.run, bool(args.rendezvous))
+    print(f"dial run: run id {args.run} (each device is qa-{args.run}-<platform>-<device>)")
     spec = _spec(args)
     rec = _recorder(args, "dial run")
+    rec.doc["run_id"] = args.run
     rec.provenance(j, path)
     _spec_record(rec, spec, args)
     rec.doc["plan"] = plan.as_dict()
@@ -1143,7 +1174,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--devices", help="devices.json: per device {test_url, node_url}, {remote: true} or {api, bindings}")
     p.add_argument("--rendezvous", help="the relay URL, a directory shared by processes on one machine, "
                                         "artifacts:<box> or github:<repo>#<issue>")
-    p.add_argument("--run", default="dial", help="the run id the workers were started with")
+    p.add_argument("--run", default=None, help="the run id: each device's name and owner label is "
+                   "qa-<run>-<platform>-<device>. Default: `dial` on CI or with --rendezvous (the workers' default); "
+                   "off CI with every device here, `dial-<8 hex>`, minted per run")
     p.add_argument("--token-env", help="the environment variable that holds the relay's token")
     p.add_argument("--lenient", action="store_true")
     p.add_argument("--json", action="store_true")

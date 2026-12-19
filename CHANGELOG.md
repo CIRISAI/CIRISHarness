@@ -3,6 +3,18 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- **Off CI, the names a driven run types are minted per run** (#85). Every local `run new_id` typed the owner label
+  `gate`, and every local `scene run` / `dial run` typed `qa-scene-…` / `qa-dial-…` (`--run` defaulted to the word),
+  so on macOS they shared one login-keychain item (`gate_blob_ecies_wrapper`), and a node built from another
+  executable hung at the keychain's prompt. Off CI (neither `CI` nor `GITHUB_ACTIONS` true), `run` on a live app
+  types `label` and `name` as `gate-<8 hex>` where the command line and the spec give none (recorded, so `replay`
+  types it again), the leg's `establish` does the same, and `scene run` / `dial run` default `--run` to
+  `scene-<8 hex>` / `dial-<8 hex>` unless workers on other processes share it (`--remote`, `--rendezvous`). Each
+  prints its run id, and the `dial run` record keeps it as `run_id`. Plans keep `gate`; on CI nothing changes.
+  docs/reference.md, "Names a local run types".
+
 ## 0.13.0 (2026-12-18)
 
 - **A journey crosses a card explored in parts (`csd:parts`)** (#73). `CardGraph` refused such a card ("a trace

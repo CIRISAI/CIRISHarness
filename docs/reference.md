@@ -283,6 +283,25 @@ counts a paced journey's holds from its cards without the shell's presses, becau
 `mesh` reads the `local` binary that `install` recorded in `<work>/installed.json` (or `HARNESS_SERVER_BIN`).
 `suite` (or `HARNESS_SUITE`) runs one mesh suite and the suites it `needs`, so one scenario does not also run a roll.
 
+### Names a local run types
+
+On macOS a node keeps the owner's wrapper key in the login keychain, named after the owner's label
+(`<label>_blob_ecies_wrapper`). The node's own `--key-id` does not change it: that names the node's key, not the
+owner's. Two local runs that type one label share one keychain item, and a node built from another executable stops
+at the keychain's prompt for an item it did not make. So, off CI (neither `CI` nor `GITHUB_ACTIONS` is true):
+
+- `ciris-harness run <destination>` on a live app types the owner's `label` and `name` as `gate-<8 hex>`, minted for
+  the run, wherever the command line and the run spec do not give them. The record keeps the value, so `replay`
+  types it again. `--text label=<yours> --text name=<yours>` chooses it. A plan (`plan`, `run --dry`) keeps the
+  default `gate`, so it reads the same everywhere.
+- `scene run` and `dial run` take `--run` as `scene-<8 hex>` / `dial-<8 hex>` when it is not given, so each device's
+  name and owner label (`qa-<run>-<platform>-<device>`) is the run's own. With workers on other processes (`scene run
+  --remote`, `dial run --rendezvous`) the default stays `scene` / `dial`, the id the workers were started with; give
+  both the same unique `--run` there.
+
+On CI nothing changes: a runner's keychain is new each time. Each minted name leaves one login-keychain item behind,
+and the engine does not remove it.
+
 ## What `resolve` imports of yours
 
 The `resolve` job runs with the harness and PyYAML installed, and nothing of the consumer's. It reads the manifest,

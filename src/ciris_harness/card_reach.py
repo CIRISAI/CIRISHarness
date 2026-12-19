@@ -51,13 +51,30 @@ MANNERS, because under `canonical` test devices join the real network:
 from __future__ import annotations
 
 import json
+import os
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from typing import Optional
 
 PROVIDERS = ("canonical", "local")
 #: The relay's ports under `local` (transport node; the facilitator answers on the same port over UDP, +1 observer).
 LOCAL_RELAY_PORT = 4900
+
+
+def on_ci(env: Optional[dict] = None) -> bool:
+    """Is this process on a CI runner (`CI` true, or `GITHUB_ACTIONS` true)? A runner's login keychain is new each
+    time, so a fixed name opens nothing an earlier run made; on a person's machine it does."""
+    env = os.environ if env is None else env
+    return str(env.get("CI", "")).strip().lower() in ("true", "1", "yes") or env.get("GITHUB_ACTIONS") == "true"
+
+
+def minted(word: str, env: Optional[dict] = None) -> str:
+    """`word` on CI; off CI, `<word>-<8 hex>`, a name no earlier run on this machine used (CIRISHarness#85). On
+    macOS the node keeps the owner's wrapper key in the login keychain under the owner's label, so two local runs
+    that type one label share one item, and a node built from another executable stops at the keychain's prompt for
+    an item it did not make. Each minted name still leaves its own item behind; nothing removes it."""
+    return word if on_ci(env) else f"{word}-{os.urandom(4).hex()}"
 
 
 def test_name(run: str, platform: str, device: str) -> str:
