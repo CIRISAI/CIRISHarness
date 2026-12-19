@@ -130,13 +130,30 @@ def _same_call(ctx: Ctx, tag: str, nodes: List[Node], room: str, within: float) 
         return None
 
 
+# What a node says last on a call's socket. After `call_replaced` the node
+# leaves that call and joins another of the room; `call_ended` is its last
+# word either way, and a Close frame follows.
+SOCKET_OVER = ("call_replaced", "call_ended", "call_full")
+
+
 class Sock:
     """A node's call frames socket held open as a client holds it for the
     whole call (closing it leaves the call), with a reader thread that
-    records frames by sender tag and the socket's JSON events."""
+    records frames by sender tag and the socket's JSON events.
+
+    A socket is for ONE call: the call the node was in when it was opened
+    (`call_id`). When the node says that call is over, gave way to another
+    (`call_replaced`) or closes the socket, this socket is `over`, and a
+    client opens a new one on the call the node is in now (the app's move,
+    CIRISClient `CallSession.startMove`). This class used to count a socket
+    as usable until the connection itself failed, so after a give-way the
+    scenarios went on with the socket of the call that gave way: it carried
+    media or not by timing (CIRISServer#1036)."""
 
     def __init__(self, n: Node, room: str) -> None:
         self.n, self.room = n, room
+        self.call_id = _cid(n, room)
+        self.over = False
         self.ws = WebSocket(n.url, f"/v1/chat/{room}/call/frames", n.token)
         self.tag = b"hx-" + n.name.encode() + b"-" + os.urandom(6).hex().encode()
         self.heard: Dict[bytes, int] = {}
@@ -169,6 +186,8 @@ class Sock:
                 if isinstance(ev, dict):
                     ev["_t"] = round(time.monotonic() - self.t0, 1)
                     self.events.append(ev)
+                    if ev.get("type") in SOCKET_OVER:
+                        self.over = True
 
     def frames_from(self, other: "Sock") -> int:
         return self.heard.get(other.tag, 0)
@@ -195,9 +214,10 @@ def _socks(ctx: Ctx) -> Dict[str, Sock]:
 
 
 def _sock(ctx: Ctx, n: Node, room: str) -> Optional[Sock]:
-    """The node's open call socket, opened now if it has none (or it died)."""
+    """The node's call socket for the call it is in NOW: the open one when it
+    was opened for that call and the node has not ended it, else a new one."""
     s = _socks(ctx).get(n.name)
-    if s and s.alive and s.room == room:
+    if s and s.alive and not s.over and s.room == room and s.call_id == _cid(n, room):
         return s
     if s:
         s.close()
