@@ -284,6 +284,10 @@ def plan(spec: dict, planner: Optional[Callable[[dict], object]] = None) -> Scen
             i = ends[-1]
         beats.append(cut(b, i))
         cursor = i + 1
+    from ciris_harness import stills  # noqa: PLC0415
+    bad = stills.plan_problems(spec, steps)
+    if bad:
+        raise SceneError(f"scene {spec.get('scene')}: " + "; ".join(bad))
     rest = steps[cursor:]
     beats.append(Beat(END, "end", None, None, rest[0].n if rest else None, rest[-1].n if rest else None, len(rest)))
     return ScenePlan(spec["scene"], dict(getattr(dp, "devices", {}) or {}), steps, beats, dict(spec.get("pace") or {}),

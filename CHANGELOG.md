@@ -3,6 +3,17 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- **A still after the node's answer to an act** (#82). `after:` naming an act takes the still after the first step
+  on it, a press or a confirm that does not settle, so the screen was taken before the node answered; such moments
+  kept a step number, which is another device's step under a plan of another length (CIRISClient run 50469585585:
+  "step 44 never ran on device b" on arm B). `after: {act: CSD-093.send, answered: true}` takes it after the first
+  settled answer on the still's device after the first step on that act, and `answer: join` narrows it to the answer
+  of one member. A scene whose plan has no such answer is refused before any node starts (`stills.plan_problems`,
+  through `scene.plan`), naming the answers that follow the act; in a run, an answer that never comes is a stills
+  `error` naming the form. Existing forms (a number, an act, `end`) are taken exactly as before.
+
 ## 0.13.0 (2026-12-18)
 
 - **A journey crosses a card explored in parts (`csd:parts`)** (#73). `CardGraph` refused such a card ("a trace

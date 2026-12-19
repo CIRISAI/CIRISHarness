@@ -409,3 +409,18 @@ def test_an_a_b_comparison_of_scenes_reports_each_arm_s_beats(tmp_path):
     doc = ab.compare(ab.discover(tmp_path / "records", tmp_path / "capture"), stills_wanted=False, lib=())
     b = doc["platforms"]["android"]["arms"]["b"]["destination"]
     assert b["name"] == "meet" and b["wall_seconds"] == 40 and b["beats"][0]["seconds"] == 5
+
+
+def test_a_still_after_an_answer_the_plan_never_gives_is_refused_before_the_run():
+    """CIRISHarness#82: a still named by the node's answer to an act is found in the plan, or the scene is refused,
+    by name, before any node starts."""
+    rows = PLAN[:2] + [cp.Step(3, "CSD-083", "answer", "answer room", member="room", settle=True, device="a")] + [
+        cp.Step(n + 1, s.card, s.kind, s.label, inst=s.inst, device=s.device) for n, s in enumerate(PLAN[2:], 3)]
+    ok = {**SPEC, "stills": [{"name": "opened", "device": "a",
+                              "after": {"act": "welcome_next", "answered": True, "answer": "room"}}]}
+    scene.plan(ok, planner(rows))
+    bad = {**SPEC, "stills": [{"name": "opened", "device": "a", "after": {"act": "apply", "answered": True}}]}
+    with pytest.raises(scene.SceneError, match=re.escape(
+            "scene meet: still opened: no settled answer follows act apply (step 5); the answers after it: none in "
+            "device a's plan")):
+        scene.plan(bad, planner(rows))

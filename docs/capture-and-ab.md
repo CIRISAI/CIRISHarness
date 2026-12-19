@@ -359,6 +359,21 @@ to it, where the screen has drawn what was read. Two arms whose plans differ in 
 where a numbered still would land on different ones. A step number still works, and `end` is still the device's last
 step.
 
+An act is taken after its first step: a press or a confirm, which does not settle, so the still is taken before the
+node answers. To take the screen that shows the node's answer to an act, name the answer:
+
+```yaml
+stills:
+  - {name: phone_match, device: b, after: {act: CSD-093.send, answered: true, answer: join}}
+  - {name: owner_approved, device: a, after: {act: CSD-094.device_approve, answered: true}}
+```
+
+The still is taken after the first step, on its own device and after the first step on `act`, that is a node's
+answer and that settles (the run checks the screen before it goes on). `answer:` narrows it to the answer of one
+read or write: above, the phone's `join` (the number and words drawn), not the `send` write's own answer, which does
+not settle. A scene whose plan has no such answer is refused by `scene plan` and by resolve, naming the answers that
+do follow the act. An answer that never comes in a run is an `error` of the stills, naming the form.
+
 ### A/B of a journey
 
 `ab compare` reads each arm's journey record in place of its first run, and gives per platform:

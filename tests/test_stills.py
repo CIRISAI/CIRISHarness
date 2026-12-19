@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -320,3 +321,82 @@ def test_an_unknown_host_part_is_still_refused_and_quiet_is_a_part():
     assert ports.register("h", quiet=lambda d, s: None).quiet is not None
     with pytest.raises(Exception, match=r"unknown part\(s\) \['quite'\]"):
         ports.register("h", quite=lambda d, s: None)
+
+
+# ─── after the node's answer to an act (CIRISHarness#82) ─────────────────────
+
+def _add_device(shorter: bool):
+    """The phone's and the owner's steps of CIRISClient's add-a-device scene (run 50469585585), as two arms: arm B
+    has one step fewer before each moment, so a step number lands on the other device's step there."""
+    from ciris_harness import card_plan as cp
+    rows = [("a", "press", "open", None, True)] + ([] if shorter else [("a", "press", "extra", None, True)]) + [
+        ("b", "answer", None, "join", True),        # the resting answer, before the act
+        ("b", "press", "send", None, False),
+        ("b", "answer", None, "send", False),       # the write's own answer: the screen still says "asking"
+        ("b", "answer", None, "join", True),        # kind=joined: the number and words are drawn
+        ("a", "poll", "device_poll", None, False),
+        ("a", "answer", None, "requests", True),    # phase=held, long before the approval
+        ("a", "confirm", "device_approve", None, False),
+        ("a", "answer", None, "requests", True),    # phase=confirmed
+        ("b", "press", "you_next", None, True)]
+    return [cp.Step(n, "CSD-093" if d == "b" else "CSD-094", k, f"{k} {i or m}", inst=i, member=m, settle=st,
+                    device=d) for n, (d, k, i, m, st) in enumerate(rows, 1)]
+
+
+ANSWERED = [stills.Moment("phone_match", "b", {"act": "CSD-093.send", "answered": True, "answer": "join"}),
+            stills.Moment("phone_answered", "b", {"act": "CSD-093.send", "answered": True}),
+            stills.Moment("owner_approved", "a", {"act": "CSD-094.device_approve", "answered": True})]
+
+
+def test_a_still_after_the_nodes_answer_lands_on_the_same_moment_in_both_arms(tmp_path):
+    for arm, shorter in (("A", False), ("B", True)):
+        steps = _add_device(shorter)
+        cam = stills.Camera(tmp_path / arm, ANSWERED, {"a": Shooter(), "b": Shooter()}, frames=1)
+        for s in steps:
+            cam.after_step(s)
+        by = {e["name"]: e for e in cam.finish()}
+        assert {e["status"] for e in by.values()} == {"pass"}, by
+        at = {name: next(s for s in steps if s.n == e["step"]) for name, e in by.items()}
+        assert (at["phone_match"].member, at["phone_match"].settle, at["phone_match"].device) == ("join", True, "b")
+        assert at["phone_answered"].n == at["phone_match"].n, "the write's own answer does not settle: not it"
+        assert at["owner_approved"].n == steps[-2].n, "the answer after the confirm, not the one before it"
+        assert by["phone_match"]["after"] == ANSWERED[0].after, "the manifest says how the moment was named"
+        for m in ANSWERED:
+            assert stills.answered_step(m.after, [s for s in steps if s.device == m.device]) == (by[m.name]["step"],
+                                                                                                "")
+
+
+def test_an_answer_that_never_comes_is_an_error_naming_it(tmp_path):
+    steps = _add_device(False)
+    wanted = [stills.Moment("x", "a", {"act": "CSD-094.device_approve", "answered": True, "answer": "join"}),
+              stills.Moment("y", "b", {"act": "CSD-093.approve", "answered": True})]
+    cam = stills.Camera(tmp_path, wanted, {"a": Shooter(), "b": Shooter()}, frames=1)
+    for s in steps:
+        cam.after_step(s)
+    by = {e["name"]: e for e in cam.finish()}
+    assert by["x"]["why"] == ("the node's settled answer to join after act CSD-094.device_approve never ran on "
+                              "device a")
+    assert by["y"]["why"] == "no step on act CSD-093.approve ran on device b"
+    spec = {"stills": [{"name": m.name, "device": m.device, "after": m.after} for m in wanted + ANSWERED]}
+    assert stills.plan_problems(spec, steps) == [
+        "still x: no settled answer to join follows act CSD-094.device_approve (step 9); the answers after it: "
+        "10 requests in device a's plan",
+        "still y: no step on act CSD-093.approve in device b's plan"]
+
+
+def test_the_answered_form_is_validated_by_name():
+    from ciris_harness import run_spec as rs
+    base = {"harness_run": 1, "scene": "s", "devices": {"b": {}}, "beats": [{"name": "x", "wait": 1}]}
+
+    def still(after):
+        return {**base, "stills": [{"name": "m", "device": "b", "after": after}]}
+    rs.validate(still({"act": "CSD-093.send", "answered": True, "answer": "join"}))
+    rs.validate(still({"act": "send", "answered": True}))
+    for after, want in [({"act": "CSD-093.send"}, "after.answered is `true`"),
+                        ({"act": "CSD-093.send", "answered": "yes"}, "after.answered is `true`"),
+                        ({"answered": True}, "after.act is an act"),
+                        ({"act": "Send!", "answered": True}, "after.act is an act"),
+                        ({"act": "send", "answered": True, "answer": "Join"}, "after.answer is the member answered"),
+                        ({"act": "send", "answered": True, "settle": True}, "not ['settle']")]:
+        with pytest.raises(rs.SpecError, match=re.escape(want)):
+            rs.validate(still(after))

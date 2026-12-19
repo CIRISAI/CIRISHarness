@@ -4,6 +4,8 @@ its step has run, and a manifest beside the run record lists every still with it
     # in the run spec (run_spec.py)
     stills:
       - {name: code_shown, device: a, after: 7, caption: "the code on her screen"}
+      - {name: sent, device: a, after: CSD-093.send}                   # after the first step on that act
+      - {name: match, device: a, after: {act: CSD-093.send, answered: true, answer: join}}  # the node's answer to it
       - {name: done, device: a}                      # after: end (the device's last step)
 
     ciris-harness run new_id --spec runs/stills.yaml --record out/run.json ...   # stills in out/run.stills/
@@ -32,6 +34,14 @@ catch is in docs/capture-and-ab.md.
 MASKS. A still may name up to MASK_MAX rectangles, `mask: [{x, y, w, h, why}]`, in fractions of the image. They are
 left out of every pixel figure (`pixel_difference`), the floor's and an A/B comparison's, and the manifest carries
 them so a page can show what was not compared.
+
+AFTER THE NODE'S ANSWER (CIRISHarness#82). An act names the first step on it: a press or a confirm, which does not
+settle, so a still named by it is taken before the node answers. `after: {act: X, answered: true}` names the moment
+the screen shows the node's answer to X instead: on the still's device, the first step after the first step on X
+that is a node's answer (`kind: answer`) and that settles (the run checks the screen before it goes on). `answer:
+<member>` narrows it to the answer of that read or write (`join`, not the `send` write's own answer). Like an act,
+it is taken at the same moment in two plans of different lengths. `answered_step` finds it in a plan, and
+`plan_problems` refuses a scene whose plan has no such answer, before any node starts (scene.plan).
 
 QUIET. A host may register a `quiet` part, `quiet(device, Screen) -> restore` (a callable, a context manager, or
 None): called before a still's frames and undone after them. It is where an app in test mode freezes its animations
@@ -68,7 +78,7 @@ NO_IMAGE_LIB = "no image library (Pillow) could be imported where the comparison
 class Moment:
     name: str
     device: str
-    after: object = "end"        # a step number, or "end"
+    after: object = "end"        # a step number, an act, {act, answered: true[, answer]}, or "end"
     caption: str = ""
     mask: tuple = ()             # rectangles left out of every pixel figure: {x, y, w, h, why}
 
@@ -85,6 +95,55 @@ def after_matches(after, step) -> bool:
     named = getattr(step, "inst", None) == act or (getattr(step, "kind", None) == "answer"
                                                    and getattr(step, "member", None) == act)
     return named and (not card or getattr(step, "card", None) == card)
+
+
+def answered_form(after) -> bool:
+    """Is `after` the form that names the node's answer to an act (`{act, answered: true[, answer]}`)?"""
+    return isinstance(after, dict)
+
+
+def is_answer(after: dict, step) -> bool:
+    """Is `step` the node's answer an answered form waits for: an answer (of the named member, when it names one)
+    that settles. Asked only of a step after the first step on the form's act, on the still's device."""
+    return (getattr(step, "kind", None) == "answer" and bool(getattr(step, "settle", False))
+            and (not after.get("answer") or getattr(step, "member", None) == after["answer"]))
+
+
+def describe(after) -> str:
+    """`after:` as a reason names it."""
+    if answered_form(after):
+        return (f"the node's settled answer{' to ' + after['answer'] if after.get('answer') else ''} after act "
+                f"{after['act']}")
+    return f"step {after}" if isinstance(after, int) else f"act {after}"
+
+
+def answered_step(after: dict, steps) -> tuple[Optional[int], str]:
+    """(the step number an answered form names in one device's steps, why None): the first settled answer (of the
+    member, when named) after the first step on the act."""
+    steps = list(steps)
+    acted = next((i for i, s in enumerate(steps) if after_matches(after["act"], s)), None)
+    if acted is None:
+        return None, f"no step on act {after['act']}"
+    hit = next((s for s in steps[acted + 1:] if is_answer(after, s)), None)
+    if hit is not None:
+        return hit.n, ""
+    seen = [f"{s.n} {getattr(s, 'member', None)}{'' if getattr(s, 'settle', False) else ' (does not settle)'}"
+            for s in steps[acted + 1:] if getattr(s, "kind", None) == "answer"]
+    return None, (f"no settled answer{' to ' + after['answer'] if after.get('answer') else ''} follows act "
+                  f"{after['act']} (step {steps[acted].n}); the answers after it: " + (", ".join(seen) or "none"))
+
+
+def plan_problems(spec: dict, steps, default: Optional[str] = None) -> list[str]:
+    """Each still named by the node's answer to an act whose device's plan has no such answer, by name. `default`
+    is the device of a step whose `device` is None (a single-device run)."""
+    out = []
+    for m in moments(spec):
+        if not answered_form(m.after):
+            continue
+        n, why = answered_step(m.after, [s for s in steps if (getattr(s, "device", None) or default) == m.device])
+        if n is None:
+            out.append(f"still {m.name}: {why} in device {m.device}'s plan")
+    return out
 
 
 def moments(spec: dict) -> list[Moment]:
@@ -199,6 +258,7 @@ class Camera:
         self.taken: list[dict] = []
         self.last: dict[str, int] = {}
         self._done: set = set()
+        self._acted: set = set()     # answered forms whose act has run: (name, device)
 
     def _capture(self, device: str, path: Path) -> tuple[str, str]:
         """(status, why) of one capture through the seam."""
@@ -304,7 +364,15 @@ class Camera:
             return
         self.last[device] = n
         for m in self.wanted:
-            if (m.name, m.device) not in self._done and m.device == device and after_matches(m.after, step):
+            key = (m.name, m.device)
+            if key in self._done or m.device != device:
+                continue
+            if answered_form(m.after):
+                if key in self._acted and is_answer(m.after, step):
+                    self.take(m, n)
+                elif after_matches(m.after["act"], step):
+                    self._acted.add(key)
+            elif after_matches(m.after, step):
                 self.take(m, n)
 
     def finish(self) -> list[dict]:
@@ -314,6 +382,9 @@ class Camera:
                 continue
             if m.after == "end" and m.device in self.last:
                 self.take(m, self.last[m.device])
+            elif answered_form(m.after):
+                self.skip(m, f"{describe(m.after)} never ran on device {m.device}" if (m.name, m.device) in
+                          self._acted else f"no step on act {m.after['act']} ran on device {m.device}")
             else:
                 self.skip(m, (f"step {m.after}" if isinstance(m.after, int) else f"no step on act {m.after}")
                           + f" never ran on device {m.device}" if m.after != "end"
