@@ -674,3 +674,16 @@ def test_the_larger_minimum_is_used_when_the_arms_state_different_ones_and_0_tur
               manifest_extra={"floor_minimum": 0.0, "floor_minimum_from": "spec"})
     doc, m = moments_of(tmp_path / "y")
     assert (m["digit"]["beyond_noise"], m["digit"]["floor_used"]) == (True, "measured"), "minimum 0: as before"
+
+
+def test_a_moment_whose_screen_had_not_settled_says_so(tmp_path):
+    write_arm(tmp_path, "linux", "a", stills={"done": "AAAA"}, second={"done": "BBBB"})
+    write_arm(tmp_path, "linux", "b", stills={"done": "AAAB"}, second={"done": "AAAB"})
+    m = tmp_path / "capture" / "harness-capture-linux-a" / "stills" / "manifest.json"
+    doc = json.loads(m.read_text(encoding="utf-8"))
+    doc["stills"][0]["settle"] = {"settled": False, "waited_s": 3.0, "reads": 13, "why": "the screen still changed"}
+    m.write_text(json.dumps(doc), encoding="utf-8")
+    doc, moments = moments_of(tmp_path)
+    assert moments["done"]["unsettled"] == ["a"] and moments["done"]["a"]["settled"] is False
+    text = ab.write(doc, tmp_path / "ab")[1].read_text(encoding="utf-8")
+    assert "(arm A: the screen had not settled when the still was taken)" in text

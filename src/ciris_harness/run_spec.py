@@ -13,6 +13,8 @@
     stills_floor: {frames: 2, interval_s: 0.4, minimum: 0.0025}   # the frames of each still (stills.py), and the
                                                         # least floor `ab compare` reads a difference against
     data_seeded: [clock, key_ids]                       # data the host gives fixed values in test mode (declared)
+    stills_settle: {interval_s: 0.25, within_s: 3}      # wait for two equal reads of the screen before a still
+    stills_status_bar: masked                           # a phone's status bar: masked (default), host (demo mode), none
     pace: {step_s: 1.5}                                 # held after each step of a filmed run (capture: clips)
     cycles:                                             # the app sent to the background and brought back (cycles.py)
       - {name: sleep_resume, kind: background, device: a, hold_s: 45, resume_within_s: 20,
@@ -58,6 +60,7 @@ KEYS = {
     "schedule": "check", "repeat": "admit", "seed": "admit", "content": "check", "media": "check",
     "pace": "check", "beats": "check", "capture": "check", "ab": "check", "outputs": "admit", "stills": "check",
     "stills_floor": "check", "cycles": "check", "data_seeded": "check",
+    "stills_settle": "check", "stills_status_bar": "check",
     "fixture_out": "check", "nat": "check", "joint": "check", "nodes_at_once": "check",
 }
 DEVICE_KEYS = {"platform", "destination", "answers", "of", "mode", "texts", "bindings", "media", "window", "person",
@@ -155,6 +158,7 @@ def validate(doc, where: str = "run spec") -> dict:
     _stills(where, doc.get("stills"), devices)
     _stills_floor(where, doc)
     _data_seeded(where, doc)
+    _stills_settle(where, doc)
     if "scene" in doc and "end_s" in (doc.get("pace") or {}) if isinstance(doc.get("pace"), dict) else False:
         raise SpecError(f"{where}: pace.end_s is a run's (held on the screen the person lands on, before the clip "
                         "stops); a scene ends on its last beat, held by beat_s")
@@ -336,6 +340,28 @@ def _tag_mask(where: str, m: dict) -> None:
     if not isinstance(m["tag"], str) or not MASK_TAG.match(m["tag"]) or m["tag"] == "*":
         raise SpecError(f"{where}: `tag` is a test tag, or a prefix of one ending in `*`, not {m['tag']!r}")
     _mask_why(where, m.get("why"))
+
+
+def _stills_settle(where: str, doc: dict) -> None:
+    """`stills_settle: {interval_s, within_s}` and `stills_status_bar` (stills.py)."""
+    from ciris_harness import stills as st  # noqa: PLC0415
+    if "stills_status_bar" in doc and doc["stills_status_bar"] not in st.STATUS_BAR_VALUES:
+        raise SpecError(f"{where}: `stills_status_bar` is one of {list(st.STATUS_BAR_VALUES)} (masked: the engine "
+                        f"masks it; host: the host's demo mode; none: compared as drawn), not "
+                        f"{doc['stills_status_bar']!r}")
+    if "stills_settle" not in doc:
+        return
+    v = doc["stills_settle"]
+    if not isinstance(v, dict) or set(v) - set(st.SETTLE_DEFAULT):
+        raise SpecError(f"{where}: `stills_settle` is {{interval_s, within_s}}, not {v!r}")
+    lo, hi = st.SETTLE_INTERVAL_RANGE
+    t = v.get("interval_s", st.SETTLE_DEFAULT["interval_s"])
+    if not _number(t) or not lo <= t <= hi:
+        raise SpecError(f"{where}: stills_settle.interval_s is seconds from {lo:g} to {hi:g}, not {t!r}")
+    w = v.get("within_s", st.SETTLE_DEFAULT["within_s"])
+    if not _number(w) or not 0 <= w <= st.SETTLE_WITHIN_MAX_S:
+        raise SpecError(f"{where}: stills_settle.within_s is seconds from 0 (do not wait) to "
+                        f"{st.SETTLE_WITHIN_MAX_S:g}, not {w!r}")
 
 
 def _data_seeded(where: str, doc: dict) -> None:

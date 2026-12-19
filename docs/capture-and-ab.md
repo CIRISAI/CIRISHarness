@@ -104,6 +104,41 @@ They do not catch:
 - a difference in data: a clock, a generated name, a list in another order. That does not move within one arm. It
   differs between the arms every time and reads as a change. Use a mask for it, or an A/A run to see it.
 
+### Settling before the frames
+
+A step returns when it has run, and the screen may still be moving. CIRISClient's `done` still, after the app's
+own act that leaves the start-up screen, caught it at "Ready" in one arm and "Verifying token" in the other, and
+the second frame was already the next screen (a floor of 1.0). So before a still's frames the camera reads the
+screen until two reads a short interval apart are the same file, or until a bound, and then takes the still:
+
+```yaml
+stills_settle: {interval_s: 0.25, within_s: 3}     # the default; within_s: 0 does not wait
+```
+
+The manifest's entry gains `settle`: `settled` (`true`, `false` at the bound, `null` when not asked or a read was
+not taken), `waited_s`, `reads` and `why`. A still is taken either way. One whose screen had not settled says so in
+`floor_why`: its floor measures a screen in motion, not noise. `ab compare` lists such arms in the moment's
+`unsettled`, and the page says it beside the figure. The reads are compared by their bytes, so a screen with a
+blinking caret does not settle until the bound unless the host's `quiet` part hides the caret.
+
+### A phone's status bar
+
+A phone's status bar draws a clock and icons, which differ whenever two arms are not in the same minute
+(CIRISClient's Android `done`, 0.015% of pixels: the clock alone). On a device whose platform is `android` or `ios`
+(the run spec's `platform`, else `HARNESS_PLATFORM` on a leg) each still gets a mask over the top of the image:
+3.5% of its height on Android (measured on CIRISClient's emulator stills), 7% on iOS (not measured; a simulator's
+status bar with a notch or an island is about 54 to 59 pt of 852).
+
+```yaml
+stills_status_bar: masked     # the default; host: the host's demo mode, none: compared as drawn
+```
+
+`host` says the host puts the status bar in demo mode itself, in its `quiet` part: on Android `settings put global
+sysui_demo_allowed 1` and the `com.android.systemui.demo` broadcasts (`clock -e hhmm 1200`, `notifications -e
+visible false`), on an iOS simulator `simctl status_bar <device> override --time 12:00`. The engine then masks
+nothing; it does not run those commands, and does not check that they ran. The manifest says which, per still
+(`status_bar`: `masked`, `host`, `none` or `no status bar`) and for the run.
+
 ### Masks
 
 A still may name rectangles to leave out of every pixel figure, the noise floor and the A/B difference alike:
