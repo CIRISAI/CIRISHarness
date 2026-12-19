@@ -50,6 +50,22 @@ against it as well as against the measured floor (ab.NOISE_RULE). The run spec's
 gives fixed values in test mode: `clock`, `key_ids`) is written into the manifest as declared, so a page tells a
 seeded run from one whose data differs every run. The engine does not check the claim.
 
+SETTLING (CIRISHarness#81). A step returns when it has run, and a still taken then can catch the screen leaving
+(CIRISClient's `done`: the start-up screen mid-way, its second frame already the next screen, a floor of 1.0). So
+before the frames the camera reads the screen until two reads `stills_settle.interval_s` apart are the same file
+(default 0.25 s), or until `within_s` (default 3 s; 0 turns it off), and then takes the still. The manifest's
+`settle` says whether the screen settled, how long it waited and how many reads it took. A still is taken either
+way; one whose screen had not settled says so in `floor_why`, because its floor measures a screen in motion, not
+noise. A Camera made without the run spec's settings does not wait (`settle_within_s=0`).
+
+THE STATUS BAR (CIRISHarness#81). A phone's status bar draws a clock and icons that differ whenever two runs are
+not in the same minute. On a device whose platform is `android` or `ios` (the run spec's `platform`, else
+`HARNESS_PLATFORM` on a leg) each still gets a mask over the top STATUS_BAR share of the image, by default
+(`stills_status_bar: masked`). `host` says the host puts the status bar in demo mode itself (its `quiet` part:
+`settings put global sysui_demo_allowed 1` and the `com.android.systemui.demo` broadcasts, or `simctl status_bar
+override`), so the engine masks nothing; `none` compares it as drawn. The manifest says which, per still
+(`status_bar`) and for the run.
+
 QUIET. A host may register a `quiet` part, `quiet(device, Screen) -> restore` (a callable, a context manager, or
 None): called before a still's frames and undone after them. It is where an app in test mode freezes its animations
 and hides its caret. The manifest's `quiet` is `absent` (no part), `applied`, `error` (with `quiet_why`; the still
@@ -80,6 +96,15 @@ FLOOR_INTERVAL_MAX_S = 2.0
 FLOOR_MINIMUM = 0.0025
 #: The members of `stills_floor`.
 FLOOR_KEYS = ("frames", "interval_s", "minimum")
+#: Before a still's frames: read the screen until two reads `interval_s` apart are equal, for at most `within_s`.
+SETTLE_DEFAULT = {"interval_s": 0.25, "within_s": 3.0}
+SETTLE_INTERVAL_RANGE = (0.05, 2.0)
+SETTLE_WITHIN_MAX_S = 30.0
+#: The share of the image's height a phone's status bar takes, masked on every still of such a device by default.
+#: Android: CIRISClient's emulator stills, y 0 to 0.035 (its docs/ux-baseline/noise.md). iOS: not measured; a
+#: simulator's status bar with a notch or island is about 54 to 59 pt of 852, so 0.07 covers it.
+STATUS_BAR = {"android": 0.035, "ios": 0.07}
+STATUS_BAR_VALUES = ("masked", "host", "none")
 #: A mask by test tag: `{tag, why}`; a tag ending in `*` is a prefix.
 TAG_MASK_KEYS = ("tag", "why")
 #: The most rectangles the tags of one still resolve to; past it the rest are not masked, and `mask_tags` says so.
@@ -134,11 +159,37 @@ def floor_minimum(spec: Optional[dict]) -> tuple[float, str]:
     return (float(given["minimum"]), "spec") if "minimum" in given else (FLOOR_MINIMUM, "default")
 
 
-def camera_settings(spec: Optional[dict]) -> dict:
-    """What a Camera takes from the run spec: the frames, the minimum floor, and the data it says is seeded."""
+def settle_settings(spec: Optional[dict]) -> dict:
+    """The run spec's `stills_settle` over the defaults: {interval_s, within_s}."""
+    return {**SETTLE_DEFAULT, **((spec or {}).get("stills_settle") or {})}
+
+
+def platforms(spec: Optional[dict], env: Optional[dict] = None) -> dict:
+    """device -> its platform: the run spec's `platform`, else the leg's (`HARNESS_PLATFORM`), else None."""
+    import os  # noqa: PLC0415
+    leg = ((os.environ if env is None else env).get("HARNESS_PLATFORM") or "").strip().lower() or None
+    return {d: (b or {}).get("platform") or leg for d, b in ((spec or {}).get("devices") or {}).items()}
+
+
+def camera_settings(spec: Optional[dict], env: Optional[dict] = None) -> dict:
+    """What a Camera takes from the run spec: the frames, the minimum floor, the data it says is seeded, how long
+    to wait for the screen to settle, and each device's platform and what to do with a phone's status bar."""
     minimum, source = floor_minimum(spec)
+    settle = settle_settings(spec)
     return {**floor_settings(spec), "minimum": minimum, "minimum_from": source,
-            "seeded": list((spec or {}).get("data_seeded") or [])}
+            "seeded": list((spec or {}).get("data_seeded") or []),
+            "settle_interval_s": settle["interval_s"], "settle_within_s": settle["within_s"],
+            "platforms": platforms(spec, env), "status_bar": (spec or {}).get("stills_status_bar", "masked")}
+
+
+def status_bar_mask(platform: Optional[str], setting: str) -> tuple[list, str]:
+    """(the masks a still of a device on `platform` gets for its status bar, the manifest's `status_bar`)."""
+    if platform not in STATUS_BAR:
+        return [], "no status bar"
+    if setting != "masked":
+        return [], setting
+    return [{"x": 0, "y": 0, "w": 1, "h": STATUS_BAR[platform], "status_bar": platform,
+             "why": f"the {platform} status bar (masked by default: its clock and icons change between runs)"}], setting
 
 
 # ─── pixel figures: the share of pixels that differ, outside the masks ───────
@@ -300,13 +351,17 @@ class Camera:
                  frames: int = FLOOR_DEFAULT["frames"], interval_s: float = FLOOR_DEFAULT["interval_s"],
                  quiet: Optional[Callable] = None, sleep: Callable = time.sleep, lib=None,
                  minimum: float = FLOOR_MINIMUM, minimum_from: str = "default", seeded=(),
-                 locate: Optional[Callable] = None):
+                 locate: Optional[Callable] = None, settle_interval_s: float = SETTLE_DEFAULT["interval_s"],
+                 settle_within_s: float = 0.0, platforms: Optional[dict] = None, status_bar: str = "masked",
+                 clock: Callable = time.monotonic):
         self.out, self.wanted, self.screens, self.default = Path(out_dir), list(wanted), dict(screens), default
         self.display_names = display_names or {}
         self._still, self._quiet, self._sleep, self._lib = still, quiet, sleep, lib
         self.frames, self.interval_s = int(frames), float(interval_s)
         self.minimum, self.minimum_from, self.seeded = float(minimum), minimum_from, list(seeded or ())
-        self._locate = locate
+        self._locate, self._clock = locate, clock
+        self.settle_interval_s, self.settle_within_s = float(settle_interval_s), float(settle_within_s)
+        self.platforms, self.status_bar = dict(platforms or {}), status_bar
         self.taken: list[dict] = []
         self.last: dict[str, int] = {}
         self._done: set = set()
@@ -361,7 +416,8 @@ class Camera:
     def _masks(self, m: Moment, path: Path) -> tuple[list, list]:
         """(the still's masks as rectangles, `mask_tags`): the spec's rectangles as they are, and each tag resolved
         on this still (locate_tag)."""
-        rects = [dict(x) for x in m.mask if "tag" not in x]
+        rects = status_bar_mask(self.platforms.get(m.device), self.status_bar)[0]
+        rects += [dict(x) for x in m.mask if "tag" not in x]
         tags = [x for x in m.mask if "tag" in x]
         if not tags:
             return rects, []
@@ -375,6 +431,33 @@ class Camera:
             rects += [{**b, "why": t["why"], "tag": t["tag"]} for b in kept]
             report.append({"tag": t["tag"], "why": t["why"], "how": how, "found": len(kept), "why_none": why})
         return rects, report
+
+    def _settle(self, device: str, path: Path) -> dict:
+        """Read the screen until two reads `settle_interval_s` apart are the same file, or `settle_within_s` has
+        passed: the manifest's `settle`. Never fails a still: a read that is not taken is written down."""
+        within = self.settle_within_s
+        if within <= 0:
+            return {"settled": None, "waited_s": 0.0, "reads": 0, "why": "not asked (stills_settle.within_s: 0)"}
+        probe = path.with_name(f"{device}.settle.png")
+        start, reads, last = self._clock(), 0, None
+        try:
+            while True:
+                status, why = self._capture(device, probe)
+                reads += 1
+                waited = round(self._clock() - start, 3)
+                if status != "pass":
+                    return {"settled": None, "waited_s": waited, "reads": reads,
+                            "why": f"read {reads} of the screen was not taken: {status} ({why})"}
+                digest = hashlib.sha256(probe.read_bytes()).hexdigest()
+                if digest == last:
+                    return {"settled": True, "waited_s": waited, "reads": reads, "why": ""}
+                if waited >= within:
+                    return {"settled": False, "waited_s": waited, "reads": reads,
+                            "why": f"the screen still changed after {within:g} s"}
+                last = digest
+                self._sleep(self.settle_interval_s)
+        finally:
+            probe.unlink(missing_ok=True)
 
     def _later_frames(self, m: Moment, path: Path) -> tuple[list, str]:
         """(the frames after the still, each {path, sha256}; why there are none). All of them or none: a floor
@@ -400,7 +483,9 @@ class Camera:
         path.parent.mkdir(parents=True, exist_ok=True)
         quiet, quiet_why, undo = self._quieten(m.device)
         mask, mask_tags = [dict(x) for x in m.mask if "tag" not in x], []
+        settle = None
         try:
+            settle = self._settle(m.device, path)
             status, why = self._capture(m.device, path)
             if status == "pass":
                 mask, mask_tags = self._masks(m, path)
@@ -419,11 +504,17 @@ class Camera:
                  "quiet": quiet, "quiet_why": quiet_why}
         if mask_tags:
             entry["mask_tags"] = mask_tags
+        entry["settle"] = settle
+        entry["status_bar"] = status_bar_mask(self.platforms.get(m.device), self.status_bar)[1]
         if frames:
             entry["floor"], entry["floor_why"] = floor_of(entry, self.out, self._lib)
             if entry["floor"] is None and entry["floor_why"] == NO_IMAGE_LIB:
                 entry["floor_why"] = ("the frames differ, and no image library (Pillow) could be imported where the "
                                       "still was taken; `ab compare` and `capture sheet` compute it where one is")
+            if (settle or {}).get("settled") is False and entry["floor"] != 0:
+                entry["floor_why"] = (f"the screen had not settled ({settle['why']}): the floor measures a screen "
+                                      "in motion, not noise" + (f"; {entry['floor_why']}" if entry["floor_why"]
+                                                                else ""))
         if m.device in self.display_names:
             entry["display_name"] = self.display_names[m.device]
         self.taken.append(entry)
@@ -468,7 +559,9 @@ class Camera:
         self.out.mkdir(parents=True, exist_ok=True)
         doc = {"run": run, "record_sha256": record_sha256, "stills": self.taken,
                "status": worst([s["status"] for s in self.taken]), "floor_minimum": self.minimum,
-               "floor_minimum_from": self.minimum_from, "data_seeded": self.seeded}
+               "floor_minimum_from": self.minimum_from, "data_seeded": self.seeded,
+               "status_bar": self.status_bar, "settle": {"interval_s": self.settle_interval_s,
+                                                         "within_s": self.settle_within_s}}
         p = self.out / MANIFEST
         p.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         return p

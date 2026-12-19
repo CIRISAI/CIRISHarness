@@ -20,6 +20,17 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 - **`data_seeded`** (#83): a run spec's list of the data the host gives fixed values in test mode (`clock`,
   `key_ids`), carried into the stills manifest and the comparison page as declared.
 
+- **A still waits for the screen to settle** (#81). A still was taken when its step returned, so one after a step
+  that leaves the screen caught it mid-transition (CIRISClient's `done`: different phases in each arm, a floor of
+  1.0). Before the frames the camera now reads the screen until two reads `stills_settle.interval_s` apart are the
+  same file (default 0.25 s), for at most `within_s` (default 3 s; 0 turns it off), and records `settle` (settled,
+  seconds waited, reads). A still is taken either way; one whose screen had not settled says so in `floor_why`, and
+  `ab compare` names the arm in the moment's `unsettled` and on the page.
+- **A phone's status bar is masked by default** (#81). On an `android` or `ios` device (the spec's `platform`, else
+  `HARNESS_PLATFORM`) every still masks the top 3.5% (Android, measured) or 7% (iOS, not measured) of the image,
+  where the clock and icons differ between arms. `stills_status_bar: host` says the host's `quiet` part puts the
+  status bar in demo mode instead; `none` compares it. The manifest says which, per still and for the run.
+
 ## 0.13.0 (2026-12-18)
 
 - **A journey crosses a card explored in parts (`csd:parts`)** (#73). `CardGraph` refused such a card ("a trace

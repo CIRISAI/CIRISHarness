@@ -411,7 +411,9 @@ def compare_platform(platform: str, by_arm: dict, stills_wanted: bool, lib=None)
                         "caption": (s or {}).get("caption", ""), "step": (s or {}).get("step"),
                         "file": str(by_arm[arm]["capture"] / "stills" / s["path"]) if ok else None,
                         "frames": 1 + len(s.get("frames") or []) if ok else 0,
-                        "quiet": (s or {}).get("quiet"), "quiet_why": (s or {}).get("quiet_why", "")}
+                        "quiet": (s or {}).get("quiet"), "quiet_why": (s or {}).get("quiet_why", ""),
+                        "settled": ((s or {}).get("settle") or {}).get("settled"),
+                        "status_bar": (s or {}).get("status_bar")}
             # the floor is computed here, where the image library is, over the moment's masks from both arms
             row[arm]["floor"], row[arm]["floor_why"] = (
                 st.floor_of({**s, "mask": row["mask"]}, by_arm[arm]["capture"] / "stills", lib) if ok
@@ -435,6 +437,7 @@ def compare_platform(platform: str, by_arm: dict, stills_wanted: bool, lib=None)
             row["why"] = why
             row["beyond_noise"] = beyond_noise(row["pixel_diff"], row["floor"], noise["minimum"])
         row["minimum"], row["floor_used"] = noise["minimum"], floor_used(row["floor"], noise["minimum"])
+        row["unsettled"] = [x for x in ARMS if row[x]["settled"] is False]
         moments.append(row)
     verdict = worst([arms_out[x]["verdict"] for x in ARMS] + (["error"] if problems else []))
     ca, cb = (_plan_counts(by_arm[x].get("first_run")) if x in by_arm else {} for x in ARMS)
@@ -532,7 +535,17 @@ def mask_list(mask) -> str:
 
 
 def moment_tag(m: dict) -> str:
-    """What a moment's heading says: identical, a difference read against the noise floor, or why there is none."""
+    """What a moment's heading says: identical, a difference read against the noise floor, or why there is none;
+    and which arm's screen had not settled when its still was taken."""
+    tag = _moment_tag(m)
+    late = m.get("unsettled") or []
+    if late:
+        tag += (f' <span class="differ">(arm {" and ".join(x.upper() for x in late)}: the screen had not settled '
+                "when the still was taken)</span>")
+    return tag
+
+
+def _moment_tag(m: dict) -> str:
     if m["differ"] is None:
         return f'<span class="error">{_e(m["why"])}</span>'
     if not m["differ"]:

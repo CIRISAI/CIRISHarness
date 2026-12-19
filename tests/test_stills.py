@@ -402,8 +402,8 @@ def test_the_host_s_locate_part_places_a_tag_when_it_registers_one(tmp_path):
 def test_the_manifest_states_the_minimum_floor_and_the_data_seeded(tmp_path):
     spec = {"stills_floor": {"frames": 1, "minimum": 0.001}, "data_seeded": ["clock", "key_ids"]}
     got = stills.camera_settings(spec)
-    assert got == {"frames": 1, "interval_s": 0.4, "minimum": 0.001, "minimum_from": "spec",
-                   "seeded": ["clock", "key_ids"]}
+    assert {k: got[k] for k in ("frames", "interval_s", "minimum", "minimum_from", "seeded")} == {
+        "frames": 1, "interval_s": 0.4, "minimum": 0.001, "minimum_from": "spec", "seeded": ["clock", "key_ids"]}
     assert stills.floor_settings(spec) == {"frames": 1, "interval_s": 0.4}, "the frames alone, as before"
     assert stills.camera_settings({})["minimum"] == stills.FLOOR_MINIMUM == 0.0025
     cam = stills.Camera(tmp_path, [], {}, **got)
@@ -431,5 +431,90 @@ def test_masks_by_tag_the_minimum_and_data_seeded_are_validated_by_name():
                       ({**base, "data_seeded": "clock"}, "`data_seeded` is a list"),
                       ({**base, "data_seeded": ["Clock"]}, "`data_seeded` is a list"),
                       ({**base, "data_seeded": ["clock", "clock"]}, "`data_seeded` is a list")]:
+        with pytest.raises(rs.SpecError, match=re.escape(want)):
+            rs.validate(doc)
+
+
+# ─── settling, and a phone's status bar (CIRISHarness#81) ────────────────────
+
+class Clock:
+    """A monotonic clock that the camera's sleep moves."""
+
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def test_a_still_waits_for_two_equal_reads_of_the_screen_before_its_frames(tmp_path):
+    # The start-up screen leaving: three different screens, then the screen the person lands on.
+    clock, log = Clock(), []
+    screen = Frames("ready 1.0s", "verifying 2.0s", "contacts", "contacts", "contacts", log=log)
+    cam = stills.Camera(tmp_path, [stills.Moment("done", "x", 1)], {"x": screen}, default="x", lib=FakePil.lib,
+                        sleep=clock.sleep, clock=clock, settle_within_s=3.0, settle_interval_s=0.25)
+    cam.after_step(step(1))
+    e = cam.taken[0]
+    assert e["settle"] == {"settled": True, "waited_s": 0.75, "reads": 4, "why": ""}
+    assert open(tmp_path / e["path"], "rb").read() == png("contacts"), "the still is the screen it settled on"
+    assert e["floor"] == 0.0 and e["floor_why"] == "", "both frames of a settled screen"
+    assert not list(tmp_path.rglob("*.settle.png")), "the reads are not kept"
+
+
+def test_a_screen_that_never_settles_is_taken_at_the_bound_and_says_its_floor_is_motion(tmp_path):
+    clock = Clock()
+    screen = Frames(*[f"frame {i}" for i in range(40)])
+    cam = stills.Camera(tmp_path, [stills.Moment("s", "x", 1)], {"x": screen}, default="x", lib=FakePil.lib,
+                        sleep=clock.sleep, clock=clock, settle_within_s=1.0, settle_interval_s=0.25)
+    cam.after_step(step(1))
+    e = cam.taken[0]
+    assert e["status"] == "pass" and e["settle"]["settled"] is False and e["settle"]["waited_s"] == 1.0
+    assert e["settle"]["why"] == "the screen still changed after 1 s"
+    assert e["floor"] > 0 and e["floor_why"].startswith("the screen had not settled (the screen still changed "
+                                                           "after 1 s): the floor measures a screen in motion")
+
+
+def test_a_camera_without_the_spec_s_settings_does_not_wait(tmp_path):
+    screen = Shooter()
+    cam = stills.Camera(tmp_path, [stills.Moment("s", "x", 1)], {"x": screen}, default="x", interval_s=0)
+    cam.after_step(step(1))
+    assert cam.taken[0]["settle"]["settled"] is None and len(screen.paths) == 2, "the still and its frame, no reads"
+    assert stills.camera_settings({})["settle_within_s"] == 3.0, "a run waits by default"
+    assert stills.camera_settings({"stills_settle": {"within_s": 0}})["settle_within_s"] == 0
+
+
+def test_a_phone_s_status_bar_is_masked_by_default_and_the_manifest_says_so(tmp_path):
+    spec = {"devices": {"p": {"platform": "android"}, "i": {"platform": "ios"}, "d": {"platform": "linux"},
+                        "leg": {}}}
+    got = stills.camera_settings(spec, env={"HARNESS_PLATFORM": "android"})
+    assert got["platforms"] == {"p": "android", "i": "ios", "d": "linux", "leg": "android"}, "a leg's own platform"
+    assert got["status_bar"] == "masked"
+    shots = {d: Shooter() for d in spec["devices"]}
+    cam = stills.Camera(tmp_path, [stills.Moment("s", d, 1) for d in shots], shots, frames=1,
+                        **{k: got[k] for k in ("platforms", "status_bar")})
+    for d in shots:
+        cam.after_step(step(1, d))
+    by = {e["device"]: e for e in cam.taken}
+    assert by["p"]["mask"][0]["h"] == stills.STATUS_BAR["android"] == 0.035 and by["p"]["status_bar"] == "masked"
+    assert by["i"]["mask"][0]["h"] == 0.07 and "the ios status bar" in by["i"]["mask"][0]["why"]
+    assert (by["d"]["mask"], by["d"]["status_bar"]) == ([], "no status bar")
+    assert json.loads(cam.write_manifest().read_text(encoding="utf-8"))["status_bar"] == "masked"
+    cam = stills.Camera(tmp_path / "h", [stills.Moment("s", "p", 1)], {"p": Shooter()}, frames=1,
+                        platforms={"p": "android"}, status_bar="host")
+    cam.after_step(step(1, "p"))
+    assert (cam.taken[0]["mask"], cam.taken[0]["status_bar"]) == ([], "host"), "the host's demo mode: no mask"
+
+
+def test_settle_and_the_status_bar_are_validated_by_name():
+    from ciris_harness import run_spec as rs
+    base = {"harness_run": 1, "run": "r"}
+    rs.validate({**base, "stills_settle": {"interval_s": 0.1, "within_s": 0}, "stills_status_bar": "host"})
+    for doc, want in [({**base, "stills_status_bar": "demo"}, "`stills_status_bar` is one of"),
+                      ({**base, "stills_settle": {"wait": 1}}, "`stills_settle` is {interval_s, within_s}"),
+                      ({**base, "stills_settle": {"interval_s": 0}}, "stills_settle.interval_s is seconds"),
+                      ({**base, "stills_settle": {"within_s": 31}}, "stills_settle.within_s is seconds")]:
         with pytest.raises(rs.SpecError, match=re.escape(want)):
             rs.validate(doc)
