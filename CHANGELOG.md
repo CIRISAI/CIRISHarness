@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.14.0 (2026-12-19)
 
 - **Off CI, the names a driven run types are minted per run** (#85). Every local `run new_id` typed the owner label
   `gate`, and every local `scene run` / `dial run` typed `qa-scene-…` / `qa-dial-…` (`--run` defaulted to the word),
