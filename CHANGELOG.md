@@ -15,6 +15,15 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   prints its run id, and the `dial run` record keeps it as `run_id`. Plans keep `gate`; on CI nothing changes.
   docs/reference.md, "Names a local run types".
 
+- **A still after the node's answer to an act** (#82). `after:` naming an act takes the still after the first step
+  on it, a press or a confirm that does not settle, so the screen was taken before the node answered; such moments
+  kept a step number, which is another device's step under a plan of another length (CIRISClient run 50469585585:
+  "step 44 never ran on device b" on arm B). `after: {act: CSD-093.send, answered: true}` takes it after the first
+  settled answer on the still's device after the first step on that act, and `answer: join` narrows it to the answer
+  of one member. A scene whose plan has no such answer is refused before any node starts (`stills.plan_problems`,
+  through `scene.plan`), naming the answers that follow the act; in a run, an answer that never comes is a stills
+  `error` naming the form. Existing forms (a number, an act, `end`) are taken exactly as before.
+
 - **`ab compare` reads a difference against a minimum floor** (#83). On a settled screen a still's floor is 0, so
   `beyond_noise` was true for one changed digit (CIRISClient's A/A pairs: 12 of 14 moments). `stills_floor.minimum`
   (a share of pixels, default 0.0025, from those pairs; `0` reads as before) is stated in the stills manifest
