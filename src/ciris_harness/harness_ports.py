@@ -109,6 +109,10 @@ class Host:
     #: (device, Screen) -> restore (a callable, a context manager, or None): called before a still's frames and
     #: undone after them; where an app in test mode freezes its animations and hides its caret (stills.py)
     quiet: Optional[Callable[[str, Any], Any]] = None
+    #: (device, Screen, tag) -> [{x, y, w, h}] in fractions of the still: where the elements a mask names by test
+    #: tag are drawn (a tag ending in `*` is a prefix). Without it, the elements' own x, y, width and height in the
+    #: still's pixels (stills.locate_tag)
+    locate: Optional[Callable[[str, Any, str], Any]] = None
     #: platform name -> a platform_leg.PlatformHost (the platform job's bring-up, H11)
     platform: Optional[Callable[[str], Any]] = None
     #: (device, Screen, name) -> bool: the app shows `name` for this device (test mode); capture.apply_display_names
@@ -154,7 +158,7 @@ def register(name: str, **parts) -> Host:
     """A host's adapters module calls this once. Unknown parts are refused by name."""
     global _HOST
     unknown = set(parts) - {"screen", "navigator", "failure", "node_reader", "still", "platform", "display_name",
-                            "record", "quiet", "lifecycle", "facts", "shell", "seed"}
+                            "record", "quiet", "locate", "lifecycle", "facts", "shell", "seed"}
     if unknown:
         raise hc.HarnessError(f"harness_ports.register: unknown part(s) {sorted(unknown)}")
     _HOST = Host(name=name, **parts)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -320,3 +321,115 @@ def test_an_unknown_host_part_is_still_refused_and_quiet_is_a_part():
     assert ports.register("h", quiet=lambda d, s: None).quiet is not None
     with pytest.raises(Exception, match=r"unknown part\(s\) \['quite'\]"):
         ports.register("h", quite=lambda d, s: None)
+
+
+# ─── masks by test tag, the minimum floor and seeded data (CIRISHarness#83) ──
+
+def real_png(width, height):
+    """The bytes of a PNG header with this size (enough for stills.png_size)."""
+    return (b"\x89PNG\r\n\x1a\n" + (13).to_bytes(4, "big") + b"IHDR" + width.to_bytes(4, "big")
+            + height.to_bytes(4, "big") + b"\x08\x06\x00\x00\x00")
+
+
+class Tree:
+    """A Screen that draws `elements` (test_tag, x, y, width, height in pixels, or no bounds) on a 200 x 100 still."""
+
+    def __init__(self, *elements):
+        self.elements, self.reads = elements, 0
+
+    def tree(self):
+        self.reads += 1
+        return [SimpleNamespace(test_tag=e[0], **dict(zip(("x", "y", "width", "height"), e[1:]))) for e in
+                self.elements]
+
+    def screenshot(self, path):
+        open(path, "wb").write(real_png(200, 100))
+        return True
+
+
+def test_a_mask_by_tag_masks_each_element_drawn_with_it_on_that_still(tmp_path):
+    screen = Tree(("message_time_1", 20, 10, 40, 10), ("message_time_2", 20, 60, 40, 10), ("key_id", 0, 0, 200, 5),
+                  ("person_name", 100, 0, 50, 50))
+    m = stills.Moment("chat", "x", 1, mask=({"tag": "message_time_*", "why": "each message's timestamp"},
+                                            {"tag": "key_id", "why": "the key id this run minted"},
+                                            {"tag": "absent", "why": "not drawn here"},
+                                            {"x": 0, "y": 0, "w": 1, "h": 0.03, "why": "the status bar"}))
+    cam = stills.Camera(tmp_path, [m], {"x": screen}, default="x", frames=1)
+    cam.after_step(step(1))
+    e = cam.taken[0]
+    assert e["mask"] == [{"x": 0, "y": 0, "w": 1, "h": 0.03, "why": "the status bar"},
+                         {"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.1, "why": "each message's timestamp",
+                          "tag": "message_time_*"},
+                         {"x": 0.1, "y": 0.6, "w": 0.2, "h": 0.1, "why": "each message's timestamp",
+                          "tag": "message_time_*"},
+                         {"x": 0.0, "y": 0.0, "w": 1.0, "h": 0.05, "why": "the key id this run minted",
+                          "tag": "key_id"}]
+    assert [(t["tag"], t["how"], t["found"], t["why_none"]) for t in e["mask_tags"]] == [
+        ("message_time_*", "tree", 2, ""), ("key_id", "tree", 1, ""),
+        ("absent", "tree", 0, "no element with that tag was drawn")]
+    assert e["status"] == "pass" and screen.reads == 3
+
+
+def test_a_tag_the_screen_cannot_place_masks_nothing_and_says_why(tmp_path):
+    class Bare(Tree):
+        def tree(self):
+            return [SimpleNamespace(test_tag="key_id")]
+
+    class Broken(Tree):
+        def tree(self):
+            raise ConnectionError("gone")
+    for screen, why in ((Bare(), "1 element(s) with that tag, and none carries x, y, width and height"),
+                        (Broken(), "ConnectionError: gone")):
+        cam = stills.Camera(tmp_path, [stills.Moment("s", "x", 1, mask=({"tag": "key_id", "why": "k"},))],
+                            {"x": screen}, default="x", frames=1)
+        cam.after_step(step(1))
+        e = cam.taken[0]
+        assert (e["status"], e["mask"], e["mask_tags"][0]["why_none"]) == ("pass", [], why), "the still is taken"
+
+
+def test_the_host_s_locate_part_places_a_tag_when_it_registers_one(tmp_path):
+    asked = []
+    ports.register("h", locate=lambda device, screen, tag: (asked.append((device, tag)),
+                                                             [{"x": 0.5, "y": 0.5, "w": 0.9, "h": 0.1}])[1])
+    cam = stills.Camera(tmp_path, [stills.Moment("s", "x", 1, mask=({"tag": "key_id", "why": "k"},))],
+                        {"x": Tree()}, default="x", frames=1)
+    cam.after_step(step(1))
+    e = cam.taken[0]
+    assert asked == [("x", "key_id")] and e["mask_tags"][0]["how"] == "host"
+    assert e["mask"] == [{"x": 0.5, "y": 0.5, "w": 0.5, "h": 0.1, "why": "k", "tag": "key_id"}], "clipped to the still"
+
+
+def test_the_manifest_states_the_minimum_floor_and_the_data_seeded(tmp_path):
+    spec = {"stills_floor": {"frames": 1, "minimum": 0.001}, "data_seeded": ["clock", "key_ids"]}
+    got = stills.camera_settings(spec)
+    assert got == {"frames": 1, "interval_s": 0.4, "minimum": 0.001, "minimum_from": "spec",
+                   "seeded": ["clock", "key_ids"]}
+    assert stills.floor_settings(spec) == {"frames": 1, "interval_s": 0.4}, "the frames alone, as before"
+    assert stills.camera_settings({})["minimum"] == stills.FLOOR_MINIMUM == 0.0025
+    cam = stills.Camera(tmp_path, [], {}, **got)
+    doc = json.loads(cam.write_manifest().read_text(encoding="utf-8"))
+    assert (doc["floor_minimum"], doc["floor_minimum_from"], doc["data_seeded"]) == (0.001, "spec",
+                                                                                    ["clock", "key_ids"])
+    doc = json.loads(stills.Camera(tmp_path / "d", [], {}).write_manifest().read_text(encoding="utf-8"))
+    assert (doc["floor_minimum"], doc["floor_minimum_from"], doc["data_seeded"]) == (0.0025, "default", [])
+
+
+def test_masks_by_tag_the_minimum_and_data_seeded_are_validated_by_name():
+    from ciris_harness import run_spec as rs
+    base = {"harness_run": 1, "run": "r", "devices": {"a": {}}}
+
+    def with_mask(m):
+        return {**base, "stills": [{"name": "s", "device": "a", "mask": [m]}]}
+    rs.validate(with_mask({"tag": "message_time_*", "why": "timestamps"}))
+    rs.validate({**base, "stills_floor": {"minimum": 0}, "data_seeded": ["clock", "key_ids"]})
+    for doc, want in [(with_mask({"tag": "*", "why": "w"}), "`tag` is a test tag"),
+                      (with_mask({"tag": "a b", "why": "w"}), "`tag` is a test tag"),
+                      (with_mask({"tag": "k"}), "`why` says what is masked"),
+                      (with_mask({"tag": "k", "why": "w", "x": 0}), "unknown member(s) ['x']; a mask by tag has"),
+                      ({**base, "stills_floor": {"minimum": 1}}, "stills_floor.minimum is a share of pixels"),
+                      ({**base, "stills_floor": {"minimum": -0.1}}, "stills_floor.minimum is a share of pixels"),
+                      ({**base, "data_seeded": "clock"}, "`data_seeded` is a list"),
+                      ({**base, "data_seeded": ["Clock"]}, "`data_seeded` is a list"),
+                      ({**base, "data_seeded": ["clock", "clock"]}, "`data_seeded` is a list")]:
+        with pytest.raises(rs.SpecError, match=re.escape(want)):
+            rs.validate(doc)

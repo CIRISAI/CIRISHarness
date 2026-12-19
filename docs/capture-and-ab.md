@@ -64,12 +64,18 @@ as `<moment>/<device>.frame2.png`. The share of pixels by which the second frame
 still's **noise floor**: what moved on that screen with nothing changed.
 
 ```yaml
-stills_floor: {frames: 2, interval_s: 0.4}     # the default
+stills_floor: {frames: 2, interval_s: 0.4, minimum: 0.0025}     # the default
 ```
 
 - `frames` is 1 to 4. `frames: 1` takes one frame, as before, and measures no floor.
 - `interval_s` is 0 to 2 seconds. Each still holds the run for `(frames - 1) x interval_s`.
 - With three or four frames, the floor is the largest difference between the still and any later frame.
+- `minimum` is a share of pixels, from 0 up to but not including 1, and the default is 0.0025 (0.25%). It is the
+  least floor `ab compare` reads a difference against (below). A settled screen's floor is 0, and against a floor
+  of 0 one changed digit is "beyond noise". The default comes from CIRISClient's A/A pairs on Linux and Android
+  (CIRISHarness#83). With the data masked, the differences left were a few pixels. Unmasked data was 0.03 to 0.39%
+  of a moment. `minimum: 0` reads as before. The manifest states it (`floor_minimum`, and `floor_minimum_from`:
+  `spec` or `default`).
 - A later frame that cannot be taken leaves the still as it is. The floor is then `null`, and `floor_why` names
   the frame and the reason. The later frames are kept all together or not at all.
 
@@ -80,7 +86,8 @@ The manifest's entry for a still gains:
 | `frames` | the later frames, each `{path, sha256}`; `[]` when there are none |
 | `floor` | the share of pixels, 0 to 1, or `null` |
 | `floor_why` | why the floor is `null`, else `""` |
-| `mask` | the still's masks, as the spec gave them |
+| `mask` | the still's masks as rectangles: the spec's rectangles, and each element a mask by tag found (with its `tag`) |
+| `mask_tags` | for each mask by tag: `tag`, `why`, `how` (`host`, `tree`, `error`), `found`, `why_none`; absent when the still names no tag |
 | `quiet`, `quiet_why` | what the host's `quiet` part did (below) |
 
 When every frame has the still's sha256 the floor is 0 and needs no image library. When they differ, the figure
@@ -121,7 +128,34 @@ share of the pixels outside the masks. A pixel a mask touches is masked. Resolve
 
 The masks are in the manifest, in the comparison record, and on both pages: drawn over the still and listed with
 their reasons, so a reader knows what was not compared. Masks that cover the whole still leave no figure, and the
-record says so. A mask is a rectangle in the image. Test tags resolved to their bounds are not built.
+record says so.
+
+**A mask by test tag.** Data that differs by design, a key id each run mints or a message's timestamp, moves with the
+layout, so a fixed rectangle is fragile. A mask may name the element instead:
+
+```yaml
+    mask:
+      - {tag: "message_time_*", why: "each message's timestamp"}   # a prefix: every message's
+      - {tag: key_id, why: "the key id this run minted"}
+```
+
+The tag is resolved on each still, after its first frame and before the later ones. With a host `locate` part,
+`(device, screen, tag) -> [{x, y, w, h}]` in fractions of the still, the host places it. Without one, every element
+of `Screen.tree()` with that tag (or prefix) that carries `x`, `y`, `width` and `height` is masked, read as pixels of
+the still (the PNG's own size). If the tree's coordinates are not the still's pixels (a scaled window), register
+`locate`. Each element found becomes one rectangle in the manifest's `mask`, carrying its `tag`, so the floor, the
+comparison and the page treat it as any other. The manifest's `mask_tags` says for each tag how it was resolved
+(`host`, `tree`, `error`), how many it found, and why none. A tag that finds nothing masks nothing and does not cost
+the still. One still's tags resolve to at most 64 rectangles.
+
+**Seeded data.** The other way to keep data from differing is for the host to give it fixed values in test mode: a
+clock, key ids from the seed. That is the host's work. The run spec declares what it seeds, and the manifest and the
+page carry it, so a reader can tell a seeded run from one whose data differs every run. The engine does not check
+the claim.
+
+```yaml
+data_seeded: [clock, key_ids]
+```
 
 ### The host's `quiet` part
 
@@ -239,9 +273,14 @@ Per moment it gives:
 - each arm's noise floor (`a.floor`, `b.floor`), computed here from the arm's frames;
 - `floor`: the larger of the two arms' floors, or `null` when either is unknown. `floor_why` names the arm and
   the reason;
-- `beyond_noise`: `true` when `pixel_diff` is more than 1.5 times `floor`, `false` when it is not, `null` when
-  `pixel_diff` or `floor` is unknown. When no compared pixel differs it is `false`, with or without a floor. The
+- `beyond_noise`: `true` when `pixel_diff` is more than 1.5 times `floor` and more than the minimum floor, `false`
+  when it is not, `null` when `pixel_diff` is unknown or `floor` is unknown and `pixel_diff` is above the minimum.
+  When no compared pixel differs it is `false`, with or without a floor, and so it is at or under the minimum. The
   margin and the rule are in the record's `noise` member;
+- `minimum` and `floor_used`: the platform's minimum floor, and which bar decided, `measured` (1.5 times `floor`)
+  or `minimum`. The page says which. The platform's `noise` has the minimum (the larger of the two arms' manifests'
+  `floor_minimum`, the default when neither states one), where it came from, and what each arm declared in
+  `data_seeded`;
 - `mask`: the moment's masks. Every figure above leaves them out.
 
 A capture taken before there were frames has no second frame. Its moments compare as they did, with
