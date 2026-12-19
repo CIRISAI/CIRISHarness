@@ -5,6 +5,16 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- **Off CI, the names a driven run types are minted per run** (#85). Every local `run new_id` typed the owner label
+  `gate`, and every local `scene run` / `dial run` typed `qa-scene-…` / `qa-dial-…` (`--run` defaulted to the word),
+  so on macOS they shared one login-keychain item (`gate_blob_ecies_wrapper`), and a node built from another
+  executable hung at the keychain's prompt. Off CI (neither `CI` nor `GITHUB_ACTIONS` true), `run` on a live app
+  types `label` and `name` as `gate-<8 hex>` where the command line and the spec give none (recorded, so `replay`
+  types it again), the leg's `establish` does the same, and `scene run` / `dial run` default `--run` to
+  `scene-<8 hex>` / `dial-<8 hex>` unless workers on other processes share it (`--remote`, `--rendezvous`). Each
+  prints its run id, and the `dial run` record keeps it as `run_id`. Plans keep `gate`; on CI nothing changes.
+  docs/reference.md, "Names a local run types".
+
 - **A still after the node's answer to an act** (#82). `after:` naming an act takes the still after the first step
   on it, a press or a confirm that does not settle, so the screen was taken before the node answered; such moments
   kept a step number, which is another device's step under a plan of another length (CIRISClient run 50469585585:

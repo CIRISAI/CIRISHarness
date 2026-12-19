@@ -526,7 +526,9 @@ def main(argv: Optional[list] = None) -> int:
     ap.add_argument("--device", help="this app's device (a platform leg's); with --test-url")
     ap.add_argument("--test-url")
     ap.add_argument("--node-url")
-    ap.add_argument("--run", default="scene")
+    ap.add_argument("--run", default=None, help="the run id: each device's name and owner label is "
+                    "qa-<run>-<platform>-<device>. Default: `scene` on CI or with --remote; off CI with every device "
+                    "here, `scene-<8 hex>`, minted per run")
     ap.add_argument("--record", default="harness-records/scene.json")
     ap.add_argument("--capture-dir", default="capture")
     ap.add_argument("--capture", default="stills", choices=cap.VALUES)
@@ -572,6 +574,8 @@ def main(argv: Optional[list] = None) -> int:
         print("FAIL scene run needs --devices, or --device with --test-url", file=sys.stderr)
         return 1
     remote = [d for d in args.remote.split(",") if d]
+    args.run = fr.default_run("scene", args.run, bool(remote))
+    print(f"scene run: run id {args.run} (each device is qa-{args.run}-<platform>-<device>)")
     if remote and not args.rendezvous:
         print("FAIL --remote devices need --rendezvous (their workers' mailbox)", file=sys.stderr)
         return 1
