@@ -400,3 +400,199 @@ def test_the_answered_form_is_validated_by_name():
                         ({"act": "send", "answered": True, "settle": True}, "not ['settle']")]:
         with pytest.raises(rs.SpecError, match=re.escape(want)):
             rs.validate(still(after))
+
+# ─── masks by test tag, the minimum floor and seeded data (CIRISHarness#83) ──
+
+def real_png(width, height):
+    """The bytes of a PNG header with this size (enough for stills.png_size)."""
+    return (b"\x89PNG\r\n\x1a\n" + (13).to_bytes(4, "big") + b"IHDR" + width.to_bytes(4, "big")
+            + height.to_bytes(4, "big") + b"\x08\x06\x00\x00\x00")
+
+
+class Tree:
+    """A Screen that draws `elements` (test_tag, x, y, width, height in pixels, or no bounds) on a 200 x 100 still."""
+
+    def __init__(self, *elements):
+        self.elements, self.reads = elements, 0
+
+    def tree(self):
+        self.reads += 1
+        return [SimpleNamespace(test_tag=e[0], **dict(zip(("x", "y", "width", "height"), e[1:]))) for e in
+                self.elements]
+
+    def screenshot(self, path):
+        open(path, "wb").write(real_png(200, 100))
+        return True
+
+
+def test_a_mask_by_tag_masks_each_element_drawn_with_it_on_that_still(tmp_path):
+    screen = Tree(("message_time_1", 20, 10, 40, 10), ("message_time_2", 20, 60, 40, 10), ("key_id", 0, 0, 200, 5),
+                  ("person_name", 100, 0, 50, 50))
+    m = stills.Moment("chat", "x", 1, mask=({"tag": "message_time_*", "why": "each message's timestamp"},
+                                            {"tag": "key_id", "why": "the key id this run minted"},
+                                            {"tag": "absent", "why": "not drawn here"},
+                                            {"x": 0, "y": 0, "w": 1, "h": 0.03, "why": "the status bar"}))
+    cam = stills.Camera(tmp_path, [m], {"x": screen}, default="x", frames=1)
+    cam.after_step(step(1))
+    e = cam.taken[0]
+    assert e["mask"] == [{"x": 0, "y": 0, "w": 1, "h": 0.03, "why": "the status bar"},
+                         {"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.1, "why": "each message's timestamp",
+                          "tag": "message_time_*"},
+                         {"x": 0.1, "y": 0.6, "w": 0.2, "h": 0.1, "why": "each message's timestamp",
+                          "tag": "message_time_*"},
+                         {"x": 0.0, "y": 0.0, "w": 1.0, "h": 0.05, "why": "the key id this run minted",
+                          "tag": "key_id"}]
+    assert [(t["tag"], t["how"], t["found"], t["why_none"]) for t in e["mask_tags"]] == [
+        ("message_time_*", "tree", 2, ""), ("key_id", "tree", 1, ""),
+        ("absent", "tree", 0, "no element with that tag was drawn")]
+    assert e["status"] == "pass" and screen.reads == 3
+
+
+def test_a_tag_the_screen_cannot_place_masks_nothing_and_says_why(tmp_path):
+    class Bare(Tree):
+        def tree(self):
+            return [SimpleNamespace(test_tag="key_id")]
+
+    class Broken(Tree):
+        def tree(self):
+            raise ConnectionError("gone")
+    for screen, why in ((Bare(), "1 element(s) with that tag, and none carries x, y, width and height"),
+                        (Broken(), "ConnectionError: gone")):
+        cam = stills.Camera(tmp_path, [stills.Moment("s", "x", 1, mask=({"tag": "key_id", "why": "k"},))],
+                            {"x": screen}, default="x", frames=1)
+        cam.after_step(step(1))
+        e = cam.taken[0]
+        assert (e["status"], e["mask"], e["mask_tags"][0]["why_none"]) == ("pass", [], why), "the still is taken"
+
+
+def test_the_host_s_locate_part_places_a_tag_when_it_registers_one(tmp_path):
+    asked = []
+    ports.register("h", locate=lambda device, screen, tag: (asked.append((device, tag)),
+                                                             [{"x": 0.5, "y": 0.5, "w": 0.9, "h": 0.1}])[1])
+    cam = stills.Camera(tmp_path, [stills.Moment("s", "x", 1, mask=({"tag": "key_id", "why": "k"},))],
+                        {"x": Tree()}, default="x", frames=1)
+    cam.after_step(step(1))
+    e = cam.taken[0]
+    assert asked == [("x", "key_id")] and e["mask_tags"][0]["how"] == "host"
+    assert e["mask"] == [{"x": 0.5, "y": 0.5, "w": 0.5, "h": 0.1, "why": "k", "tag": "key_id"}], "clipped to the still"
+
+
+def test_the_manifest_states_the_minimum_floor_and_the_data_seeded(tmp_path):
+    spec = {"stills_floor": {"frames": 1, "minimum": 0.001}, "data_seeded": ["clock", "key_ids"]}
+    got = stills.camera_settings(spec)
+    assert {k: got[k] for k in ("frames", "interval_s", "minimum", "minimum_from", "seeded")} == {
+        "frames": 1, "interval_s": 0.4, "minimum": 0.001, "minimum_from": "spec", "seeded": ["clock", "key_ids"]}
+    assert stills.floor_settings(spec) == {"frames": 1, "interval_s": 0.4}, "the frames alone, as before"
+    assert stills.camera_settings({})["minimum"] == stills.FLOOR_MINIMUM == 0.0025
+    cam = stills.Camera(tmp_path, [], {}, **got)
+    doc = json.loads(cam.write_manifest().read_text(encoding="utf-8"))
+    assert (doc["floor_minimum"], doc["floor_minimum_from"], doc["data_seeded"]) == (0.001, "spec",
+                                                                                    ["clock", "key_ids"])
+    doc = json.loads(stills.Camera(tmp_path / "d", [], {}).write_manifest().read_text(encoding="utf-8"))
+    assert (doc["floor_minimum"], doc["floor_minimum_from"], doc["data_seeded"]) == (0.0025, "default", [])
+
+
+def test_masks_by_tag_the_minimum_and_data_seeded_are_validated_by_name():
+    from ciris_harness import run_spec as rs
+    base = {"harness_run": 1, "run": "r", "devices": {"a": {}}}
+
+    def with_mask(m):
+        return {**base, "stills": [{"name": "s", "device": "a", "mask": [m]}]}
+    rs.validate(with_mask({"tag": "message_time_*", "why": "timestamps"}))
+    rs.validate({**base, "stills_floor": {"minimum": 0}, "data_seeded": ["clock", "key_ids"]})
+    for doc, want in [(with_mask({"tag": "*", "why": "w"}), "`tag` is a test tag"),
+                      (with_mask({"tag": "a b", "why": "w"}), "`tag` is a test tag"),
+                      (with_mask({"tag": "k"}), "`why` says what is masked"),
+                      (with_mask({"tag": "k", "why": "w", "x": 0}), "unknown member(s) ['x']; a mask by tag has"),
+                      ({**base, "stills_floor": {"minimum": 1}}, "stills_floor.minimum is a share of pixels"),
+                      ({**base, "stills_floor": {"minimum": -0.1}}, "stills_floor.minimum is a share of pixels"),
+                      ({**base, "data_seeded": "clock"}, "`data_seeded` is a list"),
+                      ({**base, "data_seeded": ["Clock"]}, "`data_seeded` is a list"),
+                      ({**base, "data_seeded": ["clock", "clock"]}, "`data_seeded` is a list")]:
+        with pytest.raises(rs.SpecError, match=re.escape(want)):
+            rs.validate(doc)
+
+
+# ─── settling, and a phone's status bar (CIRISHarness#81) ────────────────────
+
+class Clock:
+    """A monotonic clock that the camera's sleep moves."""
+
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def test_a_still_waits_for_two_equal_reads_of_the_screen_before_its_frames(tmp_path):
+    # The start-up screen leaving: three different screens, then the screen the person lands on.
+    clock, log = Clock(), []
+    screen = Frames("ready 1.0s", "verifying 2.0s", "contacts", "contacts", "contacts", log=log)
+    cam = stills.Camera(tmp_path, [stills.Moment("done", "x", 1)], {"x": screen}, default="x", lib=FakePil.lib,
+                        sleep=clock.sleep, clock=clock, settle_within_s=3.0, settle_interval_s=0.25)
+    cam.after_step(step(1))
+    e = cam.taken[0]
+    assert e["settle"] == {"settled": True, "waited_s": 0.75, "reads": 4, "why": ""}
+    assert open(tmp_path / e["path"], "rb").read() == png("contacts"), "the still is the screen it settled on"
+    assert e["floor"] == 0.0 and e["floor_why"] == "", "both frames of a settled screen"
+    assert not list(tmp_path.rglob("*.settle.png")), "the reads are not kept"
+
+
+def test_a_screen_that_never_settles_is_taken_at_the_bound_and_says_its_floor_is_motion(tmp_path):
+    clock = Clock()
+    screen = Frames(*[f"frame {i}" for i in range(40)])
+    cam = stills.Camera(tmp_path, [stills.Moment("s", "x", 1)], {"x": screen}, default="x", lib=FakePil.lib,
+                        sleep=clock.sleep, clock=clock, settle_within_s=1.0, settle_interval_s=0.25)
+    cam.after_step(step(1))
+    e = cam.taken[0]
+    assert e["status"] == "pass" and e["settle"]["settled"] is False and e["settle"]["waited_s"] == 1.0
+    assert e["settle"]["why"] == "the screen still changed after 1 s"
+    assert e["floor"] > 0 and e["floor_why"].startswith("the screen had not settled (the screen still changed "
+                                                           "after 1 s): the floor measures a screen in motion")
+
+
+def test_a_camera_without_the_spec_s_settings_does_not_wait(tmp_path):
+    screen = Shooter()
+    cam = stills.Camera(tmp_path, [stills.Moment("s", "x", 1)], {"x": screen}, default="x", interval_s=0)
+    cam.after_step(step(1))
+    assert cam.taken[0]["settle"]["settled"] is None and len(screen.paths) == 2, "the still and its frame, no reads"
+    assert stills.camera_settings({})["settle_within_s"] == 3.0, "a run waits by default"
+    assert stills.camera_settings({"stills_settle": {"within_s": 0}})["settle_within_s"] == 0
+
+
+def test_a_phone_s_status_bar_is_masked_by_default_and_the_manifest_says_so(tmp_path):
+    spec = {"devices": {"p": {"platform": "android"}, "i": {"platform": "ios"}, "d": {"platform": "linux"},
+                        "leg": {}}}
+    got = stills.camera_settings(spec, env={"HARNESS_PLATFORM": "android"})
+    assert got["platforms"] == {"p": "android", "i": "ios", "d": "linux", "leg": "android"}, "a leg's own platform"
+    assert got["status_bar"] == "masked"
+    shots = {d: Shooter() for d in spec["devices"]}
+    cam = stills.Camera(tmp_path, [stills.Moment("s", d, 1) for d in shots], shots, frames=1,
+                        **{k: got[k] for k in ("platforms", "status_bar")})
+    for d in shots:
+        cam.after_step(step(1, d))
+    by = {e["device"]: e for e in cam.taken}
+    assert by["p"]["mask"][0]["h"] == stills.STATUS_BAR["android"] == 0.035 and by["p"]["status_bar"] == "masked"
+    assert by["i"]["mask"][0]["h"] == 0.07 and "the ios status bar" in by["i"]["mask"][0]["why"]
+    assert (by["d"]["mask"], by["d"]["status_bar"]) == ([], "no status bar")
+    assert json.loads(cam.write_manifest().read_text(encoding="utf-8"))["status_bar"] == "masked"
+    cam = stills.Camera(tmp_path / "h", [stills.Moment("s", "p", 1)], {"p": Shooter()}, frames=1,
+                        platforms={"p": "android"}, status_bar="host")
+    cam.after_step(step(1, "p"))
+    assert (cam.taken[0]["mask"], cam.taken[0]["status_bar"]) == ([], "host"), "the host's demo mode: no mask"
+
+
+def test_settle_and_the_status_bar_are_validated_by_name():
+    from ciris_harness import run_spec as rs
+    base = {"harness_run": 1, "run": "r"}
+    rs.validate({**base, "stills_settle": {"interval_s": 0.1, "within_s": 0}, "stills_status_bar": "host"})
+    for doc, want in [({**base, "stills_status_bar": "demo"}, "`stills_status_bar` is one of"),
+                      ({**base, "stills_settle": {"wait": 1}}, "`stills_settle` is {interval_s, within_s}"),
+                      ({**base, "stills_settle": {"interval_s": 0}}, "stills_settle.interval_s is seconds"),
+                      ({**base, "stills_settle": {"within_s": 31}}, "stills_settle.within_s is seconds")]:
+        with pytest.raises(rs.SpecError, match=re.escape(want)):
+            rs.validate(doc)
