@@ -202,7 +202,7 @@ chat and a call after each.
 
 ## The full list
 
-`ciris-harness server list` runs 47 scenarios, the ones CIRISServer checks a release with: 44 in lanes, two at a time
+`ciris-harness server list` runs 48 scenarios, the ones CIRISServer checks a release with: 45 in lanes, two at a time
 (`--lanes`, up to 4), then the three that measure rates, memory or CPU one at a time. `--only a,b` and `--skip c`
 choose, and only from those 47: a scenario with no "yes" above runs by its own name. `--wrap "CMD"` puts a command
 before each scenario, such as a build box's scheduler.

@@ -25,7 +25,7 @@ scenarios, its topologies and its build commands. The harness holds only the eng
   production network, and adds, kills and restarts nodes on a schedule.
 - **Runs CIRISServer's own scenarios.** `ciris-harness server` starts real nodes on one machine and takes the people
   who own them through contacts, chats, files, calls, second devices, restarts, upgrades and a full disk cap, and
-  checks every node's answer. One command runs the 47 scenarios a server release is checked with, and you can add a
+  checks every node's answer. One command runs the 48 scenarios a server release is checked with, and you can add a
   folder of your own. See [docs/server.md](docs/server.md).
 - **Shapes the link between two nodes.** In those scenarios a link can go through a forwarder that logs every send and
   can limit its rate, delay it, lose packets or drop it, with no root.
