@@ -345,7 +345,7 @@ def _camera(spec: dict | None, args, command: str, screens: dict, default: str |
     out = (Path(args.stills_dir) if getattr(args, "stills_dir", None) else
            Path(args.capture_dir) / "stills" if getattr(args, "capture_dir", None) else stills.stills_dir(path))
     names = {d: v["display_name"] for d, v in run_spec.display_names(spec).items()}
-    return stills.Camera(out, wanted, screens, default=default, display_names=names, **stills.floor_settings(spec))
+    return stills.Camera(out, wanted, screens, default=default, display_names=names, **stills.camera_settings(spec))
 
 
 def planned_counts(cfg, target: str, modes: tuple = ("node", "agent"), answers: dict | None = None) -> tuple:

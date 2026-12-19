@@ -3,6 +3,23 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- **`ab compare` reads a difference against a minimum floor** (#83). On a settled screen a still's floor is 0, so
+  `beyond_noise` was true for one changed digit (CIRISClient's A/A pairs: 12 of 14 moments). `stills_floor.minimum`
+  (a share of pixels, default 0.0025, from those pairs; `0` reads as before) is stated in the stills manifest
+  (`floor_minimum`, `floor_minimum_from`), and `beyond_noise` is now true only above both 1.5 times the floor and
+  the minimum; a difference at or under the minimum is `false` even with no floor. Each moment says which bar
+  decided (`floor_used`), each platform has `noise` (the minimum, where it came from, what each arm declared
+  seeded), and the page says it. A manifest from an earlier engine states no minimum and is read against the
+  default. The run's verdict never changes: `beyond_noise` is a reading aid.
+- **A mask by test tag** (#83). A still's `mask:` may be `{tag, why}` (a prefix when it ends in `*`), resolved on
+  each still from the host's new optional `locate` part, or from `Screen.tree()`'s elements' `x`, `y`, `width` and
+  `height` in the still's pixels. Each element found is a rectangle in the manifest's `mask`; `mask_tags` says how
+  each tag was resolved and why one found nothing. A tag that finds nothing masks nothing and never costs the still.
+- **`data_seeded`** (#83): a run spec's list of the data the host gives fixed values in test mode (`clock`,
+  `key_ids`), carried into the stills manifest and the comparison page as declared.
+
 ## 0.13.0 (2026-12-18)
 
 - **A journey crosses a card explored in parts (`csd:parts`)** (#73). `CardGraph` refused such a card ("a trace

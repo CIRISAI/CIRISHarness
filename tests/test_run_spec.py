@@ -75,7 +75,7 @@ def test_a_still_may_mask_rectangles_and_the_spec_may_set_the_frames():
     (still(mask={"x": 0}), r"stills\[0\] \(x\): `mask` is a list of \{x, y, w, h, why\}"),
     (still(mask=[{"x": 0, "y": 0, "w": 0.1, "h": 0.1, "why": "w"}] * 9), r"`mask` has 9 rectangles; at most 8"),
     (still(mask=["top"]), r"mask\[0\] is a mapping \{x, y, w, h, why\}, not 'top'"),
-    (mask(tag="caret"), r"mask\[0\]: unknown member\(s\) \['tag'\]"),
+    (mask(tag="caret"), r"mask\[0\]: unknown member\(s\) \['h', 'w', 'x', 'y'\]; a mask by tag has"),
     (mask(x=1.2), r"mask\[0\]: `x` is a fraction of the image from 0 to 1, not 1.2"),
     (mask(y=-0.1), r"mask\[0\]: `y` is a fraction of the image from 0 to 1, not -0.1"),
     (mask(w="30%"), r"mask\[0\]: `w` is a fraction of the image from 0 to 1, not '30%'"),
@@ -98,8 +98,8 @@ def test_a_malformed_mask_is_refused_by_name(doc, want):
 
 
 @pytest.mark.parametrize("floor, want", [
-    (2, r"`stills_floor` is \{frames, interval_s\}, not 2"),
-    ({"frames": 2, "gap": 1}, r"`stills_floor` is \{frames, interval_s\}"),
+    (2, r"`stills_floor` is \{frames, interval_s, minimum\}, not 2"),
+    ({"frames": 2, "gap": 1}, r"`stills_floor` is \{frames, interval_s, minimum\}"),
     ({"frames": 0}, r"stills_floor.frames is a whole number from 1 \(no noise floor\) to 4, not 0"),
     ({"frames": 5}, r"stills_floor.frames is a whole number from 1 \(no noise floor\) to 4, not 5"),
     ({"frames": 2.0}, r"stills_floor.frames is a whole number from 1 \(no noise floor\) to 4, not 2.0"),

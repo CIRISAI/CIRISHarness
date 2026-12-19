@@ -10,7 +10,9 @@
     stills:
       - {name: add_code_shown, device: a, after: 7}     # after step 7, or `end`
       - {name: done, device: a, mask: [{x: 0, y: 0, w: 1, h: 0.04, why: "the status bar's clock"}]}
-    stills_floor: {frames: 2, interval_s: 0.4}          # the frames of each still (stills.py); frames: 1 is one
+    stills_floor: {frames: 2, interval_s: 0.4, minimum: 0.0025}   # the frames of each still (stills.py), and the
+                                                        # least floor `ab compare` reads a difference against
+    data_seeded: [clock, key_ids]                       # data the host gives fixed values in test mode (declared)
     pace: {step_s: 1.5}                                 # held after each step of a filmed run (capture: clips)
     cycles:                                             # the app sent to the background and brought back (cycles.py)
       - {name: sleep_resume, kind: background, device: a, hold_s: 45, resume_within_s: 20,
@@ -55,7 +57,7 @@ KEYS = {
     "duration_minutes": "check",
     "schedule": "check", "repeat": "admit", "seed": "admit", "content": "check", "media": "check",
     "pace": "check", "beats": "check", "capture": "check", "ab": "check", "outputs": "admit", "stills": "check",
-    "stills_floor": "check", "cycles": "check",
+    "stills_floor": "check", "cycles": "check", "data_seeded": "check",
     "fixture_out": "check", "nat": "check", "joint": "check", "nodes_at_once": "check",
 }
 DEVICE_KEYS = {"platform", "destination", "answers", "of", "mode", "texts", "bindings", "media", "window", "person",
@@ -63,6 +65,8 @@ DEVICE_KEYS = {"platform", "destination", "answers", "of", "mode", "texts", "bin
 STILL_KEYS = {"name", "device", "after", "caption", "mask"}
 #: A mask's `why` is shown on the comparison page: one line.
 MASK_WHY_MAX = 200
+#: A mask's test tag: the characters a test tag has, and a trailing `*` for a prefix.
+MASK_TAG = re.compile(r"^[A-Za-z0-9_.:-]{1,128}\*?$")
 COMPONENT_NAMES = ("server", "agent", "client", "edge")
 #: The `capture` values (capture.VALUES; the input's, which the spec may set when the input is left at none).
 CAPTURE_VALUES = ("none", "stills", "clips", "marketing")
@@ -150,6 +154,7 @@ def validate(doc, where: str = "run spec") -> dict:
             _display_name(where, d, body["display_name"])
     _stills(where, doc.get("stills"), devices)
     _stills_floor(where, doc)
+    _data_seeded(where, doc)
     if "scene" in doc and "end_s" in (doc.get("pace") or {}) if isinstance(doc.get("pace"), dict) else False:
         raise SpecError(f"{where}: pace.end_s is a run's (held on the screen the person lands on, before the clip "
                         "stops); a scene ends on its last beat, held by beat_s")
@@ -296,6 +301,9 @@ def _mask(where: str, mask) -> None:
     for j, m in enumerate(mask):
         if not isinstance(m, dict):
             raise SpecError(f"{where}: mask[{j}] is a mapping {{x, y, w, h, why}}, not {m!r}")
+        if "tag" in m:
+            _tag_mask(f"{where}: mask[{j}]", m)
+            continue
         bad = sorted(set(m) - set(st.MASK_KEYS))
         if bad:
             raise SpecError(f"{where}: mask[{j}]: unknown member(s) {bad}; a mask has {list(st.MASK_KEYS)}")
@@ -309,11 +317,37 @@ def _mask(where: str, mask) -> None:
             if m[k] + m[size] > 1 + 1e-9:
                 raise SpecError(f"{where}: mask[{j}] reaches past the image ({k} + {size} is "
                                 f"{round(m[k] + m[size], 6)!r}, more than 1)")
-        why = m.get("why")
-        if not isinstance(why, str) or not why.strip():
-            raise SpecError(f"{where}: mask[{j}]: `why` says what is masked (a non-empty string), not {why!r}")
-        if len(why) > MASK_WHY_MAX or any(ord(ch) < 32 or ord(ch) == 127 for ch in why):
-            raise SpecError(f"{where}: mask[{j}]: `why` is one line of at most {MASK_WHY_MAX} characters")
+        _mask_why(f"{where}: mask[{j}]", m.get("why"))
+
+
+def _mask_why(where: str, why) -> None:
+    if not isinstance(why, str) or not why.strip():
+        raise SpecError(f"{where}: `why` says what is masked (a non-empty string), not {why!r}")
+    if len(why) > MASK_WHY_MAX or any(ord(ch) < 32 or ord(ch) == 127 for ch in why):
+        raise SpecError(f"{where}: `why` is one line of at most {MASK_WHY_MAX} characters")
+
+
+def _tag_mask(where: str, m: dict) -> None:
+    """`{tag, why}`: the elements drawn with that test tag (a prefix when it ends in `*`), resolved per still."""
+    from ciris_harness import stills as st  # noqa: PLC0415
+    bad = sorted(set(m) - set(st.TAG_MASK_KEYS))
+    if bad:
+        raise SpecError(f"{where}: unknown member(s) {bad}; a mask by tag has {list(st.TAG_MASK_KEYS)}")
+    if not isinstance(m["tag"], str) or not MASK_TAG.match(m["tag"]) or m["tag"] == "*":
+        raise SpecError(f"{where}: `tag` is a test tag, or a prefix of one ending in `*`, not {m['tag']!r}")
+    _mask_why(where, m.get("why"))
+
+
+def _data_seeded(where: str, doc: dict) -> None:
+    """`data_seeded: [clock, key_ids]`: what the host gives fixed values in test mode, declared for the page."""
+    from ciris_harness import stills as st  # noqa: PLC0415
+    if "data_seeded" not in doc:
+        return
+    v = doc["data_seeded"]
+    if (not isinstance(v, list) or len(v) > st.SEEDED_MAX or len(set(map(str, v))) != len(v)
+            or not all(isinstance(x, str) and IDENT.match(x) for x in v)):
+        raise SpecError(f"{where}: `data_seeded` is a list of at most {st.SEEDED_MAX} distinct lower-case names "
+                        f"(the data the host seeds in test mode: clock, key_ids), not {v!r}")
 
 
 def _stills_floor(where: str, doc: dict) -> None:
@@ -322,8 +356,8 @@ def _stills_floor(where: str, doc: dict) -> None:
     if "stills_floor" not in doc:
         return
     v = doc["stills_floor"]
-    if not isinstance(v, dict) or set(v) - set(st.FLOOR_DEFAULT):
-        raise SpecError(f"{where}: `stills_floor` is {{frames, interval_s}}, not {v!r}")
+    if not isinstance(v, dict) or set(v) - set(st.FLOOR_KEYS):
+        raise SpecError(f"{where}: `stills_floor` is {{frames, interval_s, minimum}}, not {v!r}")
     n = v.get("frames", st.FLOOR_DEFAULT["frames"])
     if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= st.FLOOR_FRAMES_MAX:
         raise SpecError(f"{where}: stills_floor.frames is a whole number from 1 (no noise floor) to "
@@ -332,6 +366,10 @@ def _stills_floor(where: str, doc: dict) -> None:
     if not _number(t) or not 0 <= t <= st.FLOOR_INTERVAL_MAX_S:
         raise SpecError(f"{where}: stills_floor.interval_s is seconds from 0 to {st.FLOOR_INTERVAL_MAX_S:g}, not "
                         f"{t!r}")
+    mn = v.get("minimum", st.FLOOR_MINIMUM)
+    if not _number(mn) or not 0 <= mn < 1:
+        raise SpecError(f"{where}: stills_floor.minimum is a share of pixels from 0 (no minimum) to below 1 "
+                        f"(0.0025 is 0.25%), not {mn!r}")
 
 
 def unused(doc: dict) -> list[str]:
