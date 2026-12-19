@@ -41,7 +41,11 @@ pixels by which a second frame of the same arm, taken a moment later, differs fr
 larger of the two arms' floors, and `beyond_noise` is true when `pixel_diff` is more than NOISE_MARGIN times the
 floor, false when it is not (or when no compared pixel differs), and null when the figure or either arm's floor is
 unknown. A manifest from before there were frames has `floor: null`, `floor_why: no second frame`, and compares as
-it did. The moment's masks (the spec's `mask` on the still) are left out of every figure and are in the record and
+it did. A floor of 0 (a settled screen) would make one changed digit beyond it, so a difference is also read against
+a minimum (CIRISHarness#83): the larger of the arms' manifests' `floor_minimum` (the run spec's
+`stills_floor.minimum`, else stills.FLOOR_MINIMUM), in each platform's `noise` with where it came from and what each
+arm declared seeded. Each moment says which of the two decided (`floor_used`: `measured` or `minimum`). The moment's
+masks (the spec's `mask` on the still) are left out of every figure and are in the record and
 on the page.
 
 THE VERDICT is the worse of the two arms. An arm that failed does not hide the other: both are in the record and on
@@ -89,8 +93,9 @@ AA = "aa"
 #: `beyond_noise` is true when a moment's pixel_diff is more than this many times its noise floor.
 NOISE_MARGIN = 1.5
 NOISE_RULE = (f"beyond_noise is true when pixel_diff is more than {NOISE_MARGIN:g} times the floor (the larger of "
-              "the two arms' within-arm floors), false when it is not or when no compared pixel differs, and null "
-              "when pixel_diff or either arm's floor is unknown")
+              "the two arms' within-arm floors) and more than the minimum floor; false when it is not, when it is "
+              "at most the minimum, or when no compared pixel differs; and null when pixel_diff is unknown, or the "
+              "floor is unknown and pixel_diff is above the minimum")
 PAGE = "index.html"
 WORST = ("error", "fail", "unimplemented", "pass")
 
@@ -335,13 +340,40 @@ def _masks(rows) -> list:
     return out
 
 
-def beyond_noise(pixel_diff: Optional[float], floor: Optional[float]) -> Optional[bool]:
+def beyond_noise(pixel_diff: Optional[float], floor: Optional[float], minimum: float = 0.0) -> Optional[bool]:
     """NOISE_RULE."""
     if pixel_diff == 0:
         return False
-    if pixel_diff is None or floor is None:
+    if pixel_diff is None:
         return None
-    return pixel_diff > NOISE_MARGIN * floor
+    if pixel_diff <= minimum:
+        return False
+    if floor is None:
+        return None
+    return pixel_diff > max(NOISE_MARGIN * floor, minimum)
+
+
+def floor_used(floor: Optional[float], minimum: float) -> Optional[str]:
+    """Which bar a difference was read against: `minimum` when it is the higher (or the floor is unknown), else
+    `measured`."""
+    if floor is None:
+        return "minimum" if minimum > 0 else None
+    return "minimum" if minimum > NOISE_MARGIN * floor else "measured"
+
+
+def noise_of(manifests: dict) -> dict:
+    """A platform's `noise`: the minimum floor its arms' manifests state (the larger, when they differ), where it
+    came from, and what each arm declared seeded."""
+    stated = {a: m for a, m in manifests.items() if m and m.get("floor_minimum") is not None}
+    if not stated:
+        return {"minimum": st.FLOOR_MINIMUM, "from": "default (no manifest states one)",
+                "seeded": {a: list((m or {}).get("data_seeded") or []) for a, m in manifests.items()}}
+    top = max(stated, key=lambda a: float(stated[a]["floor_minimum"]))
+    values = {float(m["floor_minimum"]) for m in stated.values()}
+    return {"minimum": float(stated[top]["floor_minimum"]),
+            "from": (stated[top].get("floor_minimum_from") or "spec") + (
+                "" if len(values) == 1 else f" (the arms differ; arm {top}'s, the larger)"),
+            "seeded": {a: list((m or {}).get("data_seeded") or []) for a, m in manifests.items()}}
 
 
 def compare_platform(platform: str, by_arm: dict, stills_wanted: bool, lib=None) -> dict:
@@ -361,7 +393,9 @@ def compare_platform(platform: str, by_arm: dict, stills_wanted: bool, lib=None)
     la, lb = (_plan_lines(by_arm[x].get("first_run")) if x in by_arm else [] for x in ARMS)
     diff = list(difflib.unified_diff(la, lb, "arm a", "arm b", lineterm="", n=1))
     moments = []
-    ma, mb = (((_manifest(by_arm[x]) or {}).get("stills") or []) if x in by_arm else [] for x in ARMS)
+    manifests = {x: _manifest(by_arm[x]) if x in by_arm else None for x in ARMS}
+    noise = noise_of(manifests)
+    ma, mb = (((manifests[x] or {}).get("stills") or []) for x in ARMS)
     keys = list(dict.fromkeys([(s["name"], s["device"]) for s in ma + mb]))
     for name, device in keys:
         row = {"name": name, "device": device}
@@ -377,7 +411,9 @@ def compare_platform(platform: str, by_arm: dict, stills_wanted: bool, lib=None)
                         "caption": (s or {}).get("caption", ""), "step": (s or {}).get("step"),
                         "file": str(by_arm[arm]["capture"] / "stills" / s["path"]) if ok else None,
                         "frames": 1 + len(s.get("frames") or []) if ok else 0,
-                        "quiet": (s or {}).get("quiet"), "quiet_why": (s or {}).get("quiet_why", "")}
+                        "quiet": (s or {}).get("quiet"), "quiet_why": (s or {}).get("quiet_why", ""),
+                        "settled": ((s or {}).get("settle") or {}).get("settled"),
+                        "status_bar": (s or {}).get("status_bar")}
             # the floor is computed here, where the image library is, over the moment's masks from both arms
             row[arm]["floor"], row[arm]["floor_why"] = (
                 st.floor_of({**s, "mask": row["mask"]}, by_arm[arm]["capture"] / "stills", lib) if ok
@@ -399,7 +435,9 @@ def compare_platform(platform: str, by_arm: dict, stills_wanted: bool, lib=None)
             else:
                 row["pixel_diff"], why = 0.0, ""
             row["why"] = why
-            row["beyond_noise"] = beyond_noise(row["pixel_diff"], row["floor"])
+            row["beyond_noise"] = beyond_noise(row["pixel_diff"], row["floor"], noise["minimum"])
+        row["minimum"], row["floor_used"] = noise["minimum"], floor_used(row["floor"], noise["minimum"])
+        row["unsettled"] = [x for x in ARMS if row[x]["settled"] is False]
         moments.append(row)
     verdict = worst([arms_out[x]["verdict"] for x in ARMS] + (["error"] if problems else []))
     ca, cb = (_plan_counts(by_arm[x].get("first_run")) if x in by_arm else {} for x in ARMS)
@@ -407,7 +445,7 @@ def compare_platform(platform: str, by_arm: dict, stills_wanted: bool, lib=None)
             "plan": {"same": not diff, "a_steps": len(la), "b_steps": len(lb), "diff": diff,
                      "counts": {"a": ca, "b": cb}, "difference": plan_difference(ca, cb),
                      "says": difference_says(ca, cb)},
-            "moments": moments}
+            "noise": noise, "moments": moments}
 
 
 def compare(found: dict, stills_wanted: bool = True, plan: Optional[dict] = None, lib=None) -> dict:
@@ -497,7 +535,17 @@ def mask_list(mask) -> str:
 
 
 def moment_tag(m: dict) -> str:
-    """What a moment's heading says: identical, a difference read against the noise floor, or why there is none."""
+    """What a moment's heading says: identical, a difference read against the noise floor, or why there is none;
+    and which arm's screen had not settled when its still was taken."""
+    tag = _moment_tag(m)
+    late = m.get("unsettled") or []
+    if late:
+        tag += (f' <span class="differ">(arm {" and ".join(x.upper() for x in late)}: the screen had not settled '
+                "when the still was taken)</span>")
+    return tag
+
+
+def _moment_tag(m: dict) -> str:
     if m["differ"] is None:
         return f'<span class="error">{_e(m["why"])}</span>'
     if not m["differ"]:
@@ -508,12 +556,29 @@ def moment_tag(m: dict) -> str:
     if m["pixel_diff"] == 0:
         return ('<span class="same">the files differ, and no compared pixel does'
                 + (" (the difference is under a mask)" if m.get("mask") else "") + "</span>")
+    minimum = m.get("minimum") or 0
+    if m.get("beyond_noise") is False and m["pixel_diff"] <= minimum:
+        return f'<span class="same">{fig}, within the minimum floor ({_pct(minimum)})</span>'
     if m.get("floor") is None:
         return (f'<span class="differ">differs: {fig} (noise floor unknown: '
                 f'{_e(m.get("floor_why") or st.NO_SECOND_FRAME)})</span>')
+    bar = _pct(m["floor"]) + (f"; the minimum floor {_pct(minimum)} was used" if m.get("floor_used") == "minimum"
+                              else "")
     if m.get("beyond_noise"):
-        return f'<span class="differ">differs: {fig} (noise floor {_pct(m["floor"])})</span>'
-    return f'<span class="same">{fig}, within the noise floor ({_pct(m["floor"])})</span>'
+        return f'<span class="differ">differs: {fig} (noise floor {bar})</span>'
+    return f'<span class="same">{fig}, within the noise floor ({bar})</span>'
+
+
+def noise_line(noise: Optional[dict]) -> str:
+    """A platform's minimum floor and what each arm declared seeded, in words."""
+    if not noise:
+        return ""
+    seeded = noise.get("seeded") or {}
+    said = "; ".join(f"arm {a.upper()}: " + (", ".join(seeded[a]) if seeded.get(a) else "none declared")
+                     for a in ARMS if a in seeded)
+    return (f"<p>Minimum floor {_pct(noise['minimum'])} ({_e(noise.get('from'))}): a difference at or under it is "
+            f"within the noise whatever the measured floor. Data seeded by the host: {_e(said or 'none declared')}. "
+            "Data that is not seeded (key ids, timestamps, the clock) differs every run unless it is masked.</p>")
 
 
 def _img(file: Optional[str], out_dir: Path, budget: list, mask=()) -> str:
@@ -586,7 +651,9 @@ def page(doc: dict, out_dir: Path) -> str:
                  f"difference: {_e(doc['pixel_diff']['library'] or doc['pixel_diff']['why'])}.</p>")
     parts.append("<p>Each still's noise floor is the share of pixels by which a second frame of the same arm, taken "
                  "a moment later, differs from it; a moment's floor is the larger of its two arms'. A difference "
-                 f"counts as beyond noise when it is more than {NOISE_MARGIN:g} times the floor. The floor catches "
+                 f"counts as beyond noise when it is more than {NOISE_MARGIN:g} times the floor and more than the "
+                 "minimum floor (below, per platform), so a settled screen's floor of 0 does not flag one changed "
+                 "digit. The floor catches "
                  "a blinking caret or a running animation. It does not catch a slow fade or a difference in the "
                  "data the two arms drew.</p>")
     for p, v in doc["platforms"].items():
@@ -624,7 +691,7 @@ def page(doc: dict, out_dir: Path) -> str:
         if pl["diff"]:
             parts.append(f"<pre>{_e(chr(10).join(pl['diff']))}</pre>")
         if v["moments"]:
-            parts.append("<h3>Moments</h3>")
+            parts.append("<h3>Moments</h3>" + noise_line(v.get("noise")))
         for m in v["moments"]:
             cap = m["a"].get("caption") or m["b"].get("caption")
             parts.append(f'<div class="moment"><h3>{_e(m["name"])} <span class="tag">({_e(m["device"])}) '

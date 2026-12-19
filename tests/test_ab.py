@@ -251,7 +251,7 @@ def png(tag: str) -> bytes:
 
 
 def write_arm(root: Path, platform: str, arm: str, verdict="pass", stills=None, plan_values=("x",), steps=3,
-              manifest=True, first_run=True, second=None, mask=None, quiet=None):
+              manifest=True, first_run=True, second=None, mask=None, quiet=None, manifest_extra=None):
     """An arm's artifacts as the workflow downloads them: records/<artifact>/{platform,first_run}-<p>.json and
     capture/harness-capture-<leg>/stills/{manifest.json,<moment>/<device>.png}. `second` maps a moment to its second
     frame's content (as the camera writes it since #28); a moment not in it is a manifest from before there were
@@ -293,7 +293,7 @@ def write_arm(root: Path, platform: str, arm: str, verdict="pass", stills=None, 
             rows[-1]["quiet"], rows[-1]["quiet_why"] = quiet
     if manifest:
         sd.mkdir(parents=True, exist_ok=True)
-        (sd / "manifest.json").write_text(json.dumps({"stills": rows}), encoding="utf-8")
+        (sd / "manifest.json").write_text(json.dumps({"stills": rows, **(manifest_extra or {})}), encoding="utf-8")
 
 
 class FakeImage:
@@ -384,7 +384,7 @@ def test_a_difference_is_read_against_the_larger_of_the_two_arms_floors(tmp_path
     assert ab.noise_counts(doc) == {"identical": 1, "within": 1, "beyond": 1, "unknown": 0}
     text = ab.write(doc, tmp_path / "ab")[1].read_text(encoding="utf-8")
     assert "25.00% of pixels, within the noise floor (25.00%)" in text
-    assert "differs: 50.00% of pixels (noise floor 0.00%)" in text and text.count(">identical<") == 1
+    assert "differs: 50.00% of pixels (noise floor 0.00%; the minimum floor 0.25% was used)" in text and text.count(">identical<") == 1
     assert "noise floor 25.00%</div>" in text, "each arm's own floor under its still"
     assert "does not catch a slow fade or a difference in the data" in text
 
@@ -623,3 +623,67 @@ def test_pillow_installs_only_from_hash_pinned_wheels_and_its_failure_is_tolerat
     step = next(s for s in v if "pillow-requirements" in str(s.get("run")))
     assert "--require-hashes" in step["run"] and "--only-binary :all:" in step["run"] and "|| echo" in step["run"]
     assert "pillow==" not in step["run"], "the version and hashes live in the requirements file only"
+
+
+# ─── the minimum floor (CIRISHarness#83) ─────────────────────────────────────
+
+def test_beyond_noise_reads_a_difference_against_the_minimum_as_well():
+    assert ab.beyond_noise(0.001, 0.0) is True, "with no minimum, a floor of 0 flags any difference (as before)"
+    assert ab.beyond_noise(0.001, 0.0, 0.0025) is False, "one changed digit on a settled screen"
+    assert ab.beyond_noise(0.0025, 0.0, 0.0025) is False, "exactly the minimum is within it"
+    assert ab.beyond_noise(0.0026, 0.0, 0.0025) is True
+    assert ab.beyond_noise(0.03, 0.02, 0.0025) is False, "a measured floor above the minimum still decides"
+    assert ab.beyond_noise(0.001, None, 0.0025) is False, "at or under the minimum, an unknown floor does not matter"
+    assert ab.beyond_noise(0.01, None, 0.0025) is None
+    assert (ab.floor_used(0.0, 0.0025), ab.floor_used(0.02, 0.0025), ab.floor_used(None, 0.0025),
+            ab.floor_used(None, 0.0)) == ("minimum", "measured", "minimum", None)
+
+
+def test_a_settled_screen_s_floor_of_0_does_not_flag_a_difference_under_the_minimum(tmp_path):
+    # Both arms still (floor 0) and one pixel in four differs: 25%. The run spec's minimum (in the manifests) is 30%.
+    extra = {"floor_minimum": 0.3, "floor_minimum_from": "spec", "data_seeded": ["clock"]}
+    write_arm(tmp_path, "linux", "a", stills={"digit": "AAAA", "moved": "AAAA"},
+              second={"digit": "AAAA", "moved": "AAAA"}, manifest_extra=extra)
+    write_arm(tmp_path, "linux", "b", stills={"digit": "AAAB", "moved": "BBAA"},
+              second={"digit": "AAAB", "moved": "BBAA"}, manifest_extra={**extra, "data_seeded": []})
+    doc, m = moments_of(tmp_path)
+    d, mv = m["digit"], m["moved"]
+    assert (d["pixel_diff"], d["floor"], d["minimum"], d["floor_used"], d["beyond_noise"]) == (
+        0.25, 0.0, 0.3, "minimum", False)
+    assert (mv["pixel_diff"], mv["beyond_noise"], mv["floor_used"]) == (0.5, True, "minimum")
+    noise = doc["platforms"]["linux"]["noise"]
+    assert noise == {"minimum": 0.3, "from": "spec", "seeded": {"a": ["clock"], "b": []}}
+    assert ab.noise_counts(doc) == {"identical": 0, "within": 1, "beyond": 1, "unknown": 0}
+    text = ab.write(doc, tmp_path / "ab")[1].read_text(encoding="utf-8")
+    assert "25.00% of pixels, within the minimum floor (30.00%)" in text
+    assert "differs: 50.00% of pixels (noise floor 0.00%; the minimum floor 30.00% was used)" in text
+    assert "Minimum floor 30.00% (spec)" in text and "arm A: clock; arm B: none declared" in text
+
+
+def test_the_larger_minimum_is_used_when_the_arms_state_different_ones_and_0_turns_it_off(tmp_path):
+    write_arm(tmp_path / "x", "linux", "a", stills={"digit": "AAAA"}, second={"digit": "AAAA"},
+              manifest_extra={"floor_minimum": 0.0, "floor_minimum_from": "spec"})
+    write_arm(tmp_path / "x", "linux", "b", stills={"digit": "AAAB"}, second={"digit": "AAAB"},
+              manifest_extra={"floor_minimum": 0.3, "floor_minimum_from": "spec"})
+    doc, m = moments_of(tmp_path / "x")
+    assert doc["platforms"]["linux"]["noise"]["minimum"] == 0.3 and "arm b's, the larger" in \
+        doc["platforms"]["linux"]["noise"]["from"]
+    write_arm(tmp_path / "y", "linux", "a", stills={"digit": "AAAA"}, second={"digit": "AAAA"},
+              manifest_extra={"floor_minimum": 0.0, "floor_minimum_from": "spec"})
+    write_arm(tmp_path / "y", "linux", "b", stills={"digit": "AAAB"}, second={"digit": "AAAB"},
+              manifest_extra={"floor_minimum": 0.0, "floor_minimum_from": "spec"})
+    doc, m = moments_of(tmp_path / "y")
+    assert (m["digit"]["beyond_noise"], m["digit"]["floor_used"]) == (True, "measured"), "minimum 0: as before"
+
+
+def test_a_moment_whose_screen_had_not_settled_says_so(tmp_path):
+    write_arm(tmp_path, "linux", "a", stills={"done": "AAAA"}, second={"done": "BBBB"})
+    write_arm(tmp_path, "linux", "b", stills={"done": "AAAB"}, second={"done": "AAAB"})
+    m = tmp_path / "capture" / "harness-capture-linux-a" / "stills" / "manifest.json"
+    doc = json.loads(m.read_text(encoding="utf-8"))
+    doc["stills"][0]["settle"] = {"settled": False, "waited_s": 3.0, "reads": 13, "why": "the screen still changed"}
+    m.write_text(json.dumps(doc), encoding="utf-8")
+    doc, moments = moments_of(tmp_path)
+    assert moments["done"]["unsettled"] == ["a"] and moments["done"]["a"]["settled"] is False
+    text = ab.write(doc, tmp_path / "ab")[1].read_text(encoding="utf-8")
+    assert "(arm A: the screen had not settled when the still was taken)" in text

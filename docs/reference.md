@@ -80,6 +80,7 @@ optional ([capture-and-ab.md](capture-and-ab.md) has each in full), and so are `
 |---|---|---|
 | `still` | `(device, screen, path) -> bool`: write a PNG of a Screen that has no `screenshot()` | that device's stills are `unimplemented` |
 | `quiet` | `(device, screen) -> restore`: hold the app still for a still's frames (freeze animations, hide the caret). `restore` is a callable or a context manager, undone after the last frame, or `None` | nothing happens; the manifest says `quiet: "absent"` |
+| `locate` | `(device, screen, tag) -> [{x, y, w, h}]`: where the elements a still's mask names by test tag are drawn, in fractions of the still; a tag ending in `*` is a prefix | the elements' own `x`, `y`, `width` and `height` from `screen.tree()`, read as pixels of the still |
 | `record` | `(device, screen, path) -> recording`, returning once the device is really recording; `recording.stop() -> bool`, `True` once the file is complete; `recording.notes`, optional, a list of strings carried into the manifest | that device's clip is `unimplemented` |
 | `display_name` | `(device, screen, name) -> bool` | the name is `unimplemented` |
 | `facts` | `(device, screen) -> {input name: str | bool}`: what is true of the device and not a choice of the person (`device.on_device`), under the cards' input names as `--answers` takes them. Asked once per device, after the app is up and before the plan; used as answers under every explicit one | nothing changes: the plan is made from the spec's answers and the defaults |

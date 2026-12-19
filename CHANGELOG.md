@@ -15,6 +15,32 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   prints its run id, and the `dial run` record keeps it as `run_id`. Plans keep `gate`; on CI nothing changes.
   docs/reference.md, "Names a local run types".
 
+- **`ab compare` reads a difference against a minimum floor** (#83). On a settled screen a still's floor is 0, so
+  `beyond_noise` was true for one changed digit (CIRISClient's A/A pairs: 12 of 14 moments). `stills_floor.minimum`
+  (a share of pixels, default 0.0025, from those pairs; `0` reads as before) is stated in the stills manifest
+  (`floor_minimum`, `floor_minimum_from`), and `beyond_noise` is now true only above both 1.5 times the floor and
+  the minimum; a difference at or under the minimum is `false` even with no floor. Each moment says which bar
+  decided (`floor_used`), each platform has `noise` (the minimum, where it came from, what each arm declared
+  seeded), and the page says it. A manifest from an earlier engine states no minimum and is read against the
+  default. The run's verdict never changes: `beyond_noise` is a reading aid.
+- **A mask by test tag** (#83). A still's `mask:` may be `{tag, why}` (a prefix when it ends in `*`), resolved on
+  each still from the host's new optional `locate` part, or from `Screen.tree()`'s elements' `x`, `y`, `width` and
+  `height` in the still's pixels. Each element found is a rectangle in the manifest's `mask`; `mask_tags` says how
+  each tag was resolved and why one found nothing. A tag that finds nothing masks nothing and never costs the still.
+- **`data_seeded`** (#83): a run spec's list of the data the host gives fixed values in test mode (`clock`,
+  `key_ids`), carried into the stills manifest and the comparison page as declared.
+
+- **A still waits for the screen to settle** (#81). A still was taken when its step returned, so one after a step
+  that leaves the screen caught it mid-transition (CIRISClient's `done`: different phases in each arm, a floor of
+  1.0). Before the frames the camera now reads the screen until two reads `stills_settle.interval_s` apart are the
+  same file (default 0.25 s), for at most `within_s` (default 3 s; 0 turns it off), and records `settle` (settled,
+  seconds waited, reads). A still is taken either way; one whose screen had not settled says so in `floor_why`, and
+  `ab compare` names the arm in the moment's `unsettled` and on the page.
+- **A phone's status bar is masked by default** (#81). On an `android` or `ios` device (the spec's `platform`, else
+  `HARNESS_PLATFORM`) every still masks the top 3.5% (Android, measured) or 7% (iOS, not measured) of the image,
+  where the clock and icons differ between arms. `stills_status_bar: host` says the host's `quiet` part puts the
+  status bar in demo mode instead; `none` compares it. The manifest says which, per still and for the run.
+
 ## 0.13.0 (2026-12-18)
 
 - **A journey crosses a card explored in parts (`csd:parts`)** (#73). `CardGraph` refused such a card ("a trace
