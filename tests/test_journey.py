@@ -503,3 +503,52 @@ def test_a_journey_plan_prints_its_counts_from_the_host_s_opening(drive, capsys)
     assert "journey: chat   starts on: Interact" in out
     assert "counts: 7 steps; 5 the person takes, 2 of them navigation; 2 the app's own; 0 answers of the node" in out
     assert "<- draft='See you at ten.'" in out
+
+
+class SizedChatApp(ChatApp):
+    """ChatApp whose elements carry their window-clipped size, as an app's /tree does; nothing scrolls. `below` is
+    a tag drawn on Contacts below the fold (CIRISClient 0.6.15: a request under the add card, in nothing that
+    scrolls)."""
+
+    def __init__(self, below=None, **kw):
+        super().__init__(**kw)
+        self.below = below
+
+    def tree(self):
+        out = []
+        for e in super().tree():
+            e.x, e.y, e.width, e.height = 0, 100, 200, 40
+            out.append(e)
+        if self.below and self.at == "Contacts":
+            out.append(SimpleNamespace(test_tag=self.below, text="", input_value=None, x=0, y=800, width=200,
+                                       height=0))
+        return out
+
+    def scroll_to(self, tag, direction="down", container=None):
+        raise RuntimeError("POST /scroll -> HTTP 404: nothing on screen can scroll")
+
+
+def test_scroll_reach_a_journey_whose_screens_are_all_on_screen_passes_and_records_the_sweep(drive):
+
+    go, _ = drive
+    rc, rec = go(SizedChatApp(), "--scroll-reach")
+    assert rc == 0, rec.get("failure")
+    assert rec["scroll_reach"]["verdict"] == "pass"
+    assert set(rec["scroll_reach"]["screens"]) >= {"Interact", "Contacts", "Chat"}
+
+
+def test_scroll_reach_a_tag_below_a_fold_that_does_not_scroll_fails_the_journey_naming_it(drive):
+    go, _ = drive
+    rc, rec = go(SizedChatApp(below="btn_contact_request_accept_g1"), "--scroll-reach")
+    assert rc == 1 and rec["verdict"] == "fail"
+    assert "btn_contact_request_accept_g1" in rec["failure"] and "Contacts" in rec["failure"]
+    # without the option the same journey passes: nothing it presses is out of reach
+    rc, rec = go(SizedChatApp(below="btn_contact_request_accept_g1"))
+    assert rc == 0 and "scroll_reach" not in rec
+
+
+def test_scroll_reach_an_app_that_reports_no_size_is_an_error_not_a_pass(drive):
+    go, _ = drive
+    rc, rec = go(ChatApp(), "--scroll-reach")
+    assert rc == 1 and rec["verdict"] == "error"
+    assert "neither `visible` nor a width and a height" in rec["failure"]

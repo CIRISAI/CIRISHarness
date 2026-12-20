@@ -612,9 +612,11 @@ def cmd_run(args) -> int:
     rec.doc["request"].update(facts=dict(said["said"]), spec_answers=dict(from_spec))
     _spec_record(rec, spec, args)
     sink: dict = {}
-    camera = clips = timeline = pace = cyc = None
+    camera = clips = timeline = pace = cyc = reach = None
     try:
         drv = _screen(args.test_url)
+        from ciris_harness import scroll_reach as sr  # noqa: PLC0415
+        reach = sr.from_args(args, drv, device=device or "app")
         camera = _camera(spec, args, "run", {device: drv}, device, only=args.device or None, cycles=True)
         from ciris_harness import capture as cap  # noqa: PLC0415
         if spec is not None:
@@ -633,8 +635,12 @@ def cmd_run(args) -> int:
         # a cycle named after a step runs once that step's still and cut are taken (cycles.py)
         cyc = _cycles(spec, args, {device: drv}, device, camera, timeline, secrets=rec.secrets,
                       only=args.device or None)
+        # scroll reach sweeps before the hold, so a filmed run does not hold a screen while it is being scrolled
         hooks = [h for h in (camera.after_step if camera else None, clips.after_step if clips else None,
-                             cyc.after_step if cyc else None, pace.after_step if pace else None) if h]
+                             cyc.after_step if cyc else None, reach.after_step if reach else None,
+                             pace.after_step if pace else None) if h]
+        if reach is not None:
+            reach.after_step(None)                 # the screen the run starts on, before its first step
         rep = drive_trace(t, drv, texts, args.node_url, args.agent_url, args.control, strict=not args.lenient, j=j,
                           timeout=args.timeout, sink=sink,
                           after_step=(lambda st: [h(st) for h in hooks]) if hooks else None)
@@ -642,6 +648,12 @@ def cmd_run(args) -> int:
         # clip stopped there showed the screen before the one the person ends on (CIRISClient's first-run clips all
         # ended on Startup). Wait for what the destination says is drawn there (`ends_on:`), then hold `pace.end_s`.
         _land(j, t.exit, drv, args, rec, spec, pace)
+        if reach is not None:
+            reach.after_step(None)                 # the screen the run lands on is swept too
+            rec.doc["scroll_reach"] = reach.as_dict()
+            said_reach, why_reach = reach.verdict()
+            if said_reach != "pass":
+                raise dr.DriveFailure(why_reach)
         rec.verdict(True)
         if cyc is not None:
             # The first run passed: its `end` stills are taken at the device's last step, before any cycle sends
@@ -1159,6 +1171,8 @@ def main(argv: list[str] | None = None) -> int:
                    "judged resumed and not restarted (cycles.py)")
     p.add_argument("--device", help="the run spec's device this app is (a platform leg's); only its moments are taken")
     capture_args(p)
+    from ciris_harness import scroll_reach as sr  # noqa: PLC0415
+    sr.add_args(p)
     p = sub.add_parser("cover")
     common(p)
     recorded(p)
