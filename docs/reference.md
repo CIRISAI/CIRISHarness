@@ -20,6 +20,7 @@ Back to the [README](../README.md).
     ciris-harness capture sheet --dir capture                 # a capture directory's contact sheet and cuts.csv
     ciris-harness ab compare --records records --capture capture --out ab   # an A/B run's arms side by side
     ciris-harness run new_id --spec runs/sleep_resume.yaml    # a first run with the spec's stills, pace and cycles
+    ciris-harness run chat_with_person --scroll-reach         # every screen visited, scrolled to its ends (below)
     ciris-harness churn attach --record mesh-all.json --readings seat.jsonl   # seat_peer_memory, reach: canonical
     ciris-harness server chat --binary B --work DIR            # one of CIRISServer's own scenarios (server.md)
     ciris-harness server list --binary B --work DIR            # the full list a server release is checked with
@@ -67,6 +68,7 @@ Back to the [README](../README.md).
 | `fetch_retry` | `retry-on-fetch`: a build retried only when its output names a fetch failure, never on a compile error |
 | `build` | the `build` job: the consumer's own build of a component, run, checked, hashed and handed to the mesh and platform jobs |
 | `call_matrix` | `call-matrix` ([call-matrix.md](call-matrix.md)): two scratch nodes and a room, the consumer's command from the manifest's `call_matrix`, the spec file and the results file, the board, the record |
+| `scroll_reach` | `run --scroll-reach` ([Scroll reach](#scroll-reach)): each screen a run or journey visits, scrolled to its ends; a tagged element no scroll brings on screen fails the run |
 
 ## The host's optional parts
 
@@ -273,6 +275,29 @@ say it. `ciris-harness plan` prints `you`, `app` or `node` on each line, and a j
 
 It does not arm the case proxy (every answer is the real node's, as in a dial), run cycles, or replay. Resolve
 counts a paced journey's holds from its cards without the shell's presses, because it imports no host part.
+
+## Scroll reach
+
+    ciris-harness run chat_with_person --test-url http://127.0.0.1:9091 --node-url ... --scroll-reach
+    ciris-harness run new_id --test-url ... --scroll-reach --scroll-reach-exempt '^menu_'
+
+A step presses what its card names, so a control nobody presses is never asked to be reachable. With
+`--scroll-reach`, a first run or a journey also sweeps every screen it visits: the screen it starts on, the screen
+after each step that draws a tag not yet judged there (at most four sweeps a screen), and the screen it ends on. A
+sweep reads the tree, scrolls down until the Screen's `scroll_to` raises (the end, or nothing to scroll), up to the
+top, and back to about where it began, reading the tree after every move. A Screen that also answers
+`scrollables()` (its drivable containers by name) is swept once per container, each move naming it.
+
+An element is reached when a read has it on screen: its `visible` member, else a width and a height above zero. One
+never reached fails the run, naming the screen, the step and the tags, unless every read put its top strictly inside
+the span of what was on screen (`no_area`: a zero-size marker inside the window) or its tag matches a
+`--scroll-reach-exempt` regex (a closed drawer composed off screen). A Screen whose elements carry neither is an
+`error`. The record's `scroll_reach` holds the verdict, the screens and each sweep that found something.
+
+The window is the leg's: run it on the compact leg to judge a phone's fold. It does not see rows a lazy list never
+composed, a control covered by an overlay, horizontal reach, or an element clipped by a container that does not
+scroll while something below it is still on screen (counted `no_area`). It came from CIRISClient 0.6.15, where a
+contact request under the add card could not be scrolled to on Android.
 
 ## Local iteration against your own build
 

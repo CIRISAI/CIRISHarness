@@ -90,6 +90,7 @@ ENGINE_MODULES = (
     "facts",              # a device's own facts, from the host, as answers under every explicit one; where each came from
     "journey",            # journeys: a task across cards from an owned app, the shell's presses, a seed, the counts
     "call_matrix",        # the call matrix: two scratch nodes, a keyed room, and the consumer's own clients in one call
+    "scroll_reach",       # scroll reach: every screen a run visits, scrolled to its ends; a tagged element out of reach fails
 )
 #: The package the engine modules live in.
 ENGINE_PACKAGE = "ciris_harness"

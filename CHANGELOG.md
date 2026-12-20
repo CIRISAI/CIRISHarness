@@ -3,6 +3,15 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- **Scroll reach** (`run --scroll-reach`, `scroll_reach.py`). A first run or a journey sweeps every screen it visits:
+  each drivable container scrolled to its ends, the tree read after every move, and a tagged element that no scroll
+  brings on screen fails the run, naming the screen, the step and the tags. A zero-size marker inside the window is
+  recorded as `no_area`, a tag matching `--scroll-reach-exempt` as exempt; a Screen that says neither `visible` nor
+  a size is an `error`. A Screen with `scrollables()` is swept per container by name. From CIRISClient 0.6.15: a
+  contact request below the add card could not be scrolled to on Android, and no run pressed it.
+
 ## 0.14.1 (2026-12-19)
 
 - **A call's frames socket is for one call** (#84, CIRISServer#1036). `Sock`, the scenarios' model of a client's

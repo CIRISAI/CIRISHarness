@@ -643,13 +643,14 @@ def cmd_run(args, texts: dict) -> int:  # noqa: PLR0915 — one run, top to bott
     from ciris_harness import first_run as fr  # noqa: PLC0415
     from ciris_harness import run_record as rr  # noqa: PLC0415
     from ciris_harness import run_spec  # noqa: PLC0415
+    from ciris_harness import scroll_reach as sr  # noqa: PLC0415
 
     j = cp.Journey().for_destination(args.destination)
     rec = rr.Recorder("run", {"destination": args.destination, "journey": True, "mode": args.mode,
                               "texts": dict(texts), "from_here": bool(getattr(args, "from_here", False))},
                       secrets=rr.secret_texts(texts))
     seeded: Optional[Seeded] = None
-    clips = camera = timeline = pace = None
+    clips = camera = timeline = pace = reach = None
     sink: dict = {}
     verdict, why = "error", ""
     reader = fr._node_reader()
@@ -739,6 +740,9 @@ def cmd_run(args, texts: dict) -> int:  # noqa: PLR0915 — one run, top to bott
         pace, said = fr._pace(spec, args)
         if said is not None:
             rec.doc["pace"] = said
+        reach = sr.from_args(args, drv, device=device)
+        if reach is not None:
+            hooks.append(reach.after_step)       # before the hold: a filmed run does not hold a screen being scrolled
         if pace is not None:
             hooks.append(pace.after_step)
         d = dr.DeviceDriver(drv, name=device, timeout=args.timeout, strict=not args.lenient, texts=texts,
@@ -749,6 +753,8 @@ def cmd_run(args, texts: dict) -> int:  # noqa: PLR0915 — one run, top to bott
         opening_hold = pace.step_s if pace is not None else 0.0
         if opening_hold:
             time.sleep(opening_hold)
+        if reach is not None:
+            reach.after_step(None)                 # the screen the journey opens on, before its first step
         t0 = time.monotonic()
         d.run(p.steps, after_step=lambda st: [h(st) for h in hooks])
         wall = time.monotonic() - t0
@@ -803,6 +809,12 @@ def cmd_run(args, texts: dict) -> int:  # noqa: PLR0915 — one run, top to bott
                 f"{h['read']} on the {h['host']} {h['why']}" for h in bad_then)
         else:
             verdict = "pass"
+        if reach is not None:
+            reach.after_step(None)                 # the screen the person lands on is swept too
+            rec.doc["scroll_reach"] = reach.as_dict()
+            said_reach, why_reach = reach.verdict()
+            if verdict == "pass" and said_reach != "pass":
+                verdict, why = said_reach, why_reach
         filmed = (rec.doc.get("clips") or {}).get("status")
         if verdict == "pass" and filmed not in (None, "pass"):
             verdict, why = "error", f"the journey held and its clip did not: clips {filmed}"
