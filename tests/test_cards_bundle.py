@@ -108,8 +108,9 @@ def test_the_members_resolve_into_the_bundle_and_the_record_names_it(consumer, t
     for m, rel in FRAGMENT.items():
         assert getattr(cfg, m) == root / rel and cfg.origin[m] == "cards_bundle", m
     assert cfg.overlays is None and cfg.dials is None           # what the fragment does not give stays unset
-    assert hc.bundle_named(cfg) == {"repo": REPO, "version": VERSION, "version_from": "manifest", "commit": COMMIT,
-                                    "sha256": hashlib.sha256(data).hexdigest(), "url": fake.urls[0]}
+    assert hc.bundle_named(cfg) == {"repo": REPO, "version": VERSION, "version_from": "manifest", "tag": f"v{VERSION}",
+                                    "asset": f"ciris-client-{VERSION}-cards.zip", "client_version": VERSION,
+                                    "commit": COMMIT, "sha256": hashlib.sha256(data).hexdigest(), "url": fake.urls[0]}
     d = cfg.as_dict()
     assert d["cards"] == "cards_bundle:cards" and d["card_model"] == "cards_bundle:cards/check_csd5_fake_bundle.py"
     assert d["cards_bundle"]["commit"] == COMMIT
@@ -419,7 +420,8 @@ def test_the_gate_of_bundled_cards_is_the_bundles_provenance_not_the_producers_g
     doc = mesh.gate("", gating())
     assert doc["verdict"] == "pass" and doc["gated_by"] == "producer" and "problems" not in doc
     assert doc["cards_bundle"] == {"repo": REPO, "version": VERSION, "version_from": PIN["pin_from"],
-                                   "commit": COMMIT, "sha256": doc["cards_bundle"]["sha256"],
+                                   "tag": f"v{VERSION}", "asset": f"ciris-client-{VERSION}-cards.zip",
+                                   "client_version": VERSION, "commit": COMMIT, "sha256": doc["cards_bundle"]["sha256"],
                                    "url": doc["cards_bundle"]["url"]}
     assert f"gated by their producer, {REPO}, at commit {COMMIT}" in doc["gate"]
 
@@ -511,3 +513,133 @@ def test_the_real_client_bundle_verifies_and_plans_both_first_run_destinations(t
     again = hc.HarnessConfig.resolve(manifest=root / hc.MANIFEST_NAME, env={cb.CACHE_ENV: str(tmp_path / "cache")},
                                      fetcher=Fake(error=OSError("no second fetch")))
     assert again.cards_bundle["cache"] == "hit"
+
+
+# ── a preview client's own bundle ─────────────────────────────────────────────
+
+PREVIEW = "preview-0.6.19-cards"
+PVERSION = "0.6.19+preview.g1a2b3c4"
+PASSET = f"ciris-client-{PVERSION}-cards.zip"
+API_URL = f"https://api.github.com/repos/{REPO}/releases/tags/{PREVIEW}"
+PZIP_URL = f"https://github.com/{REPO}/releases/download/{PREVIEW}/ciris-client-0.6.19%2Bpreview.g1a2b3c4-cards.zip"
+
+
+class Release:
+    """An injectable fetcher that answers the GitHub API for one release, and serves its assets by URL."""
+
+    def __init__(self, assets: dict, tag: str = PREVIEW, digests: dict | None = None):
+        self.tag, self.assets, self.digests, self.urls = tag, assets, digests or {}, []
+
+    def __call__(self, url: str, limit: int) -> bytes:
+        self.urls.append(url)
+        if url == f"https://api.github.com/repos/{REPO}/releases/tags/{self.tag}":
+            return json.dumps({"tag_name": self.tag, "prerelease": True, "assets": [
+                {"name": n, **({"digest": f"sha256:{self.digests[n]}"} if n in self.digests else {})}
+                for n in self.assets]}).encode()
+        for name, data in self.assets.items():
+            if url == cb.download_url(REPO, self.tag, name):
+                return data
+        raise OSError(f"404 {url}")
+
+
+def preview_assets(zip_bytes: bytes | None = None, *more: str) -> dict:
+    return {PASSET: build(version=PVERSION) if zip_bytes is None else zip_bytes,
+            f"ciris-client-{PVERSION}-localization.zip": b"not cards", "csd5-export.json": b"{}",
+            **{n: build(version=PVERSION) for n in more}}
+
+
+def test_a_preview_client_takes_its_own_releases_bundle_and_the_record_names_it(consumer, tmp_path):
+    assets = preview_assets()
+    fake = Release(assets)
+    cfg = hc.HarnessConfig.resolve(manifest=manifest(consumer, PIN), env=env(tmp_path), fetcher=fake, client=PREVIEW)
+    assert fake.urls == [API_URL, PZIP_URL]            # never the pin's v0.6.9 asset
+    sha = hashlib.sha256(assets[PASSET]).hexdigest()
+    assert hc.bundle_named(cfg) == {"repo": REPO, "version": PVERSION, "version_from": f"client {PREVIEW}",
+                                    "tag": PREVIEW, "asset": PASSET, "client_version": PVERSION, "commit": COMMIT,
+                                    "sha256": sha, "url": PZIP_URL}
+    assert cfg.origin["cards"] == "cards_bundle" and cfg.card_files("CSD-001")
+    assert cfg.as_dict()["cards_bundle"]["tag"] == PREVIEW
+
+
+@pytest.mark.parametrize("where", ["components", "arm"])
+def test_a_job_reads_the_preview_client_from_the_environment(consumer, tmp_path, where):
+    e = env(tmp_path)
+    pin_client = {"name": "client", "spec": "pin", "form": "pin"}
+    preview_client = {"name": "client", "spec": PREVIEW, "form": "preview"}
+    if where == "components":
+        e["HARNESS_COMPONENTS"] = json.dumps({"client": preview_client})
+    else:                                               # an A/B arm's own client replaces the run's
+        e["HARNESS_COMPONENTS"] = json.dumps({"client": pin_client})
+        e["HARNESS_ARM_CLIENT"] = json.dumps(preview_client)
+    fake = Release(preview_assets())
+    cfg = hc.HarnessConfig.resolve(manifest=manifest(consumer, PIN), env=e, fetcher=fake)
+    assert cfg.cards_bundle["tag"] == PREVIEW and cfg.cards_bundle["client_version"] == PVERSION
+
+
+@pytest.mark.parametrize("assets, want", [
+    ({"ciris-client-0.6.19+preview.g1a2b3c4-localization.zip": b"x"}, "has no *-cards.zip asset"),
+    (preview_assets(None, "ciris-client-0.6.19+preview.g9999999-cards.zip"), "has 2 *-cards.zip assets"),
+    ({"cards-0.6.19-cards.zip": b"x"}, "names its bundle 'cards-0.6.19-cards.zip'"),
+])
+def test_a_preview_release_without_exactly_one_cards_asset_is_refused_by_name(consumer, tmp_path, assets, want):
+    fake = Release(assets)
+    with pytest.raises(cb.BundleError, match=r"release preview-0\.6\.19-cards of CIRISAI/CIRISClient") as e:
+        hc.HarnessConfig.resolve(manifest=manifest(consumer, PIN), env=env(tmp_path), fetcher=fake, client=PREVIEW)
+    assert want in str(e.value)
+    assert fake.urls == [API_URL]                       # nothing downloaded, and never the pin's bundle
+
+
+def test_a_preview_bundle_whose_manifest_names_another_version_is_refused(consumer, tmp_path):
+    fake = Release(preview_assets(build(version="0.6.18")))
+    with pytest.raises(cb.BundleError) as e:
+        hc.HarnessConfig.resolve(manifest=manifest(consumer, PIN), env=env(tmp_path), fetcher=fake, client=PREVIEW)
+    msg = str(e.value)
+    assert f"release {PREVIEW}, asset {PASSET}" in msg
+    assert f"says client_version '0.6.18', not '{PVERSION}'" in msg
+    assert not list((tmp_path / "cache").rglob("manifest.json"))     # nothing kept
+
+
+def test_a_preview_bundle_whose_sha256_is_not_the_releases_is_refused(consumer, tmp_path):
+    assets = preview_assets()
+    fake = Release(assets, digests={PASSET: "0" * 64})
+    with pytest.raises(cb.BundleError, match="not the 0{64} the release names"):
+        hc.HarnessConfig.resolve(manifest=manifest(consumer, PIN), env=env(tmp_path), fetcher=fake, client=PREVIEW)
+    ok = Release(assets, digests={PASSET: hashlib.sha256(assets[PASSET]).hexdigest()})
+    cfg = hc.HarnessConfig.resolve(manifest=manifest(consumer, PIN), env=env(tmp_path), fetcher=ok, client=PREVIEW)
+    assert cfg.cards_bundle["cache"] == "fetched"
+    again = hc.HarnessConfig.resolve(manifest=manifest(consumer, PIN), env=env(tmp_path), fetcher=ok, client=PREVIEW)
+    assert again.cards_bundle["cache"] == "hit" and ok.urls.count(PZIP_URL) == 1
+
+
+def test_a_preview_release_that_cannot_be_read_is_an_error_by_name(consumer, tmp_path):
+    fake = Release(preview_assets(), tag="preview-other")
+    with pytest.raises(cb.BundleError, match=f"the release {PREVIEW} of {REPO} could not be read"):
+        hc.HarnessConfig.resolve(manifest=manifest(consumer, PIN), env=env(tmp_path), fetcher=fake, client=PREVIEW)
+
+
+@pytest.mark.parametrize("client", ["pin", "", "v0.6.19", "sha:1a2b3c4", "none", None])
+def test_every_other_client_form_takes_the_pinned_bundle_unchanged(consumer, tmp_path, client):
+    fake = Fake(build())
+    e = env(tmp_path)
+    if client is None:                                  # a job whose run named a non-preview client
+        e["HARNESS_COMPONENTS"] = json.dumps({"client": {"name": "client", "spec": "v0.6.19", "form": "tag"}})
+    cfg = hc.HarnessConfig.resolve(manifest=manifest(consumer, PIN), env=e, fetcher=fake, client=client)
+    assert fake.urls == [f"https://github.com/{REPO}/releases/download/v{VERSION}/ciris-client-{VERSION}-cards.zip"]
+    assert cfg.cards_bundle["version"] == VERSION and cfg.cards_bundle["version_from"] == PIN["pin_from"]
+    assert cfg.cards_bundle["tag"] == f"v{VERSION}"
+
+
+def test_resolve_takes_the_bundle_of_the_client_the_run_spec_names(bundled, tmp_path, monkeypatch):
+    from ciris_harness import resolve as r
+    m, _ = bundled
+    manifest(m.parent, PIN, runs="runs")
+    fake = Release(preview_assets())                    # serves the preview release only: no pin asset to fetch
+    monkeypatch.setattr(cb, "FETCHER", fake)
+    (m.parent / "runs" / "preview.yaml").write_text(
+        f"harness_run: 1\nrun: preview\ncomponents: {{client: {PREVIEW}}}\n", encoding="utf-8")
+    rec = tmp_path / "records"
+    assert r.main(["--root", ".", "--records", str(rec), "--inputs",
+                   json.dumps({"mode": "gate", "spec": "preview"})]) == 0
+    b = json.loads((rec / "resolve.json").read_text(encoding="utf-8"))["resolved"]["cards_bundle"]
+    assert (b["tag"], b["asset"], b["client_version"]) == (PREVIEW, PASSET, PVERSION)
+    assert fake.urls == [API_URL, PZIP_URL]

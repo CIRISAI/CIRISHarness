@@ -46,10 +46,12 @@ import os
 import re
 import shutil
 import tempfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Callable, Optional
 
+from ciris_harness import components as comp
 from ciris_harness import fixture as fxm
 from ciris_harness import harness_config as hc
 
@@ -63,6 +65,13 @@ FETCH_MAX_BYTES = 64 * 1024 * 1024
 BUNDLE_EXTRACT_MAX_BYTES = 256 * 1024 * 1024
 BUNDLE_MAX_ENTRIES = 20_000
 FETCH_TIMEOUT_S = 120
+#: The GitHub API, read for a preview release's assets; its answer is JSON, capped at this.
+API = "https://api.github.com"
+API_MAX_BYTES = 4 * 1024 * 1024
+TOKEN_ENVS = ("GITHUB_TOKEN", "GH_TOKEN")
+PREVIEW_PREFIX = "preview-"
+CARDS_SUFFIX = "-cards.zip"
+TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$")
 CACHE_ENV = "CIRIS_HARNESS_BUNDLE_CACHE"
 REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-.+][0-9A-Za-z.]+)?$")
@@ -154,11 +163,85 @@ def asset_url(repo: str, version: str) -> str:
     return f"https://github.com/{repo}/releases/download/v{version}/{asset_name(repo, version)}"
 
 
+def download_url(repo: str, tag: str, asset: str) -> str:
+    """The download URL of `asset` on the release `tag` (a `+` in a name is %2B, as GitHub writes it)."""
+    return f"https://github.com/{repo}/releases/download/{urllib.parse.quote(tag, safe='')}/" \
+           f"{urllib.parse.quote(asset, safe='')}"
+
+
+def release_api_url(repo: str, tag: str) -> str:
+    return f"{API}/repos/{repo}/releases/tags/{urllib.parse.quote(tag, safe='')}"
+
+
+def preview_tag(client: str | None) -> str | None:
+    """The release tag a `preview-<tag>` client names (the spec itself), else None (every other form)."""
+    s = (client or "").strip()
+    if not s.startswith(PREVIEW_PREFIX) or len(s) == len(PREVIEW_PREFIX):
+        return None
+    return s
+
+
+def client_of(env: dict) -> str:
+    """The run's client spec as the workflow passes it to a job: an A/B arm's own ($HARNESS_ARM_CLIENT), else
+    $HARNESS_COMPONENTS' `client`; empty when neither names one (a local run: the pin)."""
+    doc = comp.from_env(env) or {}
+    c = doc.get("client")
+    return str(c.get("spec") or "") if isinstance(c, dict) else ""
+
+
+def preview_asset(repo: str, tag: str, fetcher: Fetcher) -> dict:
+    """The one `*-cards.zip` asset on the release `tag`: {asset, version, url, digest}. A BundleError names the
+    release when it cannot be read, when it holds no such asset or more than one, or when the asset's name does not
+    carry a version."""
+    who = f"the card bundle for client {tag}"
+    if not TAG_RE.match(tag):
+        raise BundleError(f"{who}: {tag!r} is not a release tag")
+    url = release_api_url(repo, tag)
+    try:
+        data = fetcher(url, API_MAX_BYTES)
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        raise BundleError(f"{who}: the release {tag} of {repo} could not be read: {url}: {type(e).__name__}: "
+                          f"{e}") from None
+    if len(data) > API_MAX_BYTES:
+        raise BundleError(f"{who}: the release {tag} of {repo}: {url} answered more than {API_MAX_BYTES} bytes")
+    try:
+        doc = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as e:
+        raise BundleError(f"{who}: the release {tag} of {repo}: {url} is not JSON ({e})") from None
+    if not isinstance(doc, dict) or doc.get("tag_name") != tag or not isinstance(doc.get("assets"), list):
+        raise BundleError(f"{who}: {url} is not the release {tag} of {repo} (no `tag_name` {tag!r} with `assets`)")
+    names = [a.get("name") for a in doc["assets"] if isinstance(a, dict) and isinstance(a.get("name"), str)]
+    cards = sorted(n for n in names if n.endswith(CARDS_SUFFIX))
+    if not cards:
+        raise BundleError(f"{who}: the release {tag} of {repo} has no *{CARDS_SUFFIX} asset (it has "
+                          f"{sorted(names) or 'none'}); a preview's cards come from its own release, never the pin's")
+    if len(cards) > 1:
+        raise BundleError(f"{who}: the release {tag} of {repo} has {len(cards)} *{CARDS_SUFFIX} assets {cards}; "
+                          "it has exactly one")
+    name = cards[0]
+    prefix = asset_name(repo, "").removesuffix(CARDS_SUFFIX)      # `ciris-client-`
+    version = name[len(prefix):-len(CARDS_SUFFIX)] if name.startswith(prefix) else ""
+    if not VERSION_RE.match(version):
+        raise BundleError(f"{who}: the release {tag} of {repo} names its bundle {name!r}, not "
+                          f"{prefix}<X.Y.Z[+local]>{CARDS_SUFFIX}")
+    digest = next((a.get("digest") for a in doc["assets"] if isinstance(a, dict) and a.get("name") == name), None)
+    sha = digest[len("sha256:"):] if isinstance(digest, str) and digest.startswith("sha256:") else ""
+    return {"asset": name, "version": version, "url": download_url(repo, tag, name),
+            "digest": sha if HEX64_RE.match(sha) else ""}
+
+
 def fetch(url: str, limit: int = FETCH_MAX_BYTES) -> bytes:
-    """At most `limit` + 1 bytes, over HTTPS, without a token; every read bounded by FETCH_TIMEOUT_S."""
+    """At most `limit` + 1 bytes, over HTTPS; every read bounded by FETCH_TIMEOUT_S. A release asset is fetched
+    without a token; a read of the GitHub API sends $GITHUB_TOKEN or $GH_TOKEN when one is set (to that host only)."""
     if not url.startswith("https://"):
         raise ValueError(f"the card bundle is fetched over https only, not {url!r}")
-    req = urllib.request.Request(url, headers={"User-Agent": "ciris-harness"})
+    headers = {"User-Agent": "ciris-harness"}
+    if url.startswith(API + "/"):
+        headers["Accept"] = "application/vnd.github+json"
+        token = next((os.environ[k] for k in TOKEN_ENVS if os.environ.get(k)), "")
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as r:  # noqa: S310 - https only, checked above
         return r.read(limit + 1)
 
@@ -182,10 +265,10 @@ def _sha256(p: Path) -> str:
     return h.hexdigest()
 
 
-def verify(root: Path, version: str) -> dict:
+def verify(root: Path, version: str, who: str = "") -> dict:
     """The unpacked tree checked against its manifest.json: the manifest's shape, its version, and every file's
     digest, none missing and none unlisted. Returns the manifest."""
-    who = f"the card bundle for client {version}"
+    who = who or f"the card bundle for client {version}"
     try:
         doc = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -196,8 +279,8 @@ def verify(root: Path, version: str) -> dict:
         raise BundleError(f"{who}: {MANIFEST} is a bundle of format {FORMAT} ({{\"bundle\": {FORMAT}, ...}}), not "
                           f"{doc.get('bundle') if isinstance(doc, dict) else doc!r}")
     if doc.get("client_version") != version:
-        raise BundleError(f"{who}: its {MANIFEST} says client_version {doc.get('client_version')!r}; a bundle is "
-                          f"taken only for the version asked for")
+        raise BundleError(f"{who}: its {MANIFEST} says client_version {doc.get('client_version')!r}, not "
+                          f"{version!r}; a bundle is taken only for the version asked for")
     if not isinstance(doc.get("commit"), str) or not COMMIT_RE.match(doc["commit"]):
         raise BundleError(f"{who}: {MANIFEST}'s `commit` is a hex commit sha, not {doc.get('commit')!r}")
     files = doc.get("files")
@@ -254,14 +337,15 @@ def members(root: Path, version: str) -> dict:
     return out
 
 
-def _cached(vdir: Path, version: str):
-    """A tree already unpacked for this version that still verifies: (root, meta, manifest), or None."""
+def _cached(vdir: Path, version: str, want: str = ""):
+    """A tree already unpacked for this version (of the zip `want`, when the release names its sha256) that still
+    verifies: (root, meta, manifest), or None."""
     if not vdir.is_dir():
         return None
     for meta_path in sorted(vdir.glob("*.json")):
         sha = meta_path.stem
         root = vdir / sha
-        if not HEX64_RE.match(sha) or not root.is_dir():
+        if not HEX64_RE.match(sha) or not root.is_dir() or (want and sha != want):
             continue
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -276,25 +360,40 @@ def _cached(vdir: Path, version: str):
     return None
 
 
-def take(spec: dict, base: Path, env: dict, fetcher: Optional[Fetcher] = None) -> tuple[dict, dict]:
-    """The bundle a `cards_bundle` spec names, fetched (or taken from the cache), verified and unpacked.
+def take(spec: dict, base: Path, env: dict, fetcher: Optional[Fetcher] = None,
+         client: Optional[str] = None) -> tuple[dict, dict]:
+    """The bundle a `cards_bundle` spec names, fetched (or taken from the cache), verified and unpacked; for a run
+    whose client is `preview-<tag>` (`client`, else the environment's, client_of), that release's own bundle.
     Returns (members -> paths in the bundle, what the run record keeps)."""
-    version = pinned_version(spec, base)
     repo = spec["repo"]
-    who = f"the card bundle for client {version}"
-    url = asset_url(repo, version)
+    get = fetcher or FETCHER or fetch
+    client = client_of(env) if client is None else client
+    tag = preview_tag(client)
+    want = ""
+    if tag is not None:
+        found = preview_asset(repo, tag, get)
+        version, asset, url, want = found["version"], found["asset"], found["url"], found["digest"]
+        version_from = f"client {tag}"
+        who = f"the card bundle for client {version} (release {tag}, asset {asset})"
+    else:
+        version = pinned_version(spec, base)
+        tag, asset, url = f"v{version}", asset_name(repo, version), asset_url(repo, version)
+        version_from = spec["pin_from"] if spec["version"] == "pin" else "manifest"
+        who = f"the card bundle for client {version}"
     vdir = cache_root(env) / "cards-bundles" / repo.replace("/", "__") / version
-    hit = _cached(vdir, version)
+    hit = _cached(vdir, version, want)
     cache = "hit"
     if hit is None:
         cache = "fetched"
         try:
-            data = (fetcher or FETCHER or fetch)(url, FETCH_MAX_BYTES)
+            data = get(url, FETCH_MAX_BYTES)
         except (OSError, ValueError, http.client.HTTPException) as e:
             raise BundleError(f"{who} could not be fetched: {url}: {type(e).__name__}: {e}") from None
         if len(data) > FETCH_MAX_BYTES:
             raise BundleError(f"{who} could not be fetched: {url} is larger than {FETCH_MAX_BYTES} bytes")
         sha = hashlib.sha256(data).hexdigest()
+        if want and sha != want:
+            raise BundleError(f"{who}: {url} has sha256 {sha}, not the {want} the release names")
         vdir.mkdir(parents=True, exist_ok=True)
         tmp = Path(tempfile.mkdtemp(prefix=".unpack-", dir=vdir))
         try:
@@ -303,7 +402,7 @@ def take(spec: dict, base: Path, env: dict, fetcher: Optional[Fetcher] = None) -
                                  max_bytes=BUNDLE_EXTRACT_MAX_BYTES)
             except fxm.FixtureError as e:
                 raise BundleError(f"{who} ({url}): {e}") from None
-            doc = verify(tmp, version)
+            doc = verify(tmp, version, who)
             members(tmp, version)                 # refused here, before the tree is kept
             root = vdir / sha
             try:
@@ -322,7 +421,8 @@ def take(spec: dict, base: Path, env: dict, fetcher: Optional[Fetcher] = None) -
     else:
         root, meta, doc = hit
     found = members(root, version)
-    record = {"repo": repo, "version": version, "version_from": spec["pin_from"] if spec["version"] == "pin"
-              else "manifest", "commit": doc["commit"], "sha256": meta.get("sha256"), "url": meta.get("url", url),
-              "files": len(doc["files"]), "members": sorted(found), "cache": cache, "root": str(root)}
+    record = {"repo": repo, "version": version, "version_from": version_from, "tag": tag, "asset": asset,
+              "client_version": doc["client_version"], "commit": doc["commit"], "sha256": meta.get("sha256"),
+              "url": meta.get("url", url), "files": len(doc["files"]), "members": sorted(found), "cache": cache,
+              "root": str(root)}
     return found, record

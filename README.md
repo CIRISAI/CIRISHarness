@@ -176,6 +176,11 @@ publishes them, and every job takes them from there before it reads them.
   timeout. Every file other than `manifest.json` must be listed with its sha256, and every listed file present; a
   `client_version` other than the one asked for is refused. It is extracted with the fixtures' checks: no absolute
   path, no `..`, no symlink, capped in size and entries.
+- When the run's client is `preview-<tag>`, the bundle is that release's: its one `*-cards.zip` asset, whose name
+  gives the version (it may carry a local segment, `0.6.19+preview.g1a2b3c4`); the bundle's `client_version` must
+  be that version. No such asset, or more than one, is refused by name, and nothing falls back to the pin's bundle.
+  The release is read from the GitHub API (with `$GITHUB_TOKEN` or `$GH_TOKEN` when one is set). Every other
+  client form takes the bundle `version` names, as above.
 - It is cached under the work directory (`$HARNESS_WORK`, or `$CIRIS_HARNESS_BUNDLE_CACHE`) by version and the zip's
   sha256, so each runner fetches it once; a cached tree is verified again before it is used.
 - A member the bundle provides must not also be given locally (manifest, argument or environment): that is refused
@@ -189,7 +194,8 @@ publishes them, and every job takes them from there before it reads them.
 - A consumer's own gate runs either way: define `consumer_gate(cfg, target)` in the `adapters` module, returning
   `{"verdict": "pass" | "fail" | "unimplemented" | "error", "failure": why or None}`. Its row is the record's
   `consumer_gate`, and the worse verdict is the job's; one that raises or answers anything else is `error`.
-- Every record names it: version, where the version came from, commit, the zip's sha256. Card paths in a record are
+- Every record names it: version, where the version came from, the release tag and asset, the bundle's
+  `client_version`, commit, the zip's sha256. Card paths in a record are
   written `cards_bundle:<path>`, the same on every runner, so `replay` compares like with like.
 
 [`examples/agent/ciris-harness.json`](examples/agent/ciris-harness.json) is the worked example.
@@ -247,6 +253,7 @@ Each of `server`, `agent`, `client` and `edge` takes one of these forms:
 | `test-X.Y.Z-<8 hex>` | A release candidate. |
 | `pypi:X.Y.Z` | A version from PyPI. |
 | `wheel:<url>#sha256=<hex>` | One wheel, checked against its hash. |
+| `preview-<tag>` | Client only: the CIRISClient prerelease tagged `preview-<tag>`. With a `cards_bundle`, the cards are that release's own `*-cards.zip`, not the pin's (see "Using another repository's cards"). |
 | `build` or `build:<sha>` | Your own commit, built in this run. See [docs/own-build.md](docs/own-build.md). |
 | `none` | This run does not need the component. |
 

@@ -659,7 +659,7 @@ jobs:
       - name: Joint checks over every place's evidence
         if: always() && needs.resolve.outputs.joint != ''
         timeout-minutes: 32
-        env: {HARNESS_SPEC: "${{ inputs.spec }}"}
+        env: {HARNESS_SPEC: "${{ inputs.spec }}", HARNESS_COMPONENTS: "${{ needs.resolve.outputs.components }}"}
         run: ciris-harness joint --records records --evidence evidence --out records/joint
       # AN A/B RUN (ab.py): both arms side by side, before the merge so the verdict counts the comparison. Pillow,
       # when it installs, gives each differing pair a pixel figure; without it the figure is null and says why.
