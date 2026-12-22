@@ -240,7 +240,7 @@ resolve ──► gate ──► build ──► mesh ──────► verd
 | `mesh` | Starts the nodes, runs the suites or the scenario, and tears everything down. |
 | `suite` | Only for a suite run that starts no node: one lane per runner, each running its share of the suites' cases. |
 | `platform` | One job per platform: brings one app up on Linux, Windows, macOS, Android or iOS and drives it. |
-| `verdict` | Merges every job's record into one, and gives the one verdict. |
+| `verdict` | Merges every job's record into one, and gives the one verdict. A job or a platform leg the run asked for that did not run is named, and the run is not a pass. |
 
 ### Choosing versions
 

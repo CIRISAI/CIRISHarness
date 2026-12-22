@@ -354,6 +354,38 @@ CIRISClient. No match, two different versions, something that is not X.Y.Z, or a
 by name. A component not in `pins` still asks the adapters' `pins()`, as before. The jobs that drive (`gate` for
 `consumer_gate`, `mesh`, `platform`) import the adapters module, and need the consumer's dependencies installed.
 
+## The verdict
+
+`ciris-harness verdict` merges every job's record into one record and one of the four statuses: the worst of its
+rows, in the order `error`, `fail`, `unimplemented`, `pass`. A row is a record that came back, or one of the rows
+below, which the verdict adds itself from what the workflow tells it: each job's result (`--job-result`) and what
+`resolve` planned (`--planned`). A row that names something that did not run, or did not report, is an `error`.
+
+| row | when | it says |
+|---|---|---|
+| `(job <name>)` | the job ended anything but `success` or `skipped`, and no record of its own is red | "the build job ended abandoned and left no record saying why" |
+| `(job <name>)` | `resolve` planned the job, it was skipped, and every job it needs ended as it should | "resolve planned the platform job and it was skipped, with every job it needs done" |
+| `(platform legs)` | the platform job was skipped, and legs `resolve` planned have no record | "no platform leg ran: 3 skipped (linux, windows, ios), after the build job ended abandoned" |
+| `(leg <name>)` | the platform job ran, and a leg `resolve` planned has no record | "resolve planned the leg android-b and no record of it came back" |
+| `(lane <n>)` | a planned lane of a suite run has no record | "resolve planned lane 2 of 2 and no record of it came back" |
+| `(cases <suite>)` | always, for a suite with `cases`: `pass` when each case was reported once by its own lane, `error` naming each that was not, `unimplemented` for a skipped one | see [mesh-job.md](mesh-job.md#lanes-a-suite-run-that-starts-no-node) |
+| `(chunk <name>)`, `(joint <name>)`, `(ab comparison)` | a planned node chunk, joint check or A/B comparison has no record | see [cross-runner.md](cross-runner.md) and [capture-and-ab.md](capture-and-ab.md#the-verdict) |
+
+**Only `success` and `skipped` are a job that ended as it should.** The verdict lists those two, and not the
+results that are red, so a result it has not heard of is never a pass. `abandoned` is one: a job that never got a
+runner ended so in CIRISAgent run 51049503369, and on 0.14.3 that run read `pass`.
+
+**The legs a run asked for are the ones `resolve` planned.** The `platforms` input narrows them: `platforms: linux`
+plans one leg and the run is judged on that one. `platforms: none`, or a spec or components that need no leg, plans
+none and is asked for none. A planned leg that did not run is never a pass. Asked for and not run is `error`, the
+status of a run that broke: not `fail`, because the product was never asked, and not `unimplemented`, because the
+engine could have run it.
+
+**One skip adds no row:** a mesh, suite or platform job after a build whose own record is red. That record says
+why, the run's verdict is the build's (`fail` for a build that did not compile), and the jobs that waited for it
+are not listed. A build that left no red record (a lost runner, a build that never got one) explains nothing, so
+the verdict names the build job and the legs.
+
 ## Concurrency: one mesh runs, and only one run waits
 
 > **At most one run waits per repository in the mesh group. A newer dispatch replaces the run that is waiting, and

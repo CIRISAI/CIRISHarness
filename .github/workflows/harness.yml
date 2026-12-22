@@ -48,7 +48,8 @@
 # one), each with `platform` and `name` <component>-<os>: its artifacts are harness-build-<component>-<os>, and each
 # leg's install takes the one for its own OS. A one-label build's entry has no `name`, and its artifacts are named by
 # the component, as before. A failed build fails the run by name; the
-# mesh and platform jobs do not start on one.
+# mesh and platform jobs do not start on one, nor on one that was cancelled or never got a runner, and the verdict
+# then names the build job and the platform legs that did not run.
 #
 # SECRETS are named one by one. Never `secrets: inherit`. No input is spliced into a shell line: each goes
 # through `env:` (an input is text a person typed).
@@ -704,8 +705,10 @@ jobs:
         run: ciris-harness rendezvous close
       - id: v
         name: Merge the records into one verdict
-        # Every job's result, and what resolve planned: a job that failed, was cancelled or was skipped when it should
-        # have run, and left no record saying why, is an error by name (a lost runner uploads nothing).
+        # Every job's result, and what resolve planned: a job that ended anything but success or skipped, or was
+        # skipped when it should have run, and left no record saying why, is an error by name (a lost runner uploads
+        # nothing; a job that never got a runner ends `abandoned`). So are the platform legs resolve planned, when
+        # the platform job was skipped and none of them ran.
         env:
           RESOLVE_RESULT: ${{ needs.resolve.result }}
           GATE_RESULT: ${{ needs.gate.result }}

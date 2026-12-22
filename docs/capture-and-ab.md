@@ -332,7 +332,9 @@ limits: `true` can still be a difference in data, and `false` can hide a change 
 - Two arms that look different is never a failure. Telling them apart is the point.
 - Every leg resolve planned is accounted for by name. If `android-b` leaves no record (a lost runner), the verdict
   has an `error` row for that leg, even when `android-a` left a red one. A planned A/B run with no comparison record
-  is an `error` too. Legs skipped after a failed build are not asked for: the build's row already says why.
+  is an `error` too. Legs skipped after a failed build are not asked for: the build's own red record already says
+  why. Legs skipped for any other reason are named in one `error` row
+  ([reference.md](reference.md#the-verdict)).
 
 A sample, trimmed:
 

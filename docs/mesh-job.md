@@ -95,9 +95,9 @@ episodes, each on an agent in a container against a live model) can run on sever
   `ubuntu-latest`, with the same checkout, install and build steps as `mesh` and the three model keys on its run
   step only; the `mesh` job does not run. A lane is `ciris-harness mesh --kind suite --chunk <lane>`, and its record
   (command `suite`, `suite-lane-<n>.json`) is uploaded as `harness-records-suite-<n>`. The verdict job hears the
-  job's result and the plan: a planned lane that left no record, or a job that failed or was cancelled without a red
-  record, is an `error` by name. Every suite runs in every lane; a suite without `cases` gets `{lane}` and `{lanes}`
-  to share the work itself.
+  job's result and the plan: a planned lane that left no record, or a job that ended anything but `success` or
+  `skipped` without a red record, is an `error` by name ([reference.md](reference.md#the-verdict)). Every suite
+  runs in every lane; a suite without `cases` gets `{lane}` and `{lanes}` to share the work itself.
 - **The deal.** A suite may declare `cases: <path>`, relative to the consumer's checkout: a JSON list of
   `{"name": "<case>", "weight": <number>}`. `weight` is optional (1 by default; the resolve record names which
   defaulted) and above 0; names are non-empty and unique; no other member. `resolve` reads it and refuses a bad

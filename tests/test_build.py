@@ -368,7 +368,7 @@ def test_a_failed_build_job_without_a_record_is_an_error_never_a_pass(tmp_path):
     recs.mkdir()
     (recs / "resolve.json").write_text(json.dumps({"command": "resolve", "verdict": "pass"}), encoding="utf-8")
     assert v.merge(recs)["verdict"] == "pass"
-    for result in ("failure", "cancelled"):
+    for result in ("failure", "cancelled", "abandoned"):       # `abandoned`: a build that never got a runner
         got = v.merge(recs, {"build": result})
         assert got["verdict"] == "error" and f"the build job ended {result}" in got["why"]
     assert v.merge(recs, {"build": "skipped"})["verdict"] == "pass"

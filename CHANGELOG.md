@@ -3,6 +3,25 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- **A run whose platform legs did not run is red, and names them** (#104, CIRISAgent run 51049503369). That run asked
+  for three legs (`platforms: linux windows ios`) with its agent built once per runner OS. The macOS build never got
+  a runner, so the `build` job's result was `abandoned`, the platform job was skipped, and the verdict read `pass`
+  on the four records that did come back. Three rules let it through. The verdict listed the job results that are
+  red (`failure`, `cancelled`), and `abandoned` was not one. The platform job's skip was taken for the skip after a
+  failed build, whose own row says why. And a platform job that was skipped was not asked for its legs. Now only
+  `success` and `skipped` are a job that ended as it should: any other result, with no red record of the job's own,
+  is an `error` row by name ("the build job ended abandoned and left no record saying why"). And when the platform
+  job was skipped, the legs `resolve` planned are named in one `error` row: "no platform leg ran: 3 skipped (linux,
+  windows, ios), after the build job ended abandoned". **After this bump a run that used to end green with every
+  leg skipped ends red.** A run narrowed on purpose is judged on the legs it asked for: `platforms: linux` plans one
+  leg, and `platforms: none`, or a spec or components that need no leg, plans none. A build that failed and wrote
+  its own red record is still the run's `fail`, and the jobs that waited for it add no row. A build job that ended
+  `failure` or `cancelled` with no record was an `error` before; it now names the legs that waited for it as well.
+  Asked for and not run is `error` (the run itself broke): not `fail` (the product was never asked) and not
+  `unimplemented` (the engine could have run it). docs/reference.md, "The verdict".
+
 ## 0.14.3 (2026-12-22)
 
 - **The gate plans a with-AI target with the texts the legs type** (CIRISAgent run 50953197024). The `gate` job
