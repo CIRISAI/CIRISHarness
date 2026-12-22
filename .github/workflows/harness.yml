@@ -249,6 +249,11 @@ jobs:
       HARNESS_COMPONENTS: ${{ needs.resolve.outputs.components }}
       # the target is planned with the texts the platform legs type for this model (with_ai.first_run_texts)
       HARNESS_MODEL: ${{ inputs.model }}
+      # A preview client's cards are found through the GitHub API (cards_bundle.preview_asset), and the gate takes
+      # the cards: the caller's token, read-only, as resolve, mesh, suite and platform have it. Without one the
+      # read is counted against the runner's address, which other jobs share, and GitHub refused it with HTTP 403
+      # (CIRISAgent runs 51058427649 and 51113576957; in the first the gate was the run's only red).
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: {repository: "${{ needs.resolve.outputs.repository }}", ref: "${{ needs.resolve.outputs.ref }}", persist-credentials: false}
@@ -659,10 +664,15 @@ jobs:
         if: needs.resolve.outputs.joint != ''
         timeout-minutes: 10
         with: {pattern: "harness-evidence-*", path: evidence/}
+      # It reads the consumer's manifest, and so takes its cards: a preview client's through the GitHub API, with
+      # the caller's token (read-only), on this step alone of the job.
       - name: Joint checks over every place's evidence
         if: always() && needs.resolve.outputs.joint != ''
         timeout-minutes: 32
-        env: {HARNESS_SPEC: "${{ inputs.spec }}", HARNESS_COMPONENTS: "${{ needs.resolve.outputs.components }}"}
+        env:
+          HARNESS_SPEC: ${{ inputs.spec }}
+          HARNESS_COMPONENTS: ${{ needs.resolve.outputs.components }}
+          GH_TOKEN: ${{ github.token }}
         run: ciris-harness joint --records records --evidence evidence --out records/joint
       # AN A/B RUN (ab.py): both arms side by side, before the merge so the verdict counts the comparison. Pillow,
       # when it installs, gives each differing pair a pixel figure; without it the figure is null and says why.

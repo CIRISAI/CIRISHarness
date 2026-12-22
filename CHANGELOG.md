@@ -53,6 +53,20 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   own, where the journey used to take the spec's first device; a leg that is none of the spec's devices applies no
   name. Held by tests against fakes. docs/reference.md, "Journeys".
 
+- **The gate job reads a preview client's cards with the caller's token** (CIRISAgent runs 51058427649 and
+  51113576957). With `client: preview-<tag>` the cards bundle is found through the GitHub API, and every command
+  that reads the consumer's manifest takes the cards. `resolve`, `mesh`, `suite` and `platform` had `GH_TOKEN` in
+  their environment; the `gate` job did not, so its read was sent without a token, was counted against the
+  runner's address, which other jobs share, and was refused: "HTTP Error 403: rate limit exceeded". The gate was
+  `error` and the run read red, in the first of those runs with every leg passing. The `gate` job now has `GH_TOKEN`
+  from `github.token`, and so has the step of `verdict` that runs the joint checks, which takes the cards the same
+  way. A caller grants nothing new: it is the token the other jobs already had, read-only. A released client
+  (`pin`, `vX.Y.Z`) was not affected: its bundle is downloaded from the release with no API read. When GitHub does
+  refuse the read (HTTP 403 or 429), the error now says so in plain words: "GitHub refused the read as too many
+  requests (HTTP 403: rate limit exceeded). No token was sent ... A token in $GH_TOKEN raises the limit". It says
+  whether a token was set and never the token. A test reads the workflow and fails when a step that can fetch a
+  client's cards has no token.
+
 ## 0.14.3 (2026-12-22)
 
 - **The gate plans a with-AI target with the texts the legs type** (CIRISAgent run 50953197024). The `gate` job

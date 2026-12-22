@@ -30,6 +30,13 @@ release of a public repository needs none, so no job is given a new permission. 
 that fails is a BundleError ("the card bundle for client X could not be fetched: ..."), which every job reports as
 `error`; nothing falls back to a local copy. Tests pass a `fetcher(url, limit) -> bytes`.
 
+A PREVIEW CLIENT (`preview-<tag>`) is the one case that reads the GitHub API: the release's assets are listed there
+to find its one `*-cards.zip` (preview_asset). That read sends `$GITHUB_TOKEN` or `$GH_TOKEN` when one is set; the
+download of the bundle never does. Without a token GitHub counts the read against the address it comes from, which
+a hosted runner shares with other jobs, and refuses it once that address has made too many (HTTP 403 or 429): the
+reusable workflow therefore gives every job that takes the cards the caller's token. A read GitHub refused that
+way says so in plain words, and whether a token was set, never the token (`refused`).
+
 CACHING. Under `$CIRIS_HARNESS_BUNDLE_CACHE`, else `$HARNESS_WORK`, else `$RUNNER_TEMP/harness`, else
 `~/.cache/ciris-harness`: `cards-bundles/<owner>__<repo>/<version>/<zip sha256>/` is the unpacked tree and
 `<zip sha256>.json` beside it what the record keeps. A later resolve on the same runner removes any `__pycache__`
@@ -189,6 +196,34 @@ def client_of(env: dict) -> str:
     return str(c.get("spec") or "") if isinstance(c, dict) else ""
 
 
+def refused(e: BaseException) -> str:
+    """What it means, in plain words, that GitHub answered a read of its API with HTTP 403 or 429; "" for any other
+    failure. A read sent without a token is counted against the address it comes from, and a hosted runner shares
+    its address with other jobs, so that limit can be used up before a run makes its first read (CIRISAgent runs
+    51058427649 and 51113576957: the gate job, "HTTP Error 403: rate limit exceeded", in the first with every leg
+    passing). It says whether a token was set, and never the token."""
+    code = getattr(e, "code", None)
+    if code not in (403, 429):
+        return ""
+    reason = str(getattr(e, "reason", "") or "")
+    headers = getattr(e, "headers", None)
+    get = headers.get if headers is not None and hasattr(headers, "get") else (lambda name: None)
+    many = (code == 429 or "rate limit" in reason.lower() or str(get("x-ratelimit-remaining")) == "0"
+            or get("retry-after") is not None)
+    what = "GitHub refused the read" + (" as too many requests" if many else "") + f" (HTTP {code}" + (
+        f": {reason})" if reason else ")")
+    names = " or ".join(f"${k}" for k in reversed(TOKEN_ENVS))
+    if any(os.environ.get(k) for k in TOKEN_ENVS):
+        return f"{what}, though a token was sent ({names} is set): " + (
+            "that token's own limit is used up, or GitHub is holding these reads back for a while" if many else
+            "that token may not read this repository")
+    return (f"{what}. No token was sent ({names}: neither is set), and GitHub counts such a read against the "
+            "address it comes from, which a hosted runner shares with other jobs" + (
+                "" if many else ", and refuses it this way when that address has made too many")
+            + ". A token in $GH_TOKEN raises the limit: in a workflow, `GH_TOKEN: ${{ github.token }}` in the "
+              "job's `env`")
+
+
 def preview_asset(repo: str, tag: str, fetcher: Fetcher) -> dict:
     """The one `*-cards.zip` asset on the release `tag`: {asset, version, url, digest}. A BundleError names the
     release when it cannot be read, when it holds no such asset or more than one, or when the asset's name does not
@@ -200,8 +235,8 @@ def preview_asset(repo: str, tag: str, fetcher: Fetcher) -> dict:
     try:
         data = fetcher(url, API_MAX_BYTES)
     except (OSError, ValueError, http.client.HTTPException) as e:
-        raise BundleError(f"{who}: the release {tag} of {repo} could not be read: {url}: {type(e).__name__}: "
-                          f"{e}") from None
+        why = refused(e) or f"{type(e).__name__}: {e}"
+        raise BundleError(f"{who}: the release {tag} of {repo} could not be read: {url}: {why}") from None
     if len(data) > API_MAX_BYTES:
         raise BundleError(f"{who}: the release {tag} of {repo}: {url} answered more than {API_MAX_BYTES} bytes")
     try:

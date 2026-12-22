@@ -180,7 +180,11 @@ publishes them, and every job takes them from there before it reads them.
   gives the version (it may carry a local segment, `0.6.19+preview.g1a2b3c4`); the bundle's `client_version` must
   be that version. No such asset, or more than one, is refused by name, and nothing falls back to the pin's bundle.
   The release is read from the GitHub API (with `$GITHUB_TOKEN` or `$GH_TOKEN` when one is set). Every other
-  client form takes the bundle `version` names, as above.
+  client form takes the bundle `version` names, as above. The reusable workflow sets `GH_TOKEN` from the caller's
+  own token in every job that takes the cards (`resolve`, `gate`, `mesh`, `suite`, `platform`, and the joint check
+  in `verdict`). A read sent without a token is counted against the runner's address, which other jobs share, and
+  GitHub refuses it (HTTP 403 or 429) once that address has made too many; the error then says so, and that a
+  token in `$GH_TOKEN` raises the limit.
 - It is cached under the work directory (`$HARNESS_WORK`, or `$CIRIS_HARNESS_BUNDLE_CACHE`) by version and the zip's
   sha256, so each runner fetches it once; a cached tree is verified again before it is used.
 - A member the bundle provides must not also be given locally (manifest, argument or environment): that is refused

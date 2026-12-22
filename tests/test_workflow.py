@@ -6,6 +6,7 @@ input spliced into a shell line. The examples are checked against it. Each check
 
 from __future__ import annotations
 
+import ast
 import copy
 import json
 import re
@@ -15,6 +16,7 @@ import pytest
 import yaml
 
 import ciris_harness
+from ciris_harness import __main__ as cli
 from ciris_harness import capped
 from ciris_harness import harness_config as hc
 from ciris_harness import resolve as r
@@ -23,6 +25,7 @@ from ciris_harness import run_spec
 ROOT = Path(__file__).resolve().parents[1]
 WF = ROOT / ".github" / "workflows" / "harness.yml"
 EXAMPLES = ROOT / "examples"
+SRC = ROOT / "src" / "ciris_harness"
 MESH_JOBS = ("mesh", "platform")
 #: The model keys the mesh step's suites read (named one by one; the platform job has the same three).
 MODEL_KEYS = ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "DEEPINFRA_API_KEY")
@@ -537,3 +540,129 @@ def test_the_ratchet_example_is_a_network_no_node_suite_over_five_lanes(tmp_path
     assert {k: x["status"] for k, x in out["components"].items()} == {
         "server": c.UNUSED, "client": c.UNUSED, "edge": c.UNUSED, "agent": c.RESOLVED}
     assert sum(len(e["slices"]["m4"]["names"]) for e in out["lanes"]) == 158
+
+
+# ── the caller's token, wherever a command can read the GitHub API ───────────
+
+#: The card runner's own commands (`run`, `plan`, `dial run`, ...), which are none of the tools: first_run.py.
+CARD_RUNNER = "(the card runner)"
+#: The tools whose command resolves the consumer's configuration with its card bundle. With `client: preview-<tag>`
+#: the bundle is found through the GitHub API (cards_bundle.preview_asset), and that read needs the caller's token:
+#: without one it is counted against the runner's address and refused once that is used up. Read off the source
+#: (takes_the_cards); a test holds this to it.
+TAKES_THE_CARDS = {"resolve", "mesh", "platform", "joint", "scene", "call-matrix", CARD_RUNNER}
+
+
+def config_calls(module: str) -> list[int]:
+    """The lines of an engine module that resolve the consumer's configuration with its card bundle: a call of
+    `harness_config.current()`, or of `HarnessConfig.resolve(...)` that does not say `bundle=False`."""
+    tree = ast.parse((SRC / (module.replace(".", "/") + ".py")).read_text(encoding="utf-8"))
+    names = {a.asname or a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+             and node.module == "ciris_harness" for a in node.names if a.name == "harness_config"}
+    out = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        f = node.func
+        if f.attr == "current" and isinstance(f.value, ast.Name) and f.value.id in names:
+            out.append(node.lineno)
+        elif f.attr == "resolve" and isinstance(f.value, ast.Attribute) and f.value.attr == "HarnessConfig" \
+                and not any(k.arg == "bundle" and isinstance(k.value, ast.Constant) and k.value.value is False
+                            for k in node.keywords):
+            out.append(node.lineno)
+    return sorted(out)
+
+
+def takes_the_cards() -> set:
+    return {tool for tool, module in {**cli.TOOLS, CARD_RUNNER: "first_run"}.items() if config_calls(module)}
+
+
+def tools_run(run: str) -> list[str]:
+    """The harness tools a step's `run:` starts, in order (`ciris-harness <tool>`, `python3 -m ciris_harness
+    <tool>`); a first word that is no tool is a command of the card runner."""
+    words = re.findall(r"(?:ciris-harness|-m ciris_harness)\s+([A-Za-z][\w-]*)", run)
+    return [w if w in cli.TOOLS else CARD_RUNNER for w in words]
+
+
+def token_problems(wf: dict) -> list[str]:
+    """Every step that starts a tool which takes the cards sees the caller's token: `GH_TOKEN` (or `GITHUB_TOKEN`)
+    from `github.token`, in the workflow's `env`, its job's, or its own."""
+    def token(env) -> bool:
+        return any("github.token" in str((env or {}).get(k)) for k in ("GH_TOKEN", "GITHUB_TOKEN"))
+    out, seen = [], set()
+    for jname, job in (wf.get("jobs") or {}).items():
+        for step in job.get("steps") or []:
+            for tool in tools_run(str(step.get("run", ""))):
+                seen.add(tool)
+                if tool in TAKES_THE_CARDS and not (token(wf.get("env")) or token(job.get("env"))
+                                                    or token(step.get("env"))):
+                    out.append(f"job {jname}: `{step.get('name') or step['run'][:40]}` runs `ciris-harness {tool}`, "
+                               "which can fetch a client's cards, with no GH_TOKEN")
+    if not seen:
+        out.append("no step of the workflow runs a harness tool")
+    return out
+
+
+def test_the_tools_that_take_the_cards_are_the_ones_the_source_says():
+    """The table is read off the source, tool by tool: a tool whose module starts to resolve the configuration fails
+    here until the table has it, and then the workflow's rule asks for its token. (It sees a call in the tool's own
+    module; a tool that reached the configuration only through another module's function would not be seen.)"""
+    assert takes_the_cards() == TAKES_THE_CARDS
+    # the gate is `mesh --kind gate`, and the joint check reads the manifest for `runs`: both take the cards
+    assert config_calls("mesh") and config_calls("joint")
+    # the other tools the verdict job runs do not
+    assert not any(config_calls(cli.TOOLS[t]) for t in ("verdict", "ab", "rendezvous", "teardown", "install", "build"))
+    # `resolve` reads `runs` before the run's client is known, with `bundle=False`: that call is not one
+    text = (SRC / "resolve.py").read_text(encoding="utf-8")
+    assert text.count("HarnessConfig.resolve(") == 2 and len(config_calls("resolve")) == 1
+
+
+def test_every_step_that_can_fetch_a_client_s_cards_has_the_caller_s_token(wf):
+    """CIRISAgent runs 51058427649 and 51113576957 (`client: preview-<tag>`): the gate job had no `GH_TOKEN`, so its
+    read of the preview release was sent without one, GitHub answered "HTTP Error 403: rate limit exceeded", and the
+    run read red on a gate that never looked at the cards. resolve, mesh, suite and platform had the token."""
+    assert token_problems(wf) == []
+    # what the workflow's steps run, as this test reads them: a parser that found nothing would pass anything
+    ran = {t for job in wf["jobs"].values() for s in job["steps"] for t in tools_run(str(s.get("run", "")))}
+    assert ran == {"resolve", "rendezvous", "mesh", "build", "teardown", "install", "platform", "joint", "ab",
+                   "verdict"}
+    assert tools_run('REQ="$(python3 -m ciris_harness ab pillow-requirements)"\nciris-harness run new_id') == [
+        "ab", CARD_RUNNER]
+
+
+def test_each_token_rule_is_shown_red_once(wf):
+    def plant(fn, *want) -> list:
+        w = copy.deepcopy(wf)
+        fn(w)
+        got = token_problems(w)
+        for x in want:
+            assert any(x in p for p in got), (x, got)
+        return got
+
+    def step(w, job, text):
+        return next(s for s in w["jobs"][job]["steps"] if text in str(s.get("run", "")))
+
+    def as_0_14_3(w):                       # the gate job and the joint step with no token
+        w["jobs"]["gate"]["env"].pop("GH_TOKEN")
+        step(w, "verdict", "ciris-harness joint")["env"].pop("GH_TOKEN")
+    assert plant(as_0_14_3) == [
+        "job gate: `The consumer's card gate` runs `ciris-harness mesh`, which can fetch a client's cards, with no "
+        "GH_TOKEN",
+        "job verdict: `Joint checks over every place's evidence` runs `ciris-harness joint`, which can fetch a "
+        "client's cards, with no GH_TOKEN"]
+    plant(lambda w: w["jobs"]["mesh"]["env"].pop("GH_TOKEN"), "job mesh: `Hold the mesh")
+    plant(lambda w: w["jobs"]["suite"]["env"].pop("GH_TOKEN"), "job suite: `Run this lane's suites")
+    assert len(plant(lambda w: w["jobs"]["resolve"]["env"].pop("GH_TOKEN"), "job resolve: ")) == 2
+    # declare, build, run and teardown of the leg
+    assert len(plant(lambda w: w["jobs"]["platform"]["env"].pop("GH_TOKEN"), "job platform: ")) == 4
+    # a token that is not the caller's own is not it
+    plant(lambda w: w["jobs"]["gate"]["env"].update(GH_TOKEN="${{ secrets.SOMETHING }}"), "job gate: ")
+    # on the step itself is enough, as the joint check has it
+    w = copy.deepcopy(wf)
+    step(w, "gate", "--kind gate").setdefault("env", {})["GH_TOKEN"] = w["jobs"]["gate"]["env"].pop("GH_TOKEN")
+    assert token_problems(w) == []
+    w = copy.deepcopy(wf)
+    for job in w["jobs"].values():
+        for s in job["steps"]:
+            s.pop("run", None)
+    assert token_problems(w) == ["no step of the workflow runs a harness tool"]
