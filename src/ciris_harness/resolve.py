@@ -332,12 +332,16 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
     ResolveError, each naming what it refuses)."""
     env = os.environ if env is None else env
     check_choices(inputs)
-    cfg = hc.HarnessConfig.resolve(cwd=root, env=dict(env))
     spec: dict = {}
     spec_path = None
-    if inputs["spec"]:
-        spec_path = run_spec.find(inputs["spec"], cfg.runs, root)
+    if inputs["spec"]:          # `runs` is read before the card bundle is taken: the spec may name the client
+        spec_path = run_spec.find(inputs["spec"], hc.HarnessConfig.resolve(cwd=root, env=dict(env),
+                                                                            bundle=False).runs, root)
         spec = run_spec.load(spec_path)
+    # The card bundle is the run's client's: a `preview-<tag>` client, from the input or the spec, takes that
+    # release's own bundle (cards_bundle.py, "A PREVIEW CLIENT").
+    client = str(pick(inputs, spec, "client", (spec.get("components") or {}).get("client")) or "")
+    cfg = hc.HarnessConfig.resolve(cwd=root, env=dict(env), client=client)
     no_node = no_node_inputs(inputs)
     network = no_node and not own_group_inputs(inputs)
     if no_node:
@@ -900,8 +904,9 @@ def summary(out: dict) -> str:
                 f"mesh jobs time out at {capped.JOB_TIMEOUT_MIN} min (bring-up, mesh, teardown)")]
     b = out.get("cards_bundle")
     if b:
-        lines.append(f"- cards: the bundle for client {b['version']} from {b['repo']} (commit {b['commit']}, zip "
-                     f"sha256 {b['sha256']}; version from {b['version_from']})")
+        lines.append(f"- cards: the bundle for client {b['version']} from {b['repo']} (release {b.get('tag')}, asset "
+                     f"{b.get('asset')}, commit {b['commit']}, zip sha256 {b['sha256']}; version from "
+                     f"{b['version_from']})")
     for c in out["components"].values():
         lines.append(f"- {c['name']}: {c['status']} `{c['spec']}` -> {c['version'] or c['commit'] or '-'}"
                      + (f" ({c['note']})" if c["note"] else ""))

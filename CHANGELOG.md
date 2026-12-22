@@ -5,6 +5,17 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- **A preview client's cards are its own** (CIRISAgent). With `client: preview-<tag>` and a `cards_bundle`, the
+  bundle came from the pin's release (`v<pin>/ciris-client-<pin>-cards.zip`), so a 0.6.19 test build was driven by
+  0.6.18's cards. Now the bundle is the release `preview-<tag>`'s one `*-cards.zip` asset (read from the GitHub
+  API; none or more than one is refused by name, never a fall back to the pin's). The version is the one in the
+  asset's name (a PEP 440 local segment such as `0.6.19+preview.g1a2b3c4` included), and a bundle whose
+  `manifest.json` names another `client_version` is refused, as is a zip whose sha256 is not the one the release
+  gives. A job reads the run's client from `$HARNESS_ARM_CLIENT` (an A/B arm's own) or `$HARNESS_COMPONENTS`;
+  `resolve` from the input or the run spec's `components.client`. Every record's `cards_bundle` now names `tag`,
+  `asset` and `client_version` beside `sha256`, for every form. `pin` and the other forms take the same bundle as
+  before.
+
 - **Scroll reach** (`run --scroll-reach`, `scroll_reach.py`). A first run or a journey sweeps every screen it visits:
   each drivable container scrolled to its ends, the tree read after every move, and a tagged element that no scroll
   brings on screen fails the run, naming the screen, the step and the tags. A zero-size marker inside the window is
