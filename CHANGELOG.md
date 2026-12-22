@@ -22,6 +22,23 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   Asked for and not run is `error` (the run itself broke): not `fail` (the product was never asked) and not
   `unimplemented` (the engine could have run it). docs/reference.md, "The verdict".
 
+- **A suite that is BROKEN names the steps that FAILED too** (#102, CIRISServer run 50974137255). A native suite's
+  reason named only what broke, when anything had: `BROKEN: add_device: timed out after 90s waiting for the owner
+  to hold the request`, as in the runs before it, while in the same suite `add_device_then_contact` had FAILED
+  `later_contact:invitation_listed_NOT`, which was new. The record held both (`report.failures`, `report.broken`).
+  The `mesh all:` line and the verdict's line are made of that reason, so they held the first only, and for four
+  runs the new FAIL was read as the BROKEN of the runs before. The reason now names both, the counts first when a
+  suite has both: `1 broken, 2 failed. BROKEN: add_device: ...; failed: add_device/add_device:held_NOT,
+  add_device_then_contact/later_contact:invitation_listed_NOT`. At most 12 of each are named and the rest are
+  counted (`and 4 more`): the failed steps had no bound before, and several broken scenarios shared 600 characters
+  that the first could fill. Past 12 failed steps, each scenario's first is named before any scenario's second. A
+  suite with one kind of red, and no more than 12 names, reads as it did (`failed: ...`, `BROKEN: ...`). Above the
+  mesh job's line, and under it in the job's summary, every scenario that is not a pass is now listed with its first
+  failing step: `FAIL add_device_then_contact: first failing step later_contact:invitation_listed_NOT (the
+  invitation never listed on a device of the person)`. A skipped scenario is listed with its reason, also under a
+  suite that passed. The job still ends on its `mesh <chunk>:` line. The record has the members it had: the list is
+  read from the `report` each suite's member already holds. docs/mesh-job.md.
+
 ## 0.14.3 (2026-12-22)
 
 - **The gate plans a with-AI target with the texts the legs type** (CIRISAgent run 50953197024). The `gate` job

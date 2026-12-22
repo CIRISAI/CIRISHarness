@@ -58,6 +58,15 @@ CERTIFY" (the log was unreadable) is error, and a failed gate is fail. junit: te
 <error> error, <skipped> unimplemented. json: {"verdict": ...} and/or {"tests": [{"name", "status"}]}. A report
 with nothing in it is `error`: a parser that finds nothing where a report should be fails loudly.
 
+WHAT A NATIVE SUITE'S `why` NAMES. What broke and the steps that failed, together: a BROKEN report says both
+(`1 broken, 2 failed. BROKEN: add_device: ...; failed: add_device/add_device:held_NOT, ...`), the counts first when
+it has both, so a scenario that FAILED is not hidden behind one that is BROKEN. At most NAMED of each are named and
+the rest are counted (`and 4 more`); when the failed steps are more than that, each scenario's first comes before
+any scenario's second. The mesh job's line and the verdict's line are made of this `why`.
+`not_passing` reads a report into its scenarios that are not a pass, each with its first failing step, and
+`not_passing_lines` is what the mesh job prints of them above its line and under it in its summary. Neither adds a
+member to the record: both read the `report` it already holds.
+
 EVIDENCE. A suite may leave files in `{work}/evidence/` (its own work directory's): in a lane of a no-node suite run
 the workflow uploads them as the lane's evidence artifact, `harness-evidence-suite-<lane>` (lanes.py), never into
 its records. After the suite ends, every secret-named environment value in those files is replaced by `[redacted]`
@@ -108,6 +117,11 @@ NATIVE = {"PASS": "pass", "SKIPPED": "unimplemented", "FAIL": "fail", "BROKEN": 
           "UNREALIZABLE": "error"}
 SETUP_TIMEOUT_S = 1800
 TAIL = 60
+#: How many names a native suite's `why` gives of each kind (what broke, the steps that failed) before it counts the
+#: rest: nothing is left out without being counted. `not_passing_lines` lists five times as many scenarios.
+NAMED = 12
+#: The characters a native suite's `why` gives to what broke, shared among the broken scenarios it names.
+BROKEN_CHARS = 600
 
 
 class SuiteError(ValueError):
@@ -296,6 +310,124 @@ def _decode_tail(text: str, marker: str) -> Optional[dict]:
     return None
 
 
+def named(names, bound: int = NAMED, sep: str = ", ") -> str:
+    """Up to `bound` of `names`, then how many more there are: `a, b, and 3 more`."""
+    names = [str(n) for n in names]
+    rest = len(names) - bound
+    return sep.join(names[:bound] + ([f"and {rest} more"] if rest > 0 else []))
+
+
+def _native_lines(doc: dict) -> tuple:
+    """(a native report's steps, its one line per scenario). A list's report (server/list_run.py) has a line for each
+    scenario, with `scenario_verdict`, before that scenario's deciding steps, which are named `<scenario>/<step>`;
+    the report of one scenario has none."""
+    steps = doc.get("steps")
+    steps = [x for x in steps if isinstance(x, dict)] if isinstance(steps, list) else []
+    return steps, [x for x in steps if "scenario_verdict" in x]
+
+
+def _native_said(doc: dict) -> str:
+    """What a native report says broke it: its `broken.error`, else its `error`."""
+    broken = doc.get("broken")
+    return str((broken.get("error") if isinstance(broken, dict) else None) or doc.get("error") or "")
+
+
+def native_broken(doc: dict) -> list:
+    """What a native report says broke, as (scenario, error): each BROKEN or CRASH scenario of a list, by its own
+    line; for the report of one scenario, that one, with no name (`broken.error`, else `error`)."""
+    lines = [x for x in _native_lines(doc)[1] if x.get("verdict") == "BROKEN"]
+    if lines:
+        return [(str(x.get("step")), str(x.get("error") or "")) for x in lines]
+    return [("", _native_said(doc))]
+
+
+def _broken_text(broken: list) -> str:
+    """`a: its error; b: its error`, for up to NAMED of them, and the rest counted. Together the errors get the
+    BROKEN_CHARS one error had, so a long first error cannot push the others off the line."""
+    shown, rest = broken[:NAMED], len(broken) - NAMED
+    if sum(len(e) for _n, e in shown) > BROKEN_CHARS:
+        each = max(80, BROKEN_CHARS // len(shown))
+        shown = [(n, e[:each]) for n, e in shown]
+    return "; ".join([f"{n}: {e}" if n else e for n, e in shown] + ([f"and {rest} more"] if rest > 0 else []))
+
+
+def _failed_text(failed: list) -> str:
+    """`failed: a/x, a/y, b/z`, the failed steps in the report's order. When there are more than NAMED, each
+    scenario's first failed step comes before any scenario's second, so as many of the scenarios that failed as fit
+    are named before the rest are counted."""
+    if len(failed) > NAMED:
+        seen, first, later = set(), [], []
+        for f in failed:
+            scenario = f.split("/", 1)[0] if "/" in f else ""
+            (later if scenario in seen else first).append(f)
+            seen.add(scenario)
+        failed = first + later
+    return "failed: " + named(failed)
+
+
+def not_passing(doc) -> list:
+    """Every scenario of a native report that is not a pass, in the report's order, each with its first failing
+    step: [{scenario, verdict, step, means, error}]. `verdict` is the scenario's own word (FAIL, BROKEN, CRASH,
+    SKIPPED); `step` is its first FAIL step (else the first of its `failures`, else None) and `means` what that step
+    says it means; `error` is what broke it, or why it was skipped. A list's report gives one row per such scenario;
+    the report of one scenario gives one row, named by its `verb`. [] for anything that is not a native report. It
+    is read when a job prints its line, after the record is written, so it takes a report of any shape and never
+    raises: a member that is not what a native report has is read as absent."""
+    if not isinstance(doc, dict):
+        return []
+    steps, lines = _native_lines(doc)
+    failures = [str(f) for f in doc["failures"]] if isinstance(doc.get("failures"), list) else []
+
+    def row(name: str, verdict: str, own: list, own_failures: list, error) -> dict:
+        first = next((x for x in own if x.get("verdict") == "FAIL"), None)
+        return {"scenario": name, "verdict": verdict,
+                "step": str(first.get("step")) if first else (own_failures[0] if own_failures else None),
+                "means": (first.get("means") or first.get("why") or first.get("note")) if first else None,
+                "error": error or None}
+    if not lines:                                     # the report of one scenario
+        verdict = str(doc.get("verdict"))
+        if verdict == "PASS" or verdict not in NATIVE:
+            return []
+        error = _native_said(doc) or (doc.get("why") if verdict == "SKIPPED" else None)
+        return [row(str(doc.get("verb") or ""), verdict, steps, failures, error)]
+    out = []
+    for x in lines:
+        name, verdict = str(x.get("step")), str(x.get("scenario_verdict"))
+        if verdict == "PASS":
+            continue
+        at = len(name) + 1                            # its steps and failures are named <scenario>/<step>
+        own = [{**y, "step": str(y.get("step"))[at:]} for y in steps if str(y.get("step")).startswith(name + "/")]
+        out.append(row(name, verdict, own, [f[at:] for f in failures if f.startswith(name + "/")],
+                       x.get("error") or x.get("why")))
+    return out
+
+
+def not_passing_lines(suites: list, bound: int = NAMED * 5, width: int = 300) -> list:
+    """What a job's summary says under its line, for the native suites of its record (`suites`: the record's
+    members): per suite with a scenario that is not a pass, (a heading, one line per such scenario). Read from the
+    report the record already holds (`report`), so the record's own shape is as it was."""
+    out = []
+    for r in suites or []:
+        r = r if isinstance(r, dict) else {}
+        doc = r.get("report")
+        rows = not_passing(doc) if r.get("format") == "native" else []
+        if not rows:
+            continue
+        total = len(_native_lines(doc)[1])
+        head = (f"suite {r.get('suite')}: {len(rows)} of {total} scenarios did not pass" if total else
+                f"suite {r.get('suite')} did not pass")
+        said = []
+        for x in rows[:bound]:
+            first = (f"first failing step {x['step']}" + (f" ({str(x['means'])[:width]})" if x["means"] else "")
+                     if x["step"] else "")
+            what = "; ".join(y for y in (str(x["error"])[:width] if x["error"] else "", first) if y)
+            said.append(f"{x['verdict']} {x['scenario']}".rstrip() + (f": {what}" if what else ""))
+        if len(rows) > bound:
+            said.append(f"and {len(rows) - bound} more")
+        out.append((head, said))
+    return out
+
+
 def ingest_native(doc: Optional[dict], stdout: str, exit_code: Optional[int], strictness: str) -> dict:
     src = "report"
     if doc is None:
@@ -316,9 +448,16 @@ def ingest_native(doc: Optional[dict], stdout: str, exit_code: Optional[int], st
     if v is None:
         return {"verdict": "error", "why": f"native verdict {top!r} is none of {sorted(NATIVE)}", "tests": tests,
                 "known_red": known, "fixed": fixed, "source": src}
+    # FAIL AND BROKEN TOGETHER (CIRISHarness#102). A BROKEN report used to say only what broke, so the steps that
+    # FAILED in the same suite were on no line a person reads (CIRISServer run 50974137255: `BROKEN: add_device: ...`
+    # while `add_device_then_contact/later_contact:invitation_listed_NOT` had failed too). Both are named now, the
+    # counts first when there are both, and what is past NAMED is counted.
+    failed = [str(f) for f in doc.get("failures") or []]
+    broken = native_broken(doc) if v == "error" else []
     why = {"pass": "", "unimplemented": str(doc.get("why") or "SKIPPED (no reason given)"),
-           "fail": "failed: " + ", ".join(str(f) for f in doc.get("failures") or []),
-           "error": f"{top}: " + str((doc.get("broken") or {}).get("error") or doc.get("error") or "")[:600]}[v]
+           "fail": _failed_text(failed),
+           "error": (f"{len(broken)} broken, {len(failed)} failed. " if failed else "") + f"{top}: "
+                    + _broken_text(broken) + (f"; {_failed_text(failed)}" if failed else "")}[v]
     if fixed and strictness == "strict":
         v = worst([v, "fail"])
         why = "; ".join(x for x in (why, "FIXED (take the known_red mark off): "

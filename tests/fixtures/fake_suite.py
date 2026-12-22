@@ -3,7 +3,10 @@
 environment it ran with (the identity TTL, the suite's ports) beside the report.
 
     fake_suite.py --format native --verdict PASS --report R [--fixed] [--known-red] [--sleep S] [--exit N]
-                  [--token T] [--server BIN] [--no-report] [--stdout-verdict]
+                  [--token T] [--server BIN] [--no-report] [--stdout-verdict] [--doc-file F]
+
+`--doc-file F` writes the native report in F as it is (a list's report, a scenario that broke after a step failed),
+and exits as `ciris-harness server` does for its verdict.
 """
 
 import argparse
@@ -29,6 +32,7 @@ def main():
     ap.add_argument("--server", default="")
     ap.add_argument("--no-report", action="store_true")
     ap.add_argument("--stdout-verdict", action="store_true")
+    ap.add_argument("--doc-file")
     a = ap.parse_args()
     rep = Path(a.report)
     rep.parent.mkdir(parents=True, exist_ok=True)
@@ -43,6 +47,11 @@ def main():
         return 0
     if a.no_report:
         return a.exit or 0
+    if a.doc_file:
+        doc = json.loads(Path(a.doc_file).read_text(encoding="utf-8"))
+        rep.write_text(json.dumps(doc), encoding="utf-8")
+        return a.exit if a.exit is not None else {"PASS": 0, "SKIPPED": 0, "FAIL": 1, "BROKEN": 2}.get(
+            doc.get("verdict"), 3)
     if a.format == "native":
         steps = [{"step": "boot:alice", "t": 0.1}]
         if a.verdict == "FAIL":

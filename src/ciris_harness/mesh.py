@@ -37,6 +37,11 @@ THE CLOCK. The provider calls `MeshClock.start()` as its first node (or suite, o
 with the identity TTL derived at that moment, and then arms `clock.watchdog(teardown)`, which ends the mesh at the
 deadline. The record's `mesh` member is `clock.as_record()`; the job summary prints the seconds held against the cap.
 
+THE LINE AND THE SUMMARY. The job ends with one line, `mesh <chunk>: <verdict> (<why>); <the clock>`, which is also
+the job summary's. Its `why` names every suite that is not a pass with that suite's own reason, and a native
+suite's reason names what broke and what failed together (suite.py). Above the line, and under it in the summary,
+every scenario of a native suite that is not a pass is listed with its first failing step (suite.not_passing_lines).
+
 LOCAL RUNS may name binaries instead of the resolved components: `HARNESS_SERVER_BIN`, and for a roll's
 from-version `HARNESS_FROM_BIN`. Each is recorded as `local`, never as the resolved release.
 """
@@ -563,6 +568,16 @@ def hold(kind: str, chunk: dict, clock: capped.MeshClock, work: Path) -> dict:
     return _record(kind, verdict, why, {"chunk": chunk, "mesh": clock.as_record(), **fields})
 
 
+def _say(text: str, out: Callable = print) -> None:
+    """Print a line that holds a report's own words (what a step means, what a node said), which may be more than
+    this console can encode (a Windows runner's redirected output is not UTF-8): as it is, else with what cannot be
+    encoded replaced. The job's line is never lost to a character."""
+    try:
+        out(text)
+    except UnicodeEncodeError:
+        out(text.encode("ascii", "replace").decode("ascii"))
+
+
 def main(argv: Optional[list] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--kind", choices=("gate", "mesh", "suite"), required=True)
@@ -598,10 +613,19 @@ def main(argv: Optional[list] = None) -> int:
         if ev.is_dir() and args.kind != "suite":      # a lane's logs go in its evidence artifact, not its records
             shutil.copytree(ev, out / f"{args.kind}-{tag}-logs", dirs_exist_ok=True)
     (out / name).write_text(json.dumps(doc, indent=1, sort_keys=True, default=str) + "\n", encoding="utf-8")
-    print(line)
+    # EVERY SCENARIO THAT IS NOT A PASS, with its first failing step, above the line the job ends with and under it
+    # in the summary (suite.not_passing_lines, from the reports the record holds): the line names what broke and
+    # what failed, and this says which scenario each belongs to.
+    scenarios = su.not_passing_lines(doc.get("suites") or [])
+    for head, rows in scenarios:
+        _say(head)
+        for row in rows:
+            _say(f"  {row}")
+    _say(line)
     if args.summary:
         with Path(args.summary).open("a", encoding="utf-8") as fh:
-            fh.write(f"- {line}\n")
+            fh.write(f"- {line}\n" + "".join(f"  - {head}\n" + "".join(f"    - {row}\n" for row in rows)
+                                             for head, rows in scenarios))
     return 0 if doc["verdict"] in ("pass", "unimplemented") else 1
 
 

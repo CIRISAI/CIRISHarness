@@ -211,6 +211,10 @@ before each scenario, such as a build box's scheduler.
 named `<scenario>/<step>`. Two lanes share ports 4600-4799, the range a native suite has anyway; the third and fourth
 take 5300-5499 and 5500-5699. Without `CIRIS_HARNESS_ROLL_TO` the roll scenario rolls the build to itself.
 
+Run as a suite, a list that is BROKEN by one scenario still names the scenarios that FAILED: the mesh job's line
+says both, and its summary lists every scenario that is not a pass with its first failing step
+([mesh-job.md](mesh-job.md)).
+
 ## Topologies
 
 `--topology` takes one of these names, or a JSON or YAML file of the same shape.

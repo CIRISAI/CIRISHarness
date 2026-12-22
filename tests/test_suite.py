@@ -228,3 +228,180 @@ def test_format_exit_takes_the_exit_code_as_the_verdict_and_needs_no_report(tmp_
     r, _ = go(check(1), tmp_path)
     assert r["verdict"] == "fail" and r["why"].startswith("exit 1") and "pins differ" in r["why"]
     assert run_spec.validate({"harness_run": 1, "run": "x", "suites": {"pins": {"cmd": "x", "format": "exit"}}})
+
+
+# ─── FAIL and BROKEN on one line, and every scenario that is not a pass (CIRISHarness#102) ─────────────────────────
+
+HELD = "timed out after 90s waiting for the owner to hold the request (last: None)"
+LISTED = ("1 broken, 2 failed. BROKEN: add_device: " + HELD + "; failed: add_device/add_device:held_NOT, "
+          "add_device_then_contact/later_contact:invitation_listed_NOT")
+#: A native suite's record member, as 0.14.3 wrote it: what a consumer reads.
+MEMBER_0_14_3 = {"cmd", "exit", "fixed", "format", "homes", "identity_ttl_s", "known_red", "log_tail",
+                 "native_verdict", "ports", "report", "report_path", "seconds", "skipped", "source", "started",
+                 "suite", "tests", "verdict", "why"}
+
+
+def listed() -> dict:
+    """The report `ciris-harness server list` wrote in CIRISServer run 50974137255, cut to the scenarios that decide
+    it, and one that was skipped: `add_device` BROKEN after a step of its own failed (as in the runs before it),
+    `add_device_then_contact` FAIL (which was new), `chat` PASS, `fold` SKIPPED."""
+    from ciris_harness.server import list_run as lr
+    return lr.merge({
+        "chat": {"verdict": "PASS", "secs": 26, "steps": [{"step": "chat:open", "ok": True}]},
+        "add_device": {"verdict": "BROKEN", "secs": 103, "broken": {"stage": "add_device", "error": HELD},
+                       "failures": ["add_device:held_NOT"],
+                       "steps": [{"step": "add_device:held_NOT", "verdict": "FAIL",
+                                  "means": "the request never reached the owner's node"},
+                                 {"step": "add_device:BROKEN", "verdict": "BROKEN", "error": HELD}]},
+        "add_device_then_contact": {"verdict": "FAIL", "secs": 249,
+                                    "failures": ["later_contact:invitation_listed_NOT"],
+                                    "steps": [{"step": "later_contact:invitation_listed_NOT", "verdict": "FAIL",
+                                               "means": "the invitation never listed on a device of the person"}]},
+        "fold": {"verdict": "SKIPPED", "secs": 1, "why": "no 0.6 wheel to fold"},
+    })
+
+
+def test_a_broken_suite_names_the_steps_that_failed_beside_what_broke():
+    """On 0.14.3 the `why` was `BROKEN: add_device: timed out ...` and nothing more: the `mesh all:` line and the
+    verdict line are made of it, so the scenario that had FAILED was on neither."""
+    got = su.ingest_native(listed(), "", 2, "strict")
+    assert (got["verdict"], got["native_verdict"]) == ("error", "BROKEN")
+    assert got["why"] == LISTED
+    # one scenario that broke after a step of it failed: the report of `ciris-harness server <name>`
+    one = {"verb": "chat", "verdict": "BROKEN", "broken": {"stage": "chat", "error": "no answer in 30 s"},
+           "failures": ["chat:open_NOT"], "steps": [{"step": "chat:open_NOT", "verdict": "FAIL", "means": "no room"},
+                                                      {"step": "chat:BROKEN", "verdict": "BROKEN"}]}
+    assert su.ingest_native(one, "", 2, "strict")["why"] == ("1 broken, 1 failed. BROKEN: no answer in 30 s; failed: "
+                                                            "chat:open_NOT")
+
+
+def test_a_suite_with_one_kind_of_red_reads_as_it_did():
+    from ciris_harness.server import list_run as lr
+    failed = lr.merge({"call": {"verdict": "FAIL", "failures": ["call:heard_NOT"]}, "chat": {"verdict": "PASS"}})
+    assert su.ingest_native(failed, "", 1, "strict")["why"] == "failed: call/call:heard_NOT"
+    broken = lr.merge({"b": {"verdict": "BROKEN", "error": "no boot"}, "c": {"verdict": "CRASH", "error": "Traceback"}})
+    assert su.ingest_native(broken, "", 3, "strict")["why"] == "CRASH: b: no boot; c: Traceback"
+    one = {"verb": "claim", "verdict": "BROKEN", "broken": {"stage": "claim", "error": "x" * 700}, "failures": []}
+    assert su.ingest_native(one, "", 2, "strict")["why"] == "BROKEN: " + "x" * 600
+
+
+def test_names_past_the_bound_are_counted_and_none_is_dropped_without_it():
+    from ciris_harness.server import list_run as lr
+    many = lr.merge({f"s{i:02}": {"verdict": "FAIL", "failures": ["a_NOT", "b_NOT"]} for i in range(8)})
+    why = su.ingest_native(many, "", 1, "strict")["why"]
+    # every scenario that failed is named by its first failed step before any is named twice
+    assert why.startswith("failed: s00/a_NOT, s01/a_NOT, ") and all(f"s{i:02}/a_NOT" in why for i in range(8))
+    assert why.endswith("s02/b_NOT, s03/b_NOT, and 4 more") and why.count("_NOT") == su.NAMED
+    few = lr.merge({f"s{i}": {"verdict": "FAIL", "failures": ["a_NOT", "b_NOT"]} for i in range(3)})
+    assert su.ingest_native(few, "", 1, "strict")["why"] == ("failed: s0/a_NOT, s0/b_NOT, s1/a_NOT, s1/b_NOT, "
+                                                            "s2/a_NOT, s2/b_NOT"), "as the report orders them"
+    broken = lr.merge({f"s{i:02}": {"verdict": "BROKEN", "error": f"{i:02} " + "e" * 400} for i in range(14)})
+    why = su.ingest_native(broken, "", 2, "strict")["why"]
+    assert all(f"s{i:02}: {i:02} e" in why for i in range(su.NAMED)), "every broken scenario named is on the line"
+    assert "s12" not in why and why.endswith("; and 2 more") and len(why) < 1400
+
+
+def test_every_scenario_that_is_not_a_pass_is_listed_with_its_first_failing_step():
+    assert su.not_passing(listed()) == [
+        {"scenario": "add_device", "verdict": "BROKEN", "step": "add_device:held_NOT",
+         "means": "the request never reached the owner's node", "error": HELD},
+        {"scenario": "add_device_then_contact", "verdict": "FAIL", "step": "later_contact:invitation_listed_NOT",
+         "means": "the invitation never listed on a device of the person", "error": None},
+        {"scenario": "fold", "verdict": "SKIPPED", "step": None, "means": None, "error": "no 0.6 wheel to fold"}]
+    one = {"verb": "chat", "verdict": "FAIL", "failures": ["chat:NOT", "chat:late_NOT"],
+           "steps": [{"step": "boot:alice"}, {"step": "chat:NOT", "verdict": "FAIL", "means": "nothing arrived"},
+                     {"step": "chat:late_NOT", "verdict": "FAIL", "means": "nor later"}]}
+    assert su.not_passing(one) == [{"scenario": "chat", "verdict": "FAIL", "step": "chat:NOT",
+                                    "means": "nothing arrived", "error": None}]
+    # a report that names its failures and keeps no step for them still gives the first one
+    assert su.not_passing({"verb": "chat", "verdict": "FAIL", "failures": ["chat:NOT"]})[0]["step"] == "chat:NOT"
+    assert su.not_passing({"verb": "chat", "verdict": "PASS", "steps": []}) == []
+    assert su.not_passing(None) == [] and su.not_passing([1]) == [] and su.not_passing({"verdict": "WEIRD"}) == []
+    heads = su.not_passing_lines([{"suite": "full", "format": "native", "report": listed()},
+                                  {"suite": "ok", "format": "native", "report": {"verdict": "PASS"}},
+                                  {"suite": "junit", "format": "junit", "report": None},
+                                  {"suite": "one", "format": "native", "report": one}])
+    assert [h for h, _rows in heads] == ["suite full: 3 of 4 scenarios did not pass", "suite one did not pass"]
+    assert heads[1][1] == ["FAIL chat: first failing step chat:NOT (nothing arrived)"]
+
+
+def test_a_report_of_some_other_shape_is_listed_without_raising():
+    """The list is read when the job prints its line, after the record is written: nothing in a report may cost the
+    job its line."""
+    odd = {"verb": "x", "verdict": "FAIL", "broken": "said as text", "steps": 5, "failures": "one"}
+    assert su.not_passing(odd) == [{"scenario": "x", "verdict": "FAIL", "step": None, "means": None, "error": None}]
+    listed_oddly = {"verb": "list", "verdict": "BROKEN", "broken": ["b"], "failures": None,
+                    "steps": [{"step": "b", "scenario_verdict": "BROKEN", "verdict": "BROKEN"}, "not a step", None,
+                              {"scenario_verdict": "FAIL"}]}
+    assert [(r["scenario"], r["verdict"], r["error"]) for r in su.not_passing(listed_oddly)] == [
+        ("b", "BROKEN", None), ("None", "FAIL", None)]
+    assert su.native_broken(listed_oddly) == [("b", "")]
+    assert su.not_passing_lines([{"suite": "s", "format": "native", "report": odd}, None, "x",
+                                 {"format": "native"}]) == [("suite s did not pass", ["FAIL x"])]
+
+
+def test_a_line_this_console_cannot_encode_is_still_printed():
+    said = []
+
+    def narrow(text):
+        text.encode("ascii")
+        said.append(text)
+    mesh._say("FAIL chat: first failing step chat:NOT (alice \u2192 bob never arrived)", narrow)
+    assert said == ["FAIL chat: first failing step chat:NOT (alice ? bob never arrived)"]
+    mesh._say("plain", narrow)
+    assert said[-1] == "plain"
+
+
+def test_the_mesh_job_s_line_and_summary_name_what_failed_beside_what_broke(tmp_path, monkeypatch, capsys):
+    """The whole path of CIRISHarness#102: a native suite whose list is BROKEN and has a FAIL, through the mesh job.
+    The record keeps the shape it had; the line and the summary say more."""
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "listed.json").write_text(json.dumps(listed()), encoding="utf-8")
+    (tmp_path / "runs" / "s.yaml").write_text(
+        "harness_run: 1\nrun: s\nsuites:\n  full:\n"
+        f"    cmd: \"{sys.executable} {FAKE} {{target}} --report {{work}}/report.json --server {{server_bin}} "
+        f"--doc-file {tmp_path / 'listed.json'}\"\n"
+        "    report: \"{work}/report.json\"\n    format: native\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(mesh.LOCAL_SERVER_ENV, sys.executable)
+    monkeypatch.setenv(capped.DEADLINE_ENV, "20")
+    chunk = {"chunk": "all", "mode": "suite", "spec": "runs/s.yaml", "target": "all"}
+    rc = mesh.main(["--kind", "mesh", "--chunk", json.dumps(chunk), "--records", str(tmp_path / "rec"),
+                    "--work", str(tmp_path / "w"), "--summary", str(tmp_path / "summary.md")])
+    said = capsys.readouterr().out.splitlines()
+    rows = ["BROKEN add_device: " + HELD + "; first failing step add_device:held_NOT (the request never reached the "
+            "owner's node)",
+            "FAIL add_device_then_contact: first failing step later_contact:invitation_listed_NOT (the invitation "
+            "never listed on a device of the person)",
+            "SKIPPED fold: no 0.6 wheel to fold"]
+    assert rc == 1
+    assert said[-1].startswith(f"mesh all: error (suite full: error ({LISTED})); mesh held "), "the run ends on it"
+    assert said[-5:-1] == ["suite full: 3 of 4 scenarios did not pass", *(f"  {r}" for r in rows)]
+    summary = (tmp_path / "summary.md").read_text(encoding="utf-8").splitlines()
+    assert summary[0] == f"- {said[-1]}" and summary[1] == "  - suite full: 3 of 4 scenarios did not pass"
+    assert summary[2:] == [f"    - {r}" for r in rows]
+    doc = json.loads((tmp_path / "rec" / "mesh-all.json").read_text(encoding="utf-8"))
+    assert doc["verdict"] == "error" and doc["failure"] == f"suite full: error ({LISTED})"
+    (member,) = doc["suites"]
+    assert set(member) == MEMBER_0_14_3, "the record's member has the members it had"
+    assert member["report"]["failures"] == ["add_device/add_device:held_NOT",
+                                            "add_device_then_contact/later_contact:invitation_listed_NOT"]
+    assert member["report"]["broken"] == {"error": f"add_device: {HELD}"}
+    assert {k for t in member["tests"] for k in t} == {"name", "status", "verdict", "why"}
+
+
+def test_a_suite_that_passed_adds_nothing_under_the_line(tmp_path, monkeypatch, capsys):
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "runs" / "s.yaml").write_text(
+        "harness_run: 1\nrun: s\nsuites:\n  fake:\n"
+        f"    cmd: \"{sys.executable} {FAKE} {{target}} --report {{work}}/report.json --server {{server_bin}}\"\n"
+        "    report: \"{work}/report.json\"\n    format: native\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(mesh.LOCAL_SERVER_ENV, sys.executable)
+    monkeypatch.setenv(capped.DEADLINE_ENV, "20")
+    chunk = {"chunk": "all", "mode": "suite", "spec": "runs/s.yaml", "target": "all"}
+    assert mesh.main(["--kind", "mesh", "--chunk", json.dumps(chunk), "--records", str(tmp_path / "rec"),
+                      "--work", str(tmp_path / "w"), "--summary", str(tmp_path / "summary.md")]) == 0
+    line = capsys.readouterr().out.splitlines()[-1]
+    assert line.startswith("mesh all: pass; mesh held ")
+    assert (tmp_path / "summary.md").read_text(encoding="utf-8") == f"- {line}\n"
