@@ -765,7 +765,7 @@ class LegRun:
                 argv += ["--node-url", self.leg.node_url]
             if ai and self.leg.model["provider"] == with_ai.MOCK:
                 argv += ["--text", f"api_key={with_ai.MOCK}", "--text", f"provider={with_ai.MOCK}", "--text",
-                         f"model={self.leg.model['id']}"]
+                         f"model={self.leg.model['id']}", "--text", f"base_url={with_ai.MOCK_BASE_URL}"]
             elif ai:
                 argv += ["--text-env", f"api_key={self.leg.model['secret']}", "--text",
                          f"provider={self.leg.model['provider']}", "--text", f"model={self.leg.model['id']}"]

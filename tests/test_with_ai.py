@@ -114,11 +114,12 @@ def test_a_provider_with_no_openai_compatible_address_gives_no_base_url(tmp_path
     assert with_ai.base_url("anthropic") is None
 
 
-def test_a_mock_with_ai_leg_gives_no_base_url(tmp_path, monkeypatch):
+def test_a_mock_with_ai_leg_gives_an_address_no_request_reaches(tmp_path, monkeypatch):
     doc, cmd = leg(tmp_path, monkeypatch, Host(), key=None, model="mock:llm")
     assert doc["verdict"] == "pass", doc["failure"]
     (argv,) = cmd.argvs
-    assert "provider=mock" in argv and not any(a.startswith("base_url=") for a in argv)
+    assert "provider=mock" in argv and f"base_url={with_ai.MOCK_BASE_URL}" in argv
+    assert [a for a in argv if a.startswith("base_url=")] == [f"base_url={with_ai.MOCK_BASE_URL}"]
 
 
 def test_when_the_seam_does_not_say_which_model_answered_the_record_says_so(tmp_path, monkeypatch):

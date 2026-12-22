@@ -21,7 +21,8 @@ key is missing is never turned into a mock run: only `mock:` is mock.
 
 THE ADDRESS. A provider with an OpenAI-compatible address (BASE_URLS: openrouter, deepinfra) gives the first run a
 `base_url` text as well, so a consumer can reach it through a generic "another provider" form (a typed address and
-model) instead of a row of its own. Anthropic has none.
+model) instead of a row of its own. Anthropic has none. A `mock:<name>` run gives MOCK_BASE_URL, an address no request
+reaches, which the mock model ignores.
 
 THE OUTCOMES, in order:
   * a provider with no named secret: `unimplemented`;
@@ -66,11 +67,15 @@ KEY_CHECK_TIMEOUT_S = 20
 #: provider to (release/3.1.0, `_get_llm_providers`): `other` with this address goes to the same OpenAI-compatible
 #: call. Anthropic is not OpenAI-compatible there, so it has none.
 BASE_URLS = {"openrouter": "https://openrouter.ai/api/v1", "deepinfra": "https://api.deepinfra.com/v1/openai"}
+#: The `base_url` a `mock:<name>` run types: an address no request reaches. The consumer's mock model answers whatever
+#: provider and address the form wrote (CIRISAgent's validate-llm answers the mock before any routing), so a form that
+#: requires an address still goes on under the mock.
+MOCK_BASE_URL = "http://127.0.0.1:9/v1"
 
 
 def base_url(provider: str) -> Optional[str]:
-    """The provider's OpenAI-compatible address (BASE_URLS), or None."""
-    return BASE_URLS.get(provider)
+    """The provider's OpenAI-compatible address (BASE_URLS; MOCK_BASE_URL for the mock), or None."""
+    return MOCK_BASE_URL if provider == MOCK else BASE_URLS.get(provider)
 
 
 class ModelError(ValueError):
