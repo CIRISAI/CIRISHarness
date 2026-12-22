@@ -19,6 +19,10 @@ mock model. It needs no secret and nothing is checked; it is `pass` here, and th
 leg ran against the mock model. Bare `mock` (the workflow's default) is not a with-AI run at all. A REAL provider whose
 key is missing is never turned into a mock run: only `mock:` is mock.
 
+THE ADDRESS. A provider with an OpenAI-compatible address (BASE_URLS: openrouter, deepinfra) gives the first run a
+`base_url` text as well, so a consumer can reach it through a generic "another provider" form (a typed address and
+model) instead of a row of its own. Anthropic has none.
+
 THE OUTCOMES, in order:
   * a provider with no named secret: `unimplemented`;
   * the key's secret empty or absent: `unimplemented`, naming the secret; `error` when `required: true`;
@@ -55,6 +59,18 @@ MOCK = "mock"
 MOCK_SAYS = ("the with-AI leg ran against the MOCK model ({model}), not a real provider: it shows the with-AI path "
              "works end to end, not what any real model answers")
 KEY_CHECK_TIMEOUT_S = 20
+#: The OpenAI-compatible address of a provider that has one, which a with-AI first run types as its `base_url` text
+#: (the leg passes `--text base_url=<url>`). A consumer whose app has no row of its own for the provider reaches it as
+#: an OpenAI-compatible endpoint at this address; a provider absent here gives no `base_url`, and a consumer that
+#: needs one fails at plan time, naming the text. Each is the URL CIRISAgent's validate-llm itself defaults the
+#: provider to (release/3.1.0, `_get_llm_providers`): `other` with this address goes to the same OpenAI-compatible
+#: call. Anthropic is not OpenAI-compatible there, so it has none.
+BASE_URLS = {"openrouter": "https://openrouter.ai/api/v1", "deepinfra": "https://api.deepinfra.com/v1/openai"}
+
+
+def base_url(provider: str) -> Optional[str]:
+    """The provider's OpenAI-compatible address (BASE_URLS), or None."""
+    return BASE_URLS.get(provider)
 
 
 class ModelError(ValueError):

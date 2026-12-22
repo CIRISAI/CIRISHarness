@@ -59,7 +59,8 @@ adapter has no `ai` part is `unimplemented` by name. It never falls back to mock
 `leg.model` ({asked, provider, id, secret, required}; never the key) and the key from the environment variable
 `leg.model["secret"]` names. The first run is the card run to `target` (the consumer's with-AI destination, such as
 `new_id_with_agent`) in card mode `agent` (HARNESS_CARD_MODE overrides), with the texts `api_key` (from the
-environment, never the command line), `provider` and `model`. The record's `model` member says what was asked,
+environment, never the command line), `provider` and `model`, and `base_url` for a provider with an OpenAI-compatible
+address (with_ai.BASE_URLS). The record's `model` member says what was asked,
 what the key check found, and which model answered, or that the record carries only what was asked.
 
 THE MOCK MODEL. `mock` alone (the default) is a node run: no with-AI leg. `mock:<name>` (for example `mock:llm`)
@@ -768,6 +769,10 @@ class LegRun:
             elif ai:
                 argv += ["--text-env", f"api_key={self.leg.model['secret']}", "--text",
                          f"provider={self.leg.model['provider']}", "--text", f"model={self.leg.model['id']}"]
+                # the provider's OpenAI-compatible address (with_ai.BASE_URLS), for a consumer that reaches it
+                # through a generic provider form; a provider with none gives no `base_url` text
+                if with_ai.base_url(self.leg.model["provider"]):
+                    argv += ["--text", f"base_url={with_ai.base_url(self.leg.model['provider'])}"]
             # Whatever the provider, mock included: the agent the host's `ai` part readied is where the
             # destination's `host: agent` reads are checked; without its URL they come back "unreadable".
             if ai and self.leg.agent_url:

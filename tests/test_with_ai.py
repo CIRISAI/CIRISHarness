@@ -62,11 +62,11 @@ class Cmd:
         return 0, ""
 
 
-def leg(tmp_path, monkeypatch, host, key=KEY, rules=None, http=None, model=MODEL):
+def leg(tmp_path, monkeypatch, host, key=KEY, rules=None, http=None, model=MODEL, secret="OPENROUTER_API_KEY"):
     for k in with_ai.PROVIDER_SECRETS.values():
         monkeypatch.delenv(k, raising=False)
     if key is not None:
-        monkeypatch.setenv("OPENROUTER_API_KEY", key)
+        monkeypatch.setenv(secret, key)
     monkeypatch.delenv("HARNESS_CARD_MODE", raising=False)
     cmd = Cmd()
     run = pl.LegRun(host, pl.Leg("android", tmp_path / "w", tmp_path / "e"),
@@ -95,6 +95,30 @@ def test_a_with_ai_leg_runs_the_with_ai_destination_with_the_key_from_the_enviro
                                "secret": "OPENROUTER_API_KEY", "required": False}
     assert [s["name"] for s in doc["steps"]][-1] == "ai"
     assert doc["model"]["key_check"] == "accepted" and doc["model"]["answered"] == "qwen/qwen3.6-35b-a3b"
+
+
+def test_a_provider_with_an_openai_compatible_address_gives_the_first_run_its_base_url(tmp_path, monkeypatch):
+    doc, cmd = leg(tmp_path, monkeypatch, Host(), http=accepted)
+    assert doc["verdict"] == "pass", doc["failure"]
+    (argv,) = cmd.argvs
+    assert argv[argv.index("base_url=https://openrouter.ai/api/v1") - 1] == "--text"
+    assert with_ai.base_url("deepinfra") == "https://api.deepinfra.com/v1/openai"
+
+
+def test_a_provider_with_no_openai_compatible_address_gives_no_base_url(tmp_path, monkeypatch):
+    doc, cmd = leg(tmp_path, monkeypatch, Host(), http=accepted, model="anthropic:claude-x",
+                   secret="ANTHROPIC_API_KEY")
+    assert doc["verdict"] == "pass", doc["failure"]
+    (argv,) = cmd.argvs
+    assert "provider=anthropic" in argv and not any(a.startswith("base_url=") for a in argv)
+    assert with_ai.base_url("anthropic") is None
+
+
+def test_a_mock_with_ai_leg_gives_no_base_url(tmp_path, monkeypatch):
+    doc, cmd = leg(tmp_path, monkeypatch, Host(), key=None, model="mock:llm")
+    assert doc["verdict"] == "pass", doc["failure"]
+    (argv,) = cmd.argvs
+    assert "provider=mock" in argv and not any(a.startswith("base_url=") for a in argv)
 
 
 def test_when_the_seam_does_not_say_which_model_answered_the_record_says_so(tmp_path, monkeypatch):

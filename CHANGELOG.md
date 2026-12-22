@@ -5,6 +5,13 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- **A with-AI leg gives the first run the provider's address** (`with_ai.BASE_URLS`). A provider with an
+  OpenAI-compatible address (`openrouter`: `https://openrouter.ai/api/v1`, `deepinfra`:
+  `https://api.deepinfra.com/v1/openai`, the URLs CIRISAgent's validate-llm defaults them to) adds
+  `--text base_url=<url>` to the leg's first run, so a consumer can reach it through a generic "another provider"
+  form (address, key and model typed) instead of a row of its own. Anthropic has none, and a consumer that needs one
+  fails at plan time, naming the text. From CIRISClient 0.6.19: an OpenRouter leg picked OpenAI on phones and a
+  local server on desktops, and stopped at the provider step.
 - **Scroll reach** (`run --scroll-reach`, `scroll_reach.py`). A first run or a journey sweeps every screen it visits:
   each drivable container scrolled to its ends, the tree read after every move, and a tagged element that no scroll
   brings on screen fails the run, naming the screen, the step and the tags. A zero-size marker inside the window is
