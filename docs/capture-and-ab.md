@@ -412,6 +412,12 @@ is not counted: its record is `first_run-<platform>.json`. The journey's record 
 clip, the stills and the cut list are the journey's. The clip opens on the screen the app opens on: the engine holds
 one `pace.step_s` before the first step, and it waits for what the seed says that screen draws before it starts.
 
+A device's `display_name` is applied by the journey, through the host's `display_name` part, before the camera and
+the clip start, so the film shows it from its first frame. On a leg the first run before it does not apply it: the
+name is applied once, when the app is owned, and nothing that first run types comes after it. The journey's record
+says `pass`, or `error` with the part's words (`display_names`). Before 0.14.4 a journey only recorded the name,
+`unimplemented`, and a filmed journey showed its owner as the first run's test label. Held by tests against fakes.
+
 ### The end of a film is the screen the person lands on
 
 A plan's last step is often the app's own act or the node's answer, and a clip stopped there shows the screen before

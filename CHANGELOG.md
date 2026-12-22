@@ -39,6 +39,20 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   suite that passed. The job still ends on its `mesh <chunk>:` line. The record has the members it had: the list is
   read from the `report` each suite's member already holds. docs/mesh-job.md.
 
+- **A journey applies a run spec's `display_name`** (#95, from CIRISClient's filming of its marketing clips). A
+  first run applied the name through the host's `display_name` part; a journey only recorded it, so its record
+  said `unimplemented` ("not applied by the spec: a run that drives the device applies it ...") with a host that
+  has the part, and a filmed journey showed its owner as the first run's test label (`gate-<hex>`) wherever the app
+  draws the owner's own name. A journey now applies it as a first run does (`capture.run_display_names`): once, for
+  the device it drives, when the app is owned and the seed is made, and before the camera and the clip start. Its
+  record's `display_names` says `pass`, or `error` with the part's words, or `unimplemented` when the host has no
+  such part; the run is not judged by it, as a first run is not. On a platform leg the first run that makes the app
+  owned no longer applies the name when it is handed the spec (`run --no-display-name`, new): the journey after it
+  does, so the name is applied once on the leg and after everything that first run types. The leg tells the
+  journey which of the spec's devices its app is, also on a leg with no capture, no cycle and no answers of its
+  own, where the journey used to take the spec's first device; a leg that is none of the spec's devices applies no
+  name. Held by tests against fakes. docs/reference.md, "Journeys".
+
 ## 0.14.3 (2026-12-22)
 
 - **The gate plans a with-AI target with the texts the legs type** (CIRISAgent run 50953197024). The `gate` job

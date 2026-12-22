@@ -147,6 +147,10 @@ class Timeline:
 
 DISPLAY_NAME_NO_PART = ("the host registers no `display_name` part (harness_ports.register(display_name=...)); the "
                         "device keeps its test label")
+#: What a run that was told `--no-display-name` says of each name it did not apply.
+DISPLAY_NAME_NOT_HERE = ("not applied by this run, which was told not to (`--no-display-name`): on a platform leg the "
+                         "first run that makes the app owned leaves the name to the journey after it, and a leg that "
+                         "is none of the spec's devices applies none")
 
 
 def apply_display_names(spec: Optional[dict], screens: dict, part=None) -> dict:
@@ -176,6 +180,17 @@ def apply_display_names(spec: Optional[dict], screens: dict, part=None) -> dict:
         out[d] = {"display_name": name, "status": "pass" if ok else "error",
                   "why": "" if ok else "the host's display_name part declined"}
     return out
+
+
+def run_display_names(spec: Optional[dict], screens: dict, args=None, part=None) -> dict:
+    """What a `run` (a first run, a journey) records of the spec's display names for the device it drives: applied
+    through the host's part (`apply_display_names`), once, before its camera and its clip start; or, for a run told
+    `--no-display-name`, not applied, each saying so. A run records them and does not judge them; a scene does."""
+    if not getattr(args, "no_display_name", False):
+        return apply_display_names(spec, screens, part)
+    return {d: {"display_name": body["display_name"], "status": "unimplemented", "why": DISPLAY_NAME_NOT_HERE}
+            for d, body in ((spec or {}).get("devices") or {}).items()
+            if isinstance(body, dict) and body.get("display_name") and d in screens}
 
 
 # ─── clips: the host records, the engine says when, how long, and what came out ─

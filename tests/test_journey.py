@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from ciris_harness import capture as cap
 from ciris_harness import card_drive as dr
@@ -439,11 +440,11 @@ def drive(tmp_path, monkeypatch):
         def call(self, *a):
             return 200, {}
 
-    def go(app, *extra, seed=True, shell=None):
+    def go(app, *extra, seed=True, shell=None, **more):
         ports.reset()
         parts = {"screen": lambda url: app, "shell": shell or jf.Shell(hops={"Contacts": ["tab_people",
                                                                                           "nav_contacts"]}),
-                 "node_reader": Reader()}
+                 "node_reader": Reader(), **more}
         if seed:
             parts["seed"] = Seed()
         ports.register("test", **parts)
@@ -552,3 +553,96 @@ def test_scroll_reach_an_app_that_reports_no_size_is_an_error_not_a_pass(drive):
     rc, rec = go(ChatApp(), "--scroll-reach")
     assert rc == 1 and rec["verdict"] == "error"
     assert "neither `visible` nor a width and a height" in rec["failure"]
+
+
+# ─── a run spec's display name, applied by the journey (CIRISHarness#95) ─────────────────────────────────────────
+
+FILM = {"app": {"destination": "chat", "display_name": "Maya Chen"}}
+MAYA = {"display_name": "Maya Chen", "status": "pass", "why": ""}
+
+
+def film(tmp_path, devices=None) -> str:
+    """A run spec whose device names the journey and the name the app is to show (CIRISClient's marketing_group.yaml,
+    whose filmed journey showed its owner as the first run's test label)."""
+    path = tmp_path / "film.yaml"
+    path.write_text(yaml.safe_dump({"harness_run": 1, "run": "film", "devices": devices or FILM}), encoding="utf-8")
+    return str(path)
+
+
+def test_a_journey_applies_the_spec_s_display_name_once_before_its_first_step(drive, tmp_path):
+    """On 0.14.3 the host's part was never called by a journey, and the record said so itself: `unimplemented`,
+    "not applied by the spec: a run that drives the device applies it ...". A first run of the same spec said
+    `pass`."""
+    go, events = drive
+    app, seen = ChatApp(), []
+
+    def display_name(device, screen, name):
+        seen.append((device, screen is app, name, list(app.clicks), [e[0] for e in events]))
+        return True
+    rc, rec = go(app, "--spec", film(tmp_path), display_name=display_name)
+    assert rc == 0, rec.get("failure")
+    # once; this run's device and its screen; after the seed, before any press
+    assert seen == [("app", True, "Maya Chen", [], ["seed"])]
+    assert rec["display_names"] == {"app": MAYA}
+    assert app.clicks == ["tab_people", "nav_contacts", "btn_csd-001_chat", "btn_csd-002_send"]
+
+
+def test_the_name_is_applied_before_the_clip_starts(drive, tmp_path):
+    from test_clips import recorder
+    go, _ = drive
+    order = []
+    record = recorder()
+
+    def filming(device, screen, path):
+        order.append("the clip starts")
+        return record(device, screen, path)
+
+    def display_name(device, screen, name):
+        order.append("the name is applied")
+        return True
+    app = ChatApp()
+    real = app.click
+    app.click = lambda tag: (order.append("a step"), real(tag))[1]
+    rc, rec = go(app, "--spec", film(tmp_path), "--capture", "clips", "--capture-dir", str(tmp_path / "cap"),
+                 display_name=display_name, record=filming)
+    assert rc == 0, rec.get("failure")
+    assert order[:3] == ["the name is applied", "the clip starts", "a step"] and order.count("the name is applied") == 1
+    assert rec["display_names"] == {"app": MAYA} and rec["clips"]["status"] == "pass"
+
+
+def test_a_part_that_fails_is_recorded_in_its_own_words_and_a_host_without_one_by_name(drive, tmp_path):
+    go, _ = drive
+
+    def refused(device, screen, name):
+        raise RuntimeError("POST /display-name answered 500")
+    rc, rec = go(ChatApp(), "--spec", film(tmp_path), display_name=refused)
+    assert rc == 0, "a run records the name and is not judged by it, as a first run is not"
+    assert rec["display_names"]["app"] == {"display_name": "Maya Chen", "status": "error",
+                                           "why": "RuntimeError: POST /display-name answered 500"}
+    rc, rec = go(ChatApp(), "--spec", film(tmp_path), display_name=lambda d, s, n: False)
+    assert rec["display_names"]["app"]["status"] == "error" and "declined" in rec["display_names"]["app"]["why"]
+    rc, rec = go(ChatApp(), "--spec", film(tmp_path))
+    assert rc == 0 and rec["display_names"]["app"]["status"] == "unimplemented"
+    assert rec["display_names"]["app"]["why"] == cap.DISPLAY_NAME_NO_PART
+
+
+def test_the_name_goes_to_the_device_this_run_drives_and_to_no_other(drive, tmp_path):
+    go, _ = drive
+    seen = []
+    two = {"a": {"platform": "android", "destination": "chat", "display_name": "Maya Chen"},
+           "b": {"platform": "ios", "destination": "chat", "display_name": "Sam Rivera"}}
+    rc, rec = go(ChatApp(), "--spec", film(tmp_path, two), "--device", "b",
+                 display_name=lambda d, s, n: seen.append((d, n)) or True)
+    assert rc == 0 and seen == [("b", "Sam Rivera")]
+    assert rec["display_names"]["b"]["status"] == "pass"
+    assert rec["display_names"]["a"]["status"] == "unimplemented", "the other leg's device: not this run's to apply"
+
+
+def test_a_journey_told_not_to_apply_the_name_applies_none_and_says_so(drive, tmp_path):
+    go, _ = drive
+    seen = []
+    rc, rec = go(ChatApp(), "--spec", film(tmp_path), "--no-display-name",
+                 display_name=lambda d, s, n: seen.append(n) or True)
+    assert rc == 0 and seen == []
+    assert rec["display_names"] == {"app": {"display_name": "Maya Chen", "status": "unimplemented",
+                                            "why": cap.DISPLAY_NAME_NOT_HERE}}

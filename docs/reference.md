@@ -230,8 +230,10 @@ context; `--window` (`wide`, or `compact` on a phone leg) reaches a card that de
 1. reads where the app stands (`shell.place`) until it is where it opens;
 2. makes the seed (`seed.make`), and signs in to the node as its owner when the seed gave no `node` session;
 3. plans from there, and waits for what the seed says the opening screen draws (`shown`);
-4. films and drives the steps, each navigation press checked by the screen it reaches;
-5. waits for `ends_on`, holds `pace.end_s`, stops the clip, reads the `holds`, then the `then`.
+4. applies the run spec's `display_name` for its device, through the host's `display_name` part, as a first run
+   does: once, before the camera and the clip start. `--no-display-name` leaves it out;
+5. films and drives the steps, each navigation press checked by the screen it reaches;
+6. waits for `ends_on`, holds `pace.end_s`, stops the clip, reads the `holds`, then the `then`.
 
 ### On a leg
 
@@ -252,6 +254,11 @@ then the journey with the leg's capture (`journey-<platform>.json`). The leg wri
 `<work>/journey-values.json` for the seed. The journey's row on the board is its record's verdict. A suite after it
 may name `{capture}` and `{capture_dir}`.
 
+A device's `display_name` is the journey's to apply. The leg tells the first run not to (`--no-display-name`), so
+the name is applied once, when the app is owned, and after everything the first run types. The leg also tells the
+journey which of the spec's devices its app is (`--device`), so each leg applies its own device's name; a leg that
+is none of the spec's devices applies none.
+
 ### The record
 
 | member | what it holds |
@@ -261,6 +268,7 @@ may name `{capture}` and `{capture_dir}`.
 | `steps` | each driven step: `n`, `card`, `kind`, `by` (`person`, `app`, `node`), `navigation` when it was one, `label`, `seconds` |
 | `start` | `place`, `opening`, `at_opening`, `has_agent`, `window`, `needs` |
 | `seed` | `seeds`, `status`, `values`, `notes` (never a session) |
+| `display_names` | with a run spec: per device `display_name`, `status` and `why`. This run's device is `pass`, or `error` with the part's words, or `unimplemented` when the host has no `display_name` part or the run was told `--no-display-name`. The run is not judged by it |
 | `ends_on` | `tag`, `text`, `drawn`, `last` |
 | `timing` | `steps_s` (the steps' own seconds), `wall_s`, `pace_held_s`, `opening_hold_s`, `end_hold_s` |
 | `holds`, `then` | each read: `result`, `why`, `host`, `got` |

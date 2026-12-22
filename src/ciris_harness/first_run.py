@@ -620,9 +620,10 @@ def cmd_run(args) -> int:
         camera = _camera(spec, args, "run", {device: drv}, device, only=args.device or None, cycles=True)
         from ciris_harness import capture as cap  # noqa: PLC0415
         if spec is not None:
-            # applied through the host's `display_name` part and recorded; a scene judges them, a run does not
+            # applied through the host's `display_name` part and recorded; a scene judges them, a run does not. A
+            # run told `--no-display-name` applies none (a leg's first run before a journey: the journey applies it)
             rec.doc["display_names"] = {**rec.doc.get("display_names", {}),
-                                        **cap.apply_display_names(spec, {device: drv})}
+                                        **cap.run_display_names(spec, {device: drv}, args)}
         timeline = cap.Timeline()
         if args.capture in ("clips", "marketing"):
             clips = cap.Clips(Path(args.capture_dir or "capture") / cap.CLIPS_DIR, {device: drv}, spec,
@@ -1165,11 +1166,16 @@ def main(argv: list[str] | None = None) -> int:
     recorded(p)
     journey_args(p, run=True)
     p.add_argument("--spec", help="a run spec (run_spec.py): its device's `answers` answer the plan (under "
-                   "--answers, over the host's `facts` part), its `stills` are taken, its display names recorded, "
+                   "--answers, over the host's `facts` part), its `stills` are taken, its device's display name "
+                   "applied through the host's `display_name` part and recorded, "
                    "its `pace.step_s` held after each step when the run films (--capture clips), and its `cycles` "
                    "run: the app sent to the background and brought back through the host's `lifecycle` part, "
                    "judged resumed and not restarted (cycles.py)")
     p.add_argument("--device", help="the run spec's device this app is (a platform leg's); only its moments are taken")
+    p.add_argument("--no-display-name", action="store_true",
+                   help="do not apply the run spec's display name for this device. A platform leg says it to the "
+                        "first run that makes the app owned for a journey (the journey applies the name, once the "
+                        "app is owned), and to a journey on a leg that is none of the spec's devices")
     capture_args(p)
     from ciris_harness import scroll_reach as sr  # noqa: PLC0415
     sr.add_args(p)

@@ -53,6 +53,13 @@ A LEG. With `needs: owned`, a platform leg first takes the app to the destinatio
 else the leg's `target`), recorded apart and not filmed, then runs the journey: seed, plan from where the app
 stands, film, drive, read the node (platform_leg.run_mode).
 
+A DISPLAY NAME. A run spec's `display_name` for the device this run drives is applied through the host's
+`display_name` part, as a first run applies it (capture.run_display_names): once, when the app is owned, the seed is
+made and the opening screen is drawn, and before the camera and the clip start. The record's `display_names` says
+`pass`, or `error` with the part's words; the run is not judged by it. On a leg the first run before the journey is
+told not to apply it (`--no-display-name`), so the name is applied once and after everything that run types, and
+the leg says which of the spec's devices this app is.
+
 What this does not do: arm the case proxy (every answer is the real node's, as in a dial), cycles, or replay a
 journey's record.
 """
@@ -726,6 +733,15 @@ def cmd_run(args, texts: dict) -> int:  # noqa: PLR0915 — one run, top to bott
                                               f"{got or 'no screen'}")
                     time.sleep(0.25)
 
+        # THE SPEC'S DISPLAY NAME (CIRISHarness#95), through the host's `display_name` part, as a first run applies
+        # it: once, for the device this run drives. Here, and not earlier: the app is owned and stands where it
+        # opens, the seed is made and drawn, so nothing this run does before its first step can replace the name;
+        # and the camera and the clip have not started, so every frame shows it. Recorded and not judged, as in a
+        # first run: `pass`, or `error` with the part's words. Before this a journey only recorded the name
+        # (`unimplemented`), and a filmed journey showed the owner as the first run's test label.
+        if spec is not None:
+            rec.doc["display_names"] = {**rec.doc.get("display_names", {}),
+                                        **cap.run_display_names(spec, {device: drv}, args)}
         timeline = cap.Timeline()
         hooks: list = [arrive]
         if spec is not None and getattr(args, "capture", None) in ("stills", "marketing"):
