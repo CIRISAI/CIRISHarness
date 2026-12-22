@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.14.4 (2026-12-22)
 
 - **A run whose platform legs did not run is red, and names them** (#104, CIRISAgent run 51049503369). That run asked
   for three legs (`platforms: linux windows ios`) with its agent built once per runner OS. The macOS build never got
