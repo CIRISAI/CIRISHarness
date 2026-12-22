@@ -763,16 +763,9 @@ class LegRun:
                     "--record", str(self.records / f"first_run-{self.leg.platform}.json")]
             if self.leg.node_url:
                 argv += ["--node-url", self.leg.node_url]
-            if ai and self.leg.model["provider"] == with_ai.MOCK:
-                argv += ["--text", f"api_key={with_ai.MOCK}", "--text", f"provider={with_ai.MOCK}", "--text",
-                         f"model={self.leg.model['id']}", "--text", f"base_url={with_ai.MOCK_BASE_URL}"]
-            elif ai:
-                argv += ["--text-env", f"api_key={self.leg.model['secret']}", "--text",
-                         f"provider={self.leg.model['provider']}", "--text", f"model={self.leg.model['id']}"]
-                # the provider's OpenAI-compatible address (with_ai.BASE_URLS), for a consumer that reaches it
-                # through a generic provider form; a provider with none gives no `base_url` text
-                if with_ai.base_url(self.leg.model["provider"]):
-                    argv += ["--text", f"base_url={with_ai.base_url(self.leg.model['provider'])}"]
+            if ai:
+                # the texts the gate job plans with too (with_ai.first_run_texts: one source for both)
+                argv += with_ai.text_argv(self.req.model)
             # Whatever the provider, mock included: the agent the host's `ai` part readied is where the
             # destination's `host: agent` reads are checked; without its URL they come back "unreadable".
             if ai and self.leg.agent_url:

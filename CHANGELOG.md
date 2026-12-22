@@ -3,6 +3,25 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- **The gate plans a with-AI target with the texts the legs type** (CIRISAgent run 50953197024). The `gate` job
+  planned the target with `first_run.DEFAULT_TEXTS` only, while each platform leg added `api_key`, `provider`,
+  `model` (and `base_url`) from the run's `model` input, so with `model: mock:llm` the gate failed
+  `new_id_with_agent` ("the trace types into ['model'], texts the model does not hold") while the legs could run it.
+  Both now take their texts from one function, `with_ai.first_run_texts`: the leg types them (`text_argv`), and the
+  gate plans with them (`plan_texts`, the key as the placeholder `<$SECRET>`, never its value). The gate job reads
+  the run's model from `$HARNESS_MODEL` (the workflow passes `inputs.model`) or `mesh --kind gate --model`.
+
+- **A with-AI leg gives the first run the provider's address** (`with_ai.BASE_URLS`). A provider with an
+  OpenAI-compatible address (`openrouter`: `https://openrouter.ai/api/v1`, `deepinfra`:
+  `https://api.deepinfra.com/v1/openai`, the URLs CIRISAgent's validate-llm defaults them to) adds
+  `--text base_url=<url>` to the leg's first run, so a consumer can reach it through a generic "another provider"
+  form (address, key and model typed) instead of a row of its own. Anthropic has none, and a consumer that needs one
+  fails at plan time, naming the text. A `mock:<name>` run gives `http://127.0.0.1:9/v1`, an address no request
+  reaches, which the mock model ignores (CIRISAgent's validate-llm answers the mock before any routing). From CIRISClient 0.6.19: an OpenRouter leg
+  picked OpenAI on phones and a local server on desktops, and stopped at the provider step.
+
 ## 0.14.2 (2026-12-22)
 
 - **A preview client's cards are its own** (CIRISAgent). With `client: preview-<tag>` and a `cards_bundle`, the
@@ -16,14 +35,6 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   `asset` and `client_version` beside `sha256`, for every form. `pin` and the other forms take the same bundle as
   before.
 
-- **A with-AI leg gives the first run the provider's address** (`with_ai.BASE_URLS`). A provider with an
-  OpenAI-compatible address (`openrouter`: `https://openrouter.ai/api/v1`, `deepinfra`:
-  `https://api.deepinfra.com/v1/openai`, the URLs CIRISAgent's validate-llm defaults them to) adds
-  `--text base_url=<url>` to the leg's first run, so a consumer can reach it through a generic "another provider"
-  form (address, key and model typed) instead of a row of its own. Anthropic has none, and a consumer that needs one
-  fails at plan time, naming the text. A `mock:<name>` run gives `http://127.0.0.1:9/v1`, an address no request
-  reaches, which the mock model ignores (CIRISAgent's validate-llm answers the mock before any routing). From CIRISClient 0.6.19: an OpenRouter leg picked OpenAI on phones and a
-  local server on desktops, and stopped at the provider step.
 - **Scroll reach** (`run --scroll-reach`, `scroll_reach.py`). A first run or a journey sweeps every screen it visits:
   each drivable container scrolled to its ends, the tree read after every move, and a tagged element that no scroll
   brings on screen fails the run, naming the screen, the step and the tags. A zero-size marker inside the window is

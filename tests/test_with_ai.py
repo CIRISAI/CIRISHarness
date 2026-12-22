@@ -202,3 +202,65 @@ def test_the_spec_s_model_rules_are_checked_by_name(model, want):
     with pytest.raises(run_spec.SpecError) as e:
         run_spec.validate({"harness_run": 1, "run": "x", "model": model})
     assert want in str(e.value)
+
+
+# ── the gate plans with the texts the legs type (CIRISAgent run 50953197024) ───
+
+def _leg_texts(argv: list, monkeypatch) -> dict:
+    """The texts `ciris-harness run` holds for a leg's argv: first_run's own parsing of --text and --text-env."""
+    import argparse
+    ns = argparse.Namespace(text=[argv[i + 1] for i, a in enumerate(argv) if a == "--text"],
+                            text_env=[argv[i + 1] for i, a in enumerate(argv) if a == "--text-env"])
+    return fr._texts(ns)
+
+
+def _gate_texts(monkeypatch, model=None) -> tuple[dict, dict]:
+    """The texts mesh.gate plans the with-AI target with, and its record."""
+    from types import SimpleNamespace
+
+    from ciris_harness import card_plan as cp
+    from ciris_harness import mesh
+    seen: dict = {}
+
+    class Journey:
+        def __init__(self, cfg=None):
+            self.ov = SimpleNamespace(destinations={"new_id_with_agent": {}})
+
+    def plan(j, target, texts=None, **kw):
+        seen.update(texts)
+        return SimpleNamespace(as_dict=lambda: {"target": target})
+    monkeypatch.setattr(cp, "Journey", Journey)
+    monkeypatch.setattr(cp, "check_exits", lambda j: SimpleNamespace(problems=[], reached=[]))
+    monkeypatch.setattr(cp, "plan", plan)
+    monkeypatch.setattr(mesh, "consumer_gate", lambda cfg, target: None)
+    doc = mesh.gate("new_id_with_agent", SimpleNamespace(cards="cards", cards_bundle=None), model=model)
+    return seen, doc
+
+
+@pytest.mark.parametrize("model, secret", [("mock:llm", None), (MODEL, "OPENROUTER_API_KEY"),
+                                           ("anthropic:claude-x", "ANTHROPIC_API_KEY")])
+def test_the_gate_plans_with_exactly_the_texts_the_leg_types(tmp_path, monkeypatch, model, secret):
+    doc, cmd = leg(tmp_path, monkeypatch, Host(), key=KEY if secret else None, http=accepted, model=model,
+                   secret=secret or "OPENROUTER_API_KEY")
+    assert doc["verdict"] == "pass", doc["failure"]
+    (argv,) = cmd.argvs
+    typed = _leg_texts(argv, monkeypatch)
+    planned, gate_doc = _gate_texts(monkeypatch, model)
+    assert gate_doc["verdict"] == "pass", gate_doc
+    assert sorted(planned) == sorted(typed)                    # the same names: `model` (and the rest) included
+    assert {"provider", "model", "api_key"} <= set(planned)
+    if secret:                                                 # the key is read by the leg, a placeholder in the plan
+        assert typed["api_key"] == KEY and planned["api_key"] == f"<${secret}>"
+        typed["api_key"] = planned["api_key"]
+    assert planned == typed
+    assert KEY not in json.dumps(planned) and KEY not in json.dumps(gate_doc)
+
+
+def test_the_gate_reads_the_runs_model_from_the_environment_and_bare_mock_adds_nothing(monkeypatch):
+    monkeypatch.setenv("HARNESS_MODEL", "mock:llm")
+    planned, _ = _gate_texts(monkeypatch)
+    assert planned["model"] == "llm" and planned["base_url"] == with_ai.MOCK_BASE_URL
+    monkeypatch.setenv("HARNESS_MODEL", "mock")
+    planned, _ = _gate_texts(monkeypatch)
+    assert planned == fr.DEFAULT_TEXTS
+    assert with_ai.first_run_texts("") == ({}, {}) and with_ai.text_argv("mock") == []

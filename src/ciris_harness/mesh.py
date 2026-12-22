@@ -67,6 +67,7 @@ from ciris_harness import run_record as rr
 from ciris_harness import run_spec
 from ciris_harness import suite as su
 from ciris_harness import teardown as td
+from ciris_harness import with_ai
 
 #: What each mesh-holding kind is waiting on, by build-order item, when no provider takes it.
 UNIMPLEMENTED = {
@@ -130,11 +131,13 @@ def _with_own(doc: dict, own: Optional[dict]) -> dict:
     return doc
 
 
-def gate(target: str = "", cfg: Optional[hc.HarnessConfig] = None) -> Optional[dict]:
+def gate(target: str = "", cfg: Optional[hc.HarnessConfig] = None, model: Optional[str] = None) -> Optional[dict]:
     """The consumer's card gate: the destinations check, then the target's plan; with cards from a bundle, the
     bundle's provenance instead of the producer's gate. The consumer's own gate joins either. None when it has no
-    cards and no gate of its own."""
+    cards and no gate of its own. The target is planned with the texts the platform legs type for the run's `model`
+    (with_ai.plan_texts; `model` None: $HARNESS_MODEL, else `mock`), the key as a placeholder."""
     cfg = cfg or hc.current()
+    model = os.environ.get("HARNESS_MODEL", with_ai.MOCK) if model is None else model
     own = consumer_gate(cfg, target)
     if cfg.cards is None:
         return None if own is None else _with_own(_record("gate", "pass", None, {}), own)
@@ -155,7 +158,7 @@ def gate(target: str = "", cfg: Optional[hc.HarnessConfig] = None) -> Optional[d
     if target and target in j.ov.destinations:
         try:
             from ciris_harness.first_run import DEFAULT_TEXTS  # noqa: PLC0415
-            extra["plan"] = cp.plan(j, target, texts=dict(DEFAULT_TEXTS)).as_dict()
+            extra["plan"] = cp.plan(j, target, texts=with_ai.plan_texts(model, DEFAULT_TEXTS)).as_dict()
         except cp.PlanError as e:
             return _with_own(_record("gate", "fail", f"{target}: {e}", extra), own)
     return _with_own(_record("gate", "pass", None, extra), own)
@@ -565,6 +568,8 @@ def main(argv: Optional[list] = None) -> int:
     ap.add_argument("--kind", choices=("gate", "mesh", "suite"), required=True)
     ap.add_argument("--chunk", default="{}")
     ap.add_argument("--target", default="")
+    ap.add_argument("--model", default=os.environ.get("HARNESS_MODEL", "mock"),
+                    help="gate: the run's model input, so the target is planned with the texts the legs type")
     ap.add_argument("--records", default="records")
     ap.add_argument("--work", default=os.environ.get("RUNNER_TEMP", ".") + "/harness")
     ap.add_argument("--summary", type=Path, default=os.environ.get("GITHUB_STEP_SUMMARY") or None)
@@ -573,7 +578,7 @@ def main(argv: Optional[list] = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     if args.kind == "gate":
         try:
-            doc = gate(args.target)
+            doc = gate(args.target, model=args.model)
         except hc.HarnessError as e:
             doc = _record("gate", "error", f"HarnessError: {e}", {})
         if doc is None:

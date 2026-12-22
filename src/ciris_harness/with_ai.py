@@ -78,6 +78,50 @@ def base_url(provider: str) -> Optional[str]:
     return MOCK_BASE_URL if provider == MOCK else BASE_URLS.get(provider)
 
 
+def first_run_texts(model: str) -> tuple[dict, dict]:
+    """(texts, from_env): what a with-AI first run types beyond first_run.DEFAULT_TEXTS for the run's `model`.
+    `texts` maps a name to its value; `from_env` maps a name to the environment variable its value is read from (the
+    key: never on a command line, never in a record). Bare `mock` and empty are not with-AI: ({}, {}).
+
+    THE ONE SOURCE (CIRISAgent run 50953197024). The platform leg types these (text_argv) and the gate job plans the
+    target with them (mesh.gate); the gate planned with DEFAULT_TEXTS alone and failed `new_id_with_agent` for want
+    of `model`, while the legs typed it. Both call this, so they cannot drift apart again."""
+    model = str(model or "").strip()
+    if model in ("", MOCK):
+        return {}, {}
+    provider, mid = split(model)
+    if provider == MOCK:
+        texts, from_env = {"api_key": MOCK, "provider": MOCK, "model": mid}, {}
+    else:
+        texts = {"provider": provider, "model": mid}
+        secret = PROVIDER_SECRETS.get(provider)
+        from_env = {"api_key": secret} if secret else {}
+    # the provider's OpenAI-compatible address (BASE_URLS), for a consumer that reaches it through a generic
+    # provider form; a provider with none gives no `base_url` text
+    url = base_url(provider)
+    if url:
+        texts["base_url"] = url
+    return texts, from_env
+
+
+def text_argv(model: str) -> list:
+    """first_run_texts as `ciris-harness run` arguments: `--text-env` for each secret, `--text` for each value."""
+    texts, from_env = first_run_texts(model)
+    argv: list = []
+    for k, var in from_env.items():
+        argv += ["--text-env", f"{k}={var}"]
+    for k, v in texts.items():
+        argv += ["--text", f"{k}={v}"]
+    return argv
+
+
+def plan_texts(model: str, defaults: dict) -> dict:
+    """The texts a plan of the first run holds, without any secret: `defaults` (first_run.DEFAULT_TEXTS), then
+    first_run_texts, each secret as the placeholder `<$VAR>` (a plan needs the name, never the key)."""
+    texts, from_env = first_run_texts(model)
+    return {**defaults, **{k: f"<${var}>" for k, var in from_env.items()}, **texts}
+
+
 class ModelError(ValueError):
     """A run spec's `model:` that cannot be used; the message names the member."""
 
