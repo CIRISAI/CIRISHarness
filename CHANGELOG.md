@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.14.3 (2026-12-22)
 
 - **The gate plans a with-AI target with the texts the legs type** (CIRISAgent run 50953197024). The `gate` job
   planned the target with `first_run.DEFAULT_TEXTS` only, while each platform leg added `api_key`, `provider`,
@@ -19,8 +19,9 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   `--text base_url=<url>` to the leg's first run, so a consumer can reach it through a generic "another provider"
   form (address, key and model typed) instead of a row of its own. Anthropic has none, and a consumer that needs one
   fails at plan time, naming the text. A `mock:<name>` run gives `http://127.0.0.1:9/v1`, an address no request
-  reaches, which the mock model ignores (CIRISAgent's validate-llm answers the mock before any routing). From CIRISClient 0.6.19: an OpenRouter leg
-  picked OpenAI on phones and a local server on desktops, and stopped at the provider step.
+  reaches, which the mock model ignores (CIRISAgent's validate-llm answers the mock before any routing). From
+  CIRISClient 0.6.19: an OpenRouter leg picked OpenAI on phones and a local server on desktops, and stopped at the
+  provider step.
 
 ## 0.14.2 (2026-12-22)
 
