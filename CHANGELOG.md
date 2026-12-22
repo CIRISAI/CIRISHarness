@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.14.2 (2026-12-22)
 
 - **A preview client's cards are its own** (CIRISAgent). With `client: preview-<tag>` and a `cards_bundle`, the
   bundle came from the pin's release (`v<pin>/ciris-client-<pin>-cards.zip`), so a 0.6.19 test build was driven by
