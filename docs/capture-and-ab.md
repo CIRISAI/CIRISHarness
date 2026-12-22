@@ -332,7 +332,9 @@ limits: `true` can still be a difference in data, and `false` can hide a change 
 - Two arms that look different is never a failure. Telling them apart is the point.
 - Every leg resolve planned is accounted for by name. If `android-b` leaves no record (a lost runner), the verdict
   has an `error` row for that leg, even when `android-a` left a red one. A planned A/B run with no comparison record
-  is an `error` too. Legs skipped after a failed build are not asked for: the build's row already says why.
+  is an `error` too. Legs skipped after a failed build are not asked for: the build's own red record already says
+  why. Legs skipped for any other reason are named in one `error` row
+  ([reference.md](reference.md#the-verdict)).
 
 A sample, trimmed:
 
@@ -409,6 +411,12 @@ On a leg, the first run that makes the app owned (`owned_by`, else the leg's `ta
 is not counted: its record is `first_run-<platform>.json`. The journey's record is `journey-<platform>.json`, and the
 clip, the stills and the cut list are the journey's. The clip opens on the screen the app opens on: the engine holds
 one `pace.step_s` before the first step, and it waits for what the seed says that screen draws before it starts.
+
+A device's `display_name` is applied by the journey, through the host's `display_name` part, before the camera and
+the clip start, so the film shows it from its first frame. On a leg the first run before it does not apply it: the
+name is applied once, when the app is owned, and nothing that first run types comes after it. The journey's record
+says `pass`, or `error` with the part's words (`display_names`). Before 0.14.4 a journey only recorded the name,
+`unimplemented`, and a filmed journey showed its owner as the first run's test label. Held by tests against fakes.
 
 ### The end of a film is the screen the person lands on
 

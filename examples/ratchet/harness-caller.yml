@@ -19,7 +19,7 @@ on:
 permissions: {contents: read}
 jobs:
   m4:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.14.3
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.14.4
     permissions: {contents: read}
     with:
       spec: m4-battery

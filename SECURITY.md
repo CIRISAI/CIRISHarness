@@ -67,7 +67,11 @@ credentials, its data. Make one only from a throwaway identity created for it. T
 run itself created, and uploads it as its own artifact, never inside the records. Nothing in the workflow or the engine sends a secret anywhere else.
 
 **The token.** Jobs get `contents: read` (the workflow sets it at the top level). `GH_TOKEN` is set from
-`github.token` in the jobs that read release assets or artifacts. Checkouts do not persist the token in `.git/config`.
+`github.token` in the jobs that read release assets or artifacts, or that take your cards: `resolve`, `gate`, `mesh`,
+`suite` and `platform`, and on the one step of `verdict` that runs your joint checks. A preview client's cards are
+found through the GitHub API. Of the two reads that take the cards, that one sends the token and the download of the
+bundle does not. An error about it says whether a token was set, never the token. Checkouts do not persist the
+token in `.git/config`.
 
 **Inputs.** No input is pasted into a shell line. Each reaches a step through `env:`, and `resolve` checks every
 input it knows the form of (mode, platforms, model, lanes, components, ...) before the other jobs start. A test fails if any `run:` block contains `${{ }}`.

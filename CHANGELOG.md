@@ -3,6 +3,70 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## 0.14.4 (2026-12-22)
+
+- **A run whose platform legs did not run is red, and names them** (#104, CIRISAgent run 51049503369). That run asked
+  for three legs (`platforms: linux windows ios`) with its agent built once per runner OS. The macOS build never got
+  a runner, so the `build` job's result was `abandoned`, the platform job was skipped, and the verdict read `pass`
+  on the four records that did come back. Three rules let it through. The verdict listed the job results that are
+  red (`failure`, `cancelled`), and `abandoned` was not one. The platform job's skip was taken for the skip after a
+  failed build, whose own row says why. And a platform job that was skipped was not asked for its legs. Now only
+  `success` and `skipped` are a job that ended as it should: any other result, with no red record of the job's own,
+  is an `error` row by name ("the build job ended abandoned and left no record saying why"). And when the platform
+  job was skipped, the legs `resolve` planned are named in one `error` row: "no platform leg ran: 3 skipped (linux,
+  windows, ios), after the build job ended abandoned". **After this bump a run that used to end green with every
+  leg skipped ends red.** A run narrowed on purpose is judged on the legs it asked for: `platforms: linux` plans one
+  leg, and `platforms: none`, or a spec or components that need no leg, plans none. A build that failed and wrote
+  its own red record is still the run's `fail`, and the jobs that waited for it add no row. A build job that ended
+  `failure` or `cancelled` with no record was an `error` before; it now names the legs that waited for it as well.
+  Asked for and not run is `error` (the run itself broke): not `fail` (the product was never asked) and not
+  `unimplemented` (the engine could have run it). docs/reference.md, "The verdict".
+
+- **A suite that is BROKEN names the steps that FAILED too** (#102, CIRISServer run 50974137255). A native suite's
+  reason named only what broke, when anything had: `BROKEN: add_device: timed out after 90s waiting for the owner
+  to hold the request`, as in the runs before it, while in the same suite `add_device_then_contact` had FAILED
+  `later_contact:invitation_listed_NOT`, which was new. The record held both (`report.failures`, `report.broken`).
+  The `mesh all:` line and the verdict's line are made of that reason, so they held the first only, and for four
+  runs the new FAIL was read as the BROKEN of the runs before. The reason now names both, the counts first when a
+  suite has both: `1 broken, 2 failed. BROKEN: add_device: ...; failed: add_device/add_device:held_NOT,
+  add_device_then_contact/later_contact:invitation_listed_NOT`. At most 12 of each are named and the rest are
+  counted (`and 4 more`): the failed steps had no bound before, and several broken scenarios shared 600 characters
+  that the first could fill. Past 12 failed steps, each scenario's first is named before any scenario's second. A
+  suite with one kind of red, and no more than 12 names, reads as it did (`failed: ...`, `BROKEN: ...`). Above the
+  mesh job's line, and under it in the job's summary, every scenario that is not a pass is now listed with its first
+  failing step: `FAIL add_device_then_contact: first failing step later_contact:invitation_listed_NOT (the
+  invitation never listed on a device of the person)`. A skipped scenario is listed with its reason, also under a
+  suite that passed. The job still ends on its `mesh <chunk>:` line. The record has the members it had: the list is
+  read from the `report` each suite's member already holds. docs/mesh-job.md.
+
+- **A journey applies a run spec's `display_name`** (#95, from CIRISClient's filming of its marketing clips). A
+  first run applied the name through the host's `display_name` part; a journey only recorded it, so its record
+  said `unimplemented` ("not applied by the spec: a run that drives the device applies it ...") with a host that
+  has the part, and a filmed journey showed its owner as the first run's test label (`gate-<hex>`) wherever the app
+  draws the owner's own name. A journey now applies it as a first run does (`capture.run_display_names`): once, for
+  the device it drives, when the app is owned and the seed is made, and before the camera and the clip start. Its
+  record's `display_names` says `pass`, or `error` with the part's words, or `unimplemented` when the host has no
+  such part; the run is not judged by it, as a first run is not. On a platform leg the first run that makes the app
+  owned no longer applies the name when it is handed the spec (`run --no-display-name`, new): the journey after it
+  does, so the name is applied once on the leg and after everything that first run types. The leg tells the
+  journey which of the spec's devices its app is, also on a leg with no capture, no cycle and no answers of its
+  own, where the journey used to take the spec's first device; a leg that is none of the spec's devices applies no
+  name. Held by tests against fakes. docs/reference.md, "Journeys".
+
+- **The gate job reads a preview client's cards with the caller's token** (CIRISAgent runs 51058427649 and
+  51113576957). With `client: preview-<tag>` the cards bundle is found through the GitHub API, and every command
+  that reads the consumer's manifest takes the cards. `resolve`, `mesh`, `suite` and `platform` had `GH_TOKEN` in
+  their environment; the `gate` job did not, so its read was sent without a token, was counted against the
+  runner's address, which other jobs share, and was refused: "HTTP Error 403: rate limit exceeded". The gate was
+  `error` and the run read red, in the first of those runs with every leg passing. The `gate` job now has `GH_TOKEN`
+  from `github.token`, and so has the step of `verdict` that runs the joint checks, which takes the cards the same
+  way. A caller grants nothing new: it is the token the other jobs already had, read-only. A released client
+  (`pin`, `vX.Y.Z`) was not affected: its bundle is downloaded from the release with no API read. When GitHub does
+  refuse the read (HTTP 403 or 429), the error now says so in plain words: "GitHub refused the read as too many
+  requests (HTTP 403: rate limit exceeded). No token was sent ... A token in $GH_TOKEN raises the limit". It says
+  whether a token was set and never the token. A test reads the workflow and fails when a step that can fetch a
+  client's cards has no token.
+
 ## 0.14.3 (2026-12-22)
 
 - **The gate plans a with-AI target with the texts the legs type** (CIRISAgent run 50953197024). The `gate` job

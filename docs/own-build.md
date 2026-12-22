@@ -39,14 +39,18 @@ What happens:
    sha256 and `--version` are recorded with the duration. The binary and its `build.json` are uploaded as
    `harness-build-<component>`, and the record `build-<component>.json` as `harness-records-build-<component>`
    (14 days). The job's `timeout-minutes` is a literal (195) and every step has its own limit.
-3. The `mesh` and `platform` jobs wait for it, and do not start on a failed build. They download the artifact
+3. The `mesh` and `platform` jobs wait for it, and do not start unless it ended `success`. They download the artifact
    (into `<work>/builds`), and `install` installs it as form `build`: `build.json` must name the resolved commit, the
    file's sha256 must be the one the build recorded, the execute bit (which an artifact drops) is restored, and
    `--version` must say what it said on the build's runner. The platform job also exports `HARNESS_SERVER_BIN` and
    `HARNESS_SERVER_BUILT` for the consumer's platform host. A build runs only on a runner like the one it was
    built on (`runs_on`): a platform leg on another OS fails its install by name, never falls back to a release.
 4. The run record names the build's ref, command, duration, output sha256 and version. A build job that ended
-   `failure` or `cancelled` without a record of its own is an `error` in the verdict, by name.
+   anything but `success` without a red record of its own (`failure`, `cancelled`, or `abandoned`: a build that
+   never got a runner) is an `error` in the verdict, by name, and so are the platform legs that were skipped after
+   it: "no platform leg ran: 3 skipped (linux, windows, ios), after the build job ended abandoned". A build that
+   failed and said so is the run's `fail`, and the jobs that waited for it add no row
+   ([reference.md](reference.md#the-verdict)).
 
 ## A wheel
 

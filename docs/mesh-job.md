@@ -16,6 +16,21 @@ an undeclared `build` and `edge:` are `unimplemented` by name), then by mode:
   `{model}` is the run's `model` input (`mock` or `<provider>:<model id>`). The step that runs the suites has the
   model keys `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY` and `DEEPINFRA_API_KEY` in its environment when the caller
   passes them, and no other mesh step has a secret.
+  A `native` suite's reason names what broke and what failed together, the counts first when it has both. At most
+  12 of each are named, and the rest are counted ("and 4 more"); when more steps failed than that, each scenario's
+  first failed step is named before any scenario's second. The line the job ends with, and the verdict's line, are
+  made of that reason. Above the job's line, and under it in the job's summary, every scenario that is not a pass
+  is listed with its first failing step (a skipped one with its reason):
+
+  ```
+  suite full: 2 of 47 scenarios did not pass
+    BROKEN add_device: timed out after 90s waiting for the owner to hold the request (last: None); first failing step add_device:held_NOT (the request never reached the owner's node)
+    FAIL add_device_then_contact: first failing step later_contact:invitation_listed_NOT (the invitation never listed on a device of the person)
+  mesh all: error (suite full: error (1 broken, 2 failed. BROKEN: add_device: timed out after 90s waiting for the owner to hold the request (last: None); failed: add_device/add_device:held_NOT, add_device_then_contact/later_contact:invitation_listed_NOT)); mesh held 1885 s of a 3600 s cap, ended: done. duration_minutes 60
+  ```
+
+  The record is as it was: each suite's `verdict`, `why`, `tests` and `report` (with `report.failures` and
+  `report.broken`). The list is read from that report when the line is printed.
   A suite that creates a node's home names it in `homes:` (`{agent: "{work}/home"}`). Each must be under the job's
   work directory, or the suite is refused. It is registered with the run: teardown removes it, and `fixture_out`
   may pack it by name. A declared home that does not exist after the suite is `error`.
@@ -95,9 +110,9 @@ episodes, each on an agent in a container against a live model) can run on sever
   `ubuntu-latest`, with the same checkout, install and build steps as `mesh` and the three model keys on its run
   step only; the `mesh` job does not run. A lane is `ciris-harness mesh --kind suite --chunk <lane>`, and its record
   (command `suite`, `suite-lane-<n>.json`) is uploaded as `harness-records-suite-<n>`. The verdict job hears the
-  job's result and the plan: a planned lane that left no record, or a job that failed or was cancelled without a red
-  record, is an `error` by name. Every suite runs in every lane; a suite without `cases` gets `{lane}` and `{lanes}`
-  to share the work itself.
+  job's result and the plan: a planned lane that left no record, or a job that ended anything but `success` or
+  `skipped` without a red record, is an `error` by name ([reference.md](reference.md#the-verdict)). Every suite
+  runs in every lane; a suite without `cases` gets `{lane}` and `{lanes}` to share the work itself.
 - **The deal.** A suite may declare `cases: <path>`, relative to the consumer's checkout: a JSON list of
   `{"name": "<case>", "weight": <number>}`. `weight` is optional (1 by default; the resolve record names which
   defaulted) and above 0; names are non-empty and unique; no other member. `resolve` reads it and refuses a bad

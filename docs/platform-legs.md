@@ -84,6 +84,10 @@ Limits:
 - `containers:` (docker containers removed at teardown) is a mesh suite's key only; a leg suite cannot declare it.
 - A run in mode `gate` or `plan` takes a concurrency group keyed on the caller's run id and attempt, so two such
   calls in one caller run share a group and run one after the other.
+- A leg the run asked for that did not run is an `error` in the verdict, by name, never a pass. The legs a run
+  asks for are the ones the `platforms` input names. A leg whose runner was lost: "resolve planned the leg ios and
+  no record of it came back". Every leg, when the platform job was skipped: "no platform leg ran: 3 skipped (linux,
+  windows, ios), after the build job ended abandoned". See [reference.md](reference.md#the-verdict).
 
 ## The with-AI first run
 

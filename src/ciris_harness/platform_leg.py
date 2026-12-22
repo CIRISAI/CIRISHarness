@@ -95,6 +95,12 @@ explicit answer overrode) and `answers` (each planned answer and where it came f
 first run, the scene or the dial wrote. A `facts` part that raised, or named an input the cards do not declare, is
 a `facts` row with the verdict `error`.
 
+A JOURNEY'S DISPLAY NAME (journey.py). When the leg's run is a journey, a run spec's `display_name` for this leg's
+device is the journey's to apply: the first run that makes the app owned is told `--no-display-name`, so the name is
+applied once, when the app is owned, and after everything that first run types. The leg tells the journey which of
+the spec's devices its app is, also when nothing else on the leg asked (capture.leg_device); a leg that is none of
+them tells the journey to apply none.
+
 THE LOG GATE (log_gate.py). When the consumer declares one with `legs:` logs, each of those that exists as the
 mesh clock starts is measured, and before teardown what was written after that is read for deny lines (the
 record's `log gate` row: a deny line `fail`, a log it could not read `error`). Its slots are the leg suites'.
@@ -781,6 +787,10 @@ class LegRun:
                 # answers, which device this app is, and the mesh deadline a cycle's holds stop at
                 argv += ["--spec", r.spec, "--device", r.device, "--capture", "none",
                          "--clip-limit-s", f"{self._remaining(1e9):.0f}"]
+            if jn and "--spec" in argv:
+                # THE DISPLAY NAME IS THE JOURNEY'S TO APPLY (journey.cmd_run), once this run has made the app
+                # owned: applied once on the leg, and after everything the first run types
+                argv.append("--no-display-name")
             res = self._run(f"first run {first}", argv, self._remaining(FIRST_RUN_LIMIT_S),
                             self.leg.evidence / "first_run.log")
             self.mode.append(res)
@@ -891,8 +901,12 @@ class LegRun:
         if r.capture != "none":
             argv += self._capture_argv()
         elif r.spec:
+            # WHICH DEVICE OF THE SPEC THIS APP IS, also when nothing else on the leg asked (no capture, no cycle,
+            # no answers): the journey applies that device's display name and no other's. A leg that is none of
+            # the spec's devices is told to apply none.
+            device = r.device or capture.leg_device(self._spec_doc(), self.leg.platform)[0]
             argv += ["--spec", r.spec, "--capture", "none", "--clip-limit-s", f"{self._remaining(1e9):.0f}"] + (
-                ["--device", r.device] if r.device else [])
+                ["--device", device] if device else ["--no-display-name"])
         res = self._run(f"journey {name}", argv, self._remaining(FIRST_RUN_LIMIT_S), self.leg.evidence / "journey.log")
         try:
             doc = json.loads(record.read_text(encoding="utf-8"))

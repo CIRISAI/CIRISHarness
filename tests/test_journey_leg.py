@@ -56,12 +56,12 @@ def leg(tmp_path, monkeypatch):
     old = hc.use(hc.HarnessConfig(host="t", destinations=overlay))
     (tmp_path / "spec.yaml").write_text(yaml.safe_dump(SPEC), encoding="utf-8")
 
-    def go(capture="clips", command=None, target="new_id", spec="spec.yaml", suites=None):
+    def go(capture="clips", command=None, target="new_id", spec="spec.yaml", suites=None, device="app"):
         clock = capped.MeshClock(capped.clamp(20))
         host = FakeHost()
         host.clock = clock
         lg = pl.Leg("android", tmp_path / "work" / "android", tmp_path / "evidence" / "android")
-        req = pl.Request(mode="run", target=target, capture=capture, spec=spec, device="app", suites=suites or {})
+        req = pl.Request(mode="run", target=target, capture=capture, spec=spec, device=device, suites=suites or {})
         cmd = command or JourneyCommand()
         run = pl.LegRun(host, lg, req, tmp_path / "records", clock, root=tmp_path, command=cmd)
         return run, run.run(), cmd
@@ -100,6 +100,44 @@ class FailingFirst(JourneyCommand):
             super().__call__(argv, cwd, limit, log, env)
             return 1, "first run failed"
         return super().__call__(argv, cwd, limit, log, env)
+
+
+def test_on_a_leg_the_display_name_is_the_journey_s_to_apply_once_the_app_is_owned(leg, tmp_path):
+    """CIRISHarness#95. The first run that makes the app owned is told not to apply the spec's display name, also
+    when it is handed the spec (for the device's own answers, or a cycle): the journey applies it, so the leg
+    applies it once, and after everything the first run types."""
+    named = {**SPEC, "devices": {"app": {"destination": "chat", "display_name": "Maya Chen",
+                                         "answers": {"visible": False}}}}
+    (tmp_path / "named.yaml").write_text(yaml.safe_dump(named), encoding="utf-8")
+    _, _, cmd = leg(spec="named.yaml")
+    first, journey = [a for a in cmd.argvs if "ciris_harness" in a]
+    assert first[first.index("run") + 1] == "first" and "--spec" in first and "--no-display-name" in first
+    assert journey[journey.index("run") + 1] == "chat" and "--no-display-name" not in journey
+    assert journey[journey.index("--spec") + 1] == "named.yaml" and journey[journey.index("--device") + 1] == "app"
+    # a first run that is the leg's own run (no journey after it) is told nothing of the kind
+    plain = {**named, "devices": {"app": {"destination": "new_id", "display_name": "Maya Chen",
+                                          "answers": {"visible": False}}}}
+    (tmp_path / "plain_named.yaml").write_text(yaml.safe_dump(plain), encoding="utf-8")
+    _, _, cmd = leg(spec="plain_named.yaml", capture="none")
+    (only,) = [a for a in cmd.argvs if "ciris_harness" in a]
+    assert "--spec" in only and "--no-display-name" not in only
+
+
+def test_a_leg_tells_its_journey_which_device_it_is_or_to_apply_no_name(leg, tmp_path):
+    """With no capture, no cycle and no answers the leg had not worked out which of the spec's devices it is, and
+    the journey would take the spec's first: its display name, on another device's app."""
+    two = {**SPEC, "devices": {"desk": {"platform": "linux", "destination": "chat", "display_name": "Sam Rivera"},
+                               "phone": {"platform": "android", "destination": "chat", "display_name": "Maya Chen"}}}
+    (tmp_path / "two.yaml").write_text(yaml.safe_dump(two), encoding="utf-8")
+    _, _, cmd = leg(spec="two.yaml", capture="none", target="chat", device="")
+    journey = next(a for a in cmd.argvs if "--leg-values" in a)
+    assert journey[journey.index("--device") + 1] == "phone" and "--no-display-name" not in journey
+    # a leg that is none of the spec's devices (this one is on android): no name is its own
+    other = {**SPEC, "devices": {"desk": {"platform": "linux", "destination": "chat", "display_name": "Sam Rivera"}}}
+    (tmp_path / "other.yaml").write_text(yaml.safe_dump(other), encoding="utf-8")
+    _, _, cmd = leg(spec="other.yaml", capture="none", target="chat", device="")
+    journey = next(a for a in cmd.argvs if "--leg-values" in a)
+    assert "--device" not in journey and "--no-display-name" in journey
 
 
 def test_a_leg_whose_device_names_no_journey_runs_its_first_run_filmed_as_before(leg, tmp_path):

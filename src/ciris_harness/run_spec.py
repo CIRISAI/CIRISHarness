@@ -33,8 +33,9 @@ and a key this engine does not act on is listed in `unused()`.
 DISPLAY NAMES (Eric, 2026-12-10). A device may set `display_name`: the name the app shows for a marketing clip. The
 label that marks a device as a CI device on the network (`qa-<run>-<platform>-<device>`, card_reach.test_name) is
 not changed by it. The name is validated here and written into the run record and the stills manifest. A run that
-drives the device applies it through the host's optional `display_name` part (capture.apply_display_names); before
-the run, and without the part, `display_names()` reports it `unimplemented` with that reason.
+drives the device (a first run, a journey, a scene) applies it through the host's optional `display_name` part
+(capture.apply_display_names); before the run, and without the part, `display_names()` reports it `unimplemented`
+with that reason.
 
 PACE. `pace: {step_s}` is seconds held after each step, 0 to 30 (scene.PACE_MAX_S). A scene holds it always, and
 `beat_s` after each beat. A `run:` holds `step_s` only when it films (capture `clips`, capture.run_pace): mode `run`

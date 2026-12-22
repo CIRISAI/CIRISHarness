@@ -181,6 +181,21 @@ def test_a_run_that_does_not_film_is_not_paced_and_says_so(run_cmd, tmp_path):
     assert rc == 0 and slept == [] and "pace" not in rec, "a spec with no pace films at machine speed"
 
 
+def test_a_first_run_applies_the_spec_s_display_name_unless_it_is_told_not_to(run_cmd, tmp_path):
+    """A leg's first run before a journey is told `--no-display-name`: the journey applies the name once the app is
+    owned (CIRISHarness#95), so the name is applied once on the leg and after everything the first run types."""
+    seen = []
+    ports.register("h", record=recorder(), display_name=lambda d, s, n: seen.append((d, n)) or True)
+    (tmp_path / "named.yaml").write_text(yaml.safe_dump({**RUN, "devices": {"app": {"display_name": "Maya Chen"}}}),
+                                         encoding="utf-8")
+    rc, rec, _, _ = run_cmd("--spec", str(tmp_path / "named.yaml"), "--capture", "none")
+    assert rc == 0 and seen == [("app", "Maya Chen")] and rec["display_names"]["app"]["status"] == "pass"
+    rc, rec, _, _ = run_cmd("--spec", str(tmp_path / "named.yaml"), "--capture", "none", "--no-display-name")
+    assert rc == 0 and seen == [("app", "Maya Chen")], "not applied again"
+    assert rec["display_names"]["app"] == {"display_name": "Maya Chen", "status": "unimplemented",
+                                           "why": cap.DISPLAY_NAME_NOT_HERE}
+
+
 # ─── resolve ─────────────────────────────────────────────────────────────────
 
 READS = c.Reads(tags=lambda repo: [("v0.6.7", "bbbb0067")], is_release=lambda repo, t: t == "v0.6.7",

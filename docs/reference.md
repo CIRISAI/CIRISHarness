@@ -230,8 +230,10 @@ context; `--window` (`wide`, or `compact` on a phone leg) reaches a card that de
 1. reads where the app stands (`shell.place`) until it is where it opens;
 2. makes the seed (`seed.make`), and signs in to the node as its owner when the seed gave no `node` session;
 3. plans from there, and waits for what the seed says the opening screen draws (`shown`);
-4. films and drives the steps, each navigation press checked by the screen it reaches;
-5. waits for `ends_on`, holds `pace.end_s`, stops the clip, reads the `holds`, then the `then`.
+4. applies the run spec's `display_name` for its device, through the host's `display_name` part, as a first run
+   does: once, before the camera and the clip start. `--no-display-name` leaves it out;
+5. films and drives the steps, each navigation press checked by the screen it reaches;
+6. waits for `ends_on`, holds `pace.end_s`, stops the clip, reads the `holds`, then the `then`.
 
 ### On a leg
 
@@ -252,6 +254,11 @@ then the journey with the leg's capture (`journey-<platform>.json`). The leg wri
 `<work>/journey-values.json` for the seed. The journey's row on the board is its record's verdict. A suite after it
 may name `{capture}` and `{capture_dir}`.
 
+A device's `display_name` is the journey's to apply. The leg tells the first run not to (`--no-display-name`), so
+the name is applied once, when the app is owned, and after everything the first run types. The leg also tells the
+journey which of the spec's devices its app is (`--device`), so each leg applies its own device's name; a leg that
+is none of the spec's devices applies none.
+
 ### The record
 
 | member | what it holds |
@@ -261,6 +268,7 @@ may name `{capture}` and `{capture_dir}`.
 | `steps` | each driven step: `n`, `card`, `kind`, `by` (`person`, `app`, `node`), `navigation` when it was one, `label`, `seconds` |
 | `start` | `place`, `opening`, `at_opening`, `has_agent`, `window`, `needs` |
 | `seed` | `seeds`, `status`, `values`, `notes` (never a session) |
+| `display_names` | with a run spec: per device `display_name`, `status` and `why`. This run's device is `pass`, or `error` with the part's words, or `unimplemented` when the host has no `display_name` part or the run was told `--no-display-name`. The run is not judged by it |
 | `ends_on` | `tag`, `text`, `drawn`, `last` |
 | `timing` | `steps_s` (the steps' own seconds), `wall_s`, `pace_held_s`, `opening_hold_s`, `end_hold_s` |
 | `holds`, `then` | each read: `result`, `why`, `host`, `got` |
@@ -354,6 +362,38 @@ CIRISClient. No match, two different versions, something that is not X.Y.Z, or a
 by name. A component not in `pins` still asks the adapters' `pins()`, as before. The jobs that drive (`gate` for
 `consumer_gate`, `mesh`, `platform`) import the adapters module, and need the consumer's dependencies installed.
 
+## The verdict
+
+`ciris-harness verdict` merges every job's record into one record and one of the four statuses: the worst of its
+rows, in the order `error`, `fail`, `unimplemented`, `pass`. A row is a record that came back, or one of the rows
+below, which the verdict adds itself from what the workflow tells it: each job's result (`--job-result`) and what
+`resolve` planned (`--planned`). A row that names something that did not run, or did not report, is an `error`.
+
+| row | when | it says |
+|---|---|---|
+| `(job <name>)` | the job ended anything but `success` or `skipped`, and no record of its own is red | "the build job ended abandoned and left no record saying why" |
+| `(job <name>)` | `resolve` planned the job, it was skipped, and every job it needs ended as it should | "resolve planned the platform job and it was skipped, with every job it needs done" |
+| `(platform legs)` | the platform job was skipped, and legs `resolve` planned have no record | "no platform leg ran: 3 skipped (linux, windows, ios), after the build job ended abandoned" |
+| `(leg <name>)` | the platform job ran, and a leg `resolve` planned has no record | "resolve planned the leg android-b and no record of it came back" |
+| `(lane <n>)` | a planned lane of a suite run has no record | "resolve planned lane 2 of 2 and no record of it came back" |
+| `(cases <suite>)` | always, for a suite with `cases`: `pass` when each case was reported once by its own lane, `error` naming each that was not, `unimplemented` for a skipped one | see [mesh-job.md](mesh-job.md#lanes-a-suite-run-that-starts-no-node) |
+| `(chunk <name>)`, `(joint <name>)`, `(ab comparison)` | a planned node chunk, joint check or A/B comparison has no record | see [cross-runner.md](cross-runner.md) and [capture-and-ab.md](capture-and-ab.md#the-verdict) |
+
+**Only `success` and `skipped` are a job that ended as it should.** The verdict lists those two, and not the
+results that are red, so a result it has not heard of is never a pass. `abandoned` is one: a job that never got a
+runner ended so in CIRISAgent run 51049503369, and on 0.14.3 that run read `pass`.
+
+**The legs a run asked for are the ones `resolve` planned.** The `platforms` input narrows them: `platforms: linux`
+plans one leg and the run is judged on that one. `platforms: none`, or a spec or components that need no leg, plans
+none and is asked for none. A planned leg that did not run is never a pass. Asked for and not run is `error`, the
+status of a run that broke: not `fail`, because the product was never asked, and not `unimplemented`, because the
+engine could have run it.
+
+**One skip adds no row:** a mesh, suite or platform job after a build whose own record is red. That record says
+why, the run's verdict is the build's (`fail` for a build that did not compile), and the jobs that waited for it
+are not listed. A build that left no red record (a lost runner, a build that never got one) explains nothing, so
+the verdict names the build job and the legs.
+
 ## Concurrency: one mesh runs, and only one run waits
 
 > **At most one run waits per repository in the mesh group. A newer dispatch replaces the run that is waiting, and
@@ -405,7 +445,7 @@ on:
 permissions: {contents: read}
 jobs:
   qa:
-    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.14.3
+    uses: CIRISAI/CIRISHarness/.github/workflows/harness.yml@v0.14.4
     permissions: {contents: read}
     with:
       mode: run

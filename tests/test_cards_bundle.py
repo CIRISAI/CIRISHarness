@@ -643,3 +643,123 @@ def test_resolve_takes_the_bundle_of_the_client_the_run_spec_names(bundled, tmp_
     b = json.loads((rec / "resolve.json").read_text(encoding="utf-8"))["resolved"]["cards_bundle"]
     assert (b["tag"], b["asset"], b["client_version"]) == (PREVIEW, PASSET, PVERSION)
     assert fake.urls == [API_URL, PZIP_URL]
+
+
+# ── the one read of the GitHub API: its token, and what GitHub says when it refuses ───────────────────────────────
+
+TOKEN = "ghs_planted0123456789abcdefPLANTED"
+PREVIEW_CLIENT = json.dumps({"client": {"name": "client", "spec": PREVIEW, "form": "preview"}})
+
+
+def refusal(code: int = 403, reason: str = "rate limit exceeded", headers: dict | None = None) -> Exception:
+    """What `fetch` raises when GitHub answers the API read with `code` (urllib's own error)."""
+    import urllib.error
+    return urllib.error.HTTPError(API_URL, code, reason, headers or {}, io.BytesIO(b""))
+
+
+def no_token(monkeypatch) -> None:
+    for name in cb.TOKEN_ENVS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_a_read_github_refuses_as_too_many_requests_says_so_and_what_raises_the_limit(consumer, tmp_path, monkeypatch):
+    """CIRISAgent runs 51058427649 and 51113576957: the gate job's read of the preview release was sent without a
+    token, and its record said "HTTPError: HTTP Error 403: rate limit exceeded" and no more."""
+    no_token(monkeypatch)
+    with pytest.raises(cb.BundleError) as e:
+        hc.HarnessConfig.resolve(manifest=manifest(consumer, PIN), env=env(tmp_path), fetcher=Fake(error=refusal()),
+                                 client=PREVIEW)
+    assert str(e.value) == (
+        f"the card bundle for client {PREVIEW}: the release {PREVIEW} of {REPO} could not be read: {API_URL}: "
+        "GitHub refused the read as too many requests (HTTP 403: rate limit exceeded). No token was sent ($GH_TOKEN "
+        "or $GITHUB_TOKEN: neither is set), and GitHub counts such a read against the address it comes from, which a "
+        "hosted runner shares with other jobs. A token in $GH_TOKEN raises the limit: in a workflow, `GH_TOKEN: "
+        "${{ github.token }}` in the job's `env`")
+
+
+@pytest.mark.parametrize("error, want", [
+    (refusal(), "as too many requests (HTTP 403: rate limit exceeded), though a token was sent ($GH_TOKEN or "
+                "$GITHUB_TOKEN is set): that token's own limit is used up"),
+    (refusal(429, "Too Many Requests", {"retry-after": "60"}), "as too many requests (HTTP 429: Too Many Requests), "
+                                                               "though a token was sent"),
+    (refusal(403, "Forbidden"), "GitHub refused the read (HTTP 403: Forbidden), though a token was sent ($GH_TOKEN "
+                                "or $GITHUB_TOKEN is set): that token may not read this repository"),
+], ids=["the-limit", "429", "forbidden"])
+def test_a_refusal_with_a_token_set_says_a_token_was_sent_and_never_the_token(consumer, tmp_path, monkeypatch, error,
+                                                                              want):
+    no_token(monkeypatch)
+    monkeypatch.setenv("GH_TOKEN", TOKEN)
+    with pytest.raises(cb.BundleError) as e:
+        hc.HarnessConfig.resolve(manifest=manifest(consumer, PIN), env=env(tmp_path), fetcher=Fake(error=error),
+                                 client=PREVIEW)
+    assert want in str(e.value) and TOKEN not in str(e.value) and "raises the limit" not in str(e.value)
+
+
+def test_what_github_says_decides_whether_it_was_too_many_requests(monkeypatch):
+    no_token(monkeypatch)
+    many = "GitHub refused the read as too many requests (HTTP 403: Forbidden). No token was sent"
+    assert cb.refused(refusal(403, "Forbidden", {"x-ratelimit-remaining": "0"})).startswith(many)
+    assert cb.refused(refusal(403, "Forbidden", {"retry-after": "30"})).startswith(many)
+    plain = cb.refused(refusal(403, "Forbidden", {"x-ratelimit-remaining": "41"}))
+    assert plain.startswith("GitHub refused the read (HTTP 403: Forbidden). No token was sent")
+    assert "refuses it this way when that address has made too many" in plain and "raises the limit" in plain
+    # any other failure keeps its own words
+    assert cb.refused(refusal(404, "Not Found")) == "" and cb.refused(OSError("unreachable")) == ""
+    assert cb.refused(refusal(500, "Server Error")) == ""
+
+
+def test_the_token_is_sent_with_the_read_of_the_github_api_and_not_with_a_download(monkeypatch):
+    seen = []
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, n):
+            return b"{}"
+
+    def urlopen(req, timeout=None):
+        seen.append((req.full_url, req.get_header("Authorization"), timeout))
+        return Answer()
+    monkeypatch.setattr(cb.urllib.request, "urlopen", urlopen)
+    no_token(monkeypatch)
+    monkeypatch.setenv("GH_TOKEN", TOKEN)
+    assert cb.fetch(API_URL, 10) == b"{}" and cb.fetch(PZIP_URL, 10) == b"{}"
+    assert seen == [(API_URL, f"Bearer {TOKEN}", cb.FETCH_TIMEOUT_S), (PZIP_URL, None, cb.FETCH_TIMEOUT_S)]
+    no_token(monkeypatch)
+    cb.fetch(API_URL, 10)
+    assert seen[-1] == (API_URL, None, cb.FETCH_TIMEOUT_S)
+
+
+def test_the_gate_reads_the_api_for_a_preview_client_and_its_record_says_why_github_refused(bundled, tmp_path,
+                                                                                         monkeypatch):
+    """Why the gate job has the caller's token: `mesh --kind gate` takes the cards, a preview client's through the
+    GitHub API. Without a token on the runner, this is the record it writes."""
+    from ciris_harness import mesh
+    no_token(monkeypatch)
+    monkeypatch.setenv("HARNESS_COMPONENTS", PREVIEW_CLIENT)
+    fake = Fake(error=refusal())
+    monkeypatch.setattr(cb, "FETCHER", fake)
+    rec = tmp_path / "records"
+    assert mesh.main(["--kind", "gate", "--records", str(rec)]) == 1
+    doc = json.loads((rec / "gate.json").read_text(encoding="utf-8"))
+    assert fake.urls == [API_URL] and doc["verdict"] == "error"
+    assert f"could not be read: {API_URL}: GitHub refused the read as too many requests (HTTP 403: rate limit " \
+           "exceeded). No token was sent" in doc["failure"]
+
+
+def test_the_joint_check_takes_the_cards_too_so_its_step_has_the_token(bundled, tmp_path, monkeypatch):
+    from ciris_harness import joint
+    no_token(monkeypatch)
+    monkeypatch.setenv("HARNESS_COMPONENTS", PREVIEW_CLIENT)
+    fake = Fake(error=refusal())
+    monkeypatch.setattr(cb, "FETCHER", fake)
+    out = tmp_path / "joint"
+    assert joint.main(["--spec", "pair", "--records", str(tmp_path / "r"), "--evidence", str(tmp_path / "e"),
+                       "--out", str(out)]) == 0
+    doc = json.loads((out / "joint-spec.json").read_text(encoding="utf-8"))
+    assert fake.urls == [API_URL] and doc["verdict"] == "error"
+    assert "GitHub refused the read as too many requests" in doc["failure"]
