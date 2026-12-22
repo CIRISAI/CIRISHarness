@@ -59,7 +59,8 @@ adapter has no `ai` part is `unimplemented` by name. It never falls back to mock
 `leg.model` ({asked, provider, id, secret, required}; never the key) and the key from the environment variable
 `leg.model["secret"]` names. The first run is the card run to `target` (the consumer's with-AI destination, such as
 `new_id_with_agent`) in card mode `agent` (HARNESS_CARD_MODE overrides), with the texts `api_key` (from the
-environment, never the command line), `provider` and `model`. The record's `model` member says what was asked,
+environment, never the command line), `provider` and `model`, and `base_url` for a provider with an OpenAI-compatible
+address (with_ai.BASE_URLS). The record's `model` member says what was asked,
 what the key check found, and which model answered, or that the record carries only what was asked.
 
 THE MOCK MODEL. `mock` alone (the default) is a node run: no with-AI leg. `mock:<name>` (for example `mock:llm`)
@@ -762,12 +763,9 @@ class LegRun:
                     "--record", str(self.records / f"first_run-{self.leg.platform}.json")]
             if self.leg.node_url:
                 argv += ["--node-url", self.leg.node_url]
-            if ai and self.leg.model["provider"] == with_ai.MOCK:
-                argv += ["--text", f"api_key={with_ai.MOCK}", "--text", f"provider={with_ai.MOCK}", "--text",
-                         f"model={self.leg.model['id']}"]
-            elif ai:
-                argv += ["--text-env", f"api_key={self.leg.model['secret']}", "--text",
-                         f"provider={self.leg.model['provider']}", "--text", f"model={self.leg.model['id']}"]
+            if ai:
+                # the texts the gate job plans with too (with_ai.first_run_texts: one source for both)
+                argv += with_ai.text_argv(self.req.model)
             # Whatever the provider, mock included: the agent the host's `ai` part readied is where the
             # destination's `host: agent` reads are checked; without its URL they come back "unreadable".
             if ai and self.leg.agent_url:

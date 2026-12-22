@@ -246,6 +246,8 @@ jobs:
     timeout-minutes: 30
     env:
       HARNESS_COMPONENTS: ${{ needs.resolve.outputs.components }}
+      # the target is planned with the texts the platform legs type for this model (with_ai.first_run_texts)
+      HARNESS_MODEL: ${{ inputs.model }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: {repository: "${{ needs.resolve.outputs.repository }}", ref: "${{ needs.resolve.outputs.ref }}", persist-credentials: false}

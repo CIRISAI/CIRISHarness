@@ -111,7 +111,10 @@ Then, after `entry`, the host's optional `ai(leg, timeout_s)` part readies the w
 (`asked`, `provider`, `id`, `secret`, `required`), never the key: the key is in the environment variable that
 `secret` names. It may set `leg.agent_url` and `leg.info["model_answered"]`. The first run is the card run in card
 mode `agent` (`HARNESS_CARD_MODE` overrides it), with the texts `api_key` (read from the environment with
-`--text-env`, never put on a command line), `provider` and `model`.
+`--text-env`, never put on a command line), `provider` and `model`. A provider with an OpenAI-compatible address
+(`with_ai.BASE_URLS`: `openrouter`, `deepinfra`) also gives `base_url=<its address>`, so a consumer can reach it
+through a generic provider form (address, key and model typed); `anthropic` gives none, and a `mock:<name>` run
+gives `with_ai.MOCK_BASE_URL`, an address no request reaches, which the mock model ignores.
 
 The record's `model` member says what was asked, what the key check found, and which model answered. When the
 host's seam does not say, it says the record carries only what was asked.

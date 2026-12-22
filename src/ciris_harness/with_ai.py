@@ -19,6 +19,11 @@ mock model. It needs no secret and nothing is checked; it is `pass` here, and th
 leg ran against the mock model. Bare `mock` (the workflow's default) is not a with-AI run at all. A REAL provider whose
 key is missing is never turned into a mock run: only `mock:` is mock.
 
+THE ADDRESS. A provider with an OpenAI-compatible address (BASE_URLS: openrouter, deepinfra) gives the first run a
+`base_url` text as well, so a consumer can reach it through a generic "another provider" form (a typed address and
+model) instead of a row of its own. Anthropic has none. A `mock:<name>` run gives MOCK_BASE_URL, an address no request
+reaches, which the mock model ignores.
+
 THE OUTCOMES, in order:
   * a provider with no named secret: `unimplemented`;
   * the key's secret empty or absent: `unimplemented`, naming the secret; `error` when `required: true`;
@@ -55,6 +60,66 @@ MOCK = "mock"
 MOCK_SAYS = ("the with-AI leg ran against the MOCK model ({model}), not a real provider: it shows the with-AI path "
              "works end to end, not what any real model answers")
 KEY_CHECK_TIMEOUT_S = 20
+#: The OpenAI-compatible address of a provider that has one, which a with-AI first run types as its `base_url` text
+#: (the leg passes `--text base_url=<url>`). A consumer whose app has no row of its own for the provider reaches it as
+#: an OpenAI-compatible endpoint at this address; a provider absent here gives no `base_url`, and a consumer that
+#: needs one fails at plan time, naming the text. Each is the URL CIRISAgent's validate-llm itself defaults the
+#: provider to (release/3.1.0, `_get_llm_providers`): `other` with this address goes to the same OpenAI-compatible
+#: call. Anthropic is not OpenAI-compatible there, so it has none.
+BASE_URLS = {"openrouter": "https://openrouter.ai/api/v1", "deepinfra": "https://api.deepinfra.com/v1/openai"}
+#: The `base_url` a `mock:<name>` run types: an address no request reaches. The consumer's mock model answers whatever
+#: provider and address the form wrote (CIRISAgent's validate-llm answers the mock before any routing), so a form that
+#: requires an address still goes on under the mock.
+MOCK_BASE_URL = "http://127.0.0.1:9/v1"
+
+
+def base_url(provider: str) -> Optional[str]:
+    """The provider's OpenAI-compatible address (BASE_URLS; MOCK_BASE_URL for the mock), or None."""
+    return MOCK_BASE_URL if provider == MOCK else BASE_URLS.get(provider)
+
+
+def first_run_texts(model: str) -> tuple[dict, dict]:
+    """(texts, from_env): what a with-AI first run types beyond first_run.DEFAULT_TEXTS for the run's `model`.
+    `texts` maps a name to its value; `from_env` maps a name to the environment variable its value is read from (the
+    key: never on a command line, never in a record). Bare `mock` and empty are not with-AI: ({}, {}).
+
+    THE ONE SOURCE (CIRISAgent run 50953197024). The platform leg types these (text_argv) and the gate job plans the
+    target with them (mesh.gate); the gate planned with DEFAULT_TEXTS alone and failed `new_id_with_agent` for want
+    of `model`, while the legs typed it. Both call this, so they cannot drift apart again."""
+    model = str(model or "").strip()
+    if model in ("", MOCK):
+        return {}, {}
+    provider, mid = split(model)
+    if provider == MOCK:
+        texts, from_env = {"api_key": MOCK, "provider": MOCK, "model": mid}, {}
+    else:
+        texts = {"provider": provider, "model": mid}
+        secret = PROVIDER_SECRETS.get(provider)
+        from_env = {"api_key": secret} if secret else {}
+    # the provider's OpenAI-compatible address (BASE_URLS), for a consumer that reaches it through a generic
+    # provider form; a provider with none gives no `base_url` text
+    url = base_url(provider)
+    if url:
+        texts["base_url"] = url
+    return texts, from_env
+
+
+def text_argv(model: str) -> list:
+    """first_run_texts as `ciris-harness run` arguments: `--text-env` for each secret, `--text` for each value."""
+    texts, from_env = first_run_texts(model)
+    argv: list = []
+    for k, var in from_env.items():
+        argv += ["--text-env", f"{k}={var}"]
+    for k, v in texts.items():
+        argv += ["--text", f"{k}={v}"]
+    return argv
+
+
+def plan_texts(model: str, defaults: dict) -> dict:
+    """The texts a plan of the first run holds, without any secret: `defaults` (first_run.DEFAULT_TEXTS), then
+    first_run_texts, each secret as the placeholder `<$VAR>` (a plan needs the name, never the key)."""
+    texts, from_env = first_run_texts(model)
+    return {**defaults, **{k: f"<${var}>" for k, var in from_env.items()}, **texts}
 
 
 class ModelError(ValueError):
