@@ -193,10 +193,14 @@ class HarnessConfig:
 
     @classmethod
     def resolve(cls, manifest: str | Path | None = None, env: dict | None = None, cwd: str | Path | None = None,
-                search: bool = True, fetcher=None, **given) -> "HarnessConfig":
+                search: bool = True, fetcher=None, client: str | None = None, bundle: bool = True,
+                **given) -> "HarnessConfig":
         """Arguments first, then the manifest, then the environment. `search=False`: no manifest unless named.
         With `cards_bundle`, the members the bundle provides are its paths, and giving one of them too is refused;
-        `fetcher(url, limit) -> bytes` replaces the HTTPS fetch (cards_bundle.py)."""
+        `fetcher(url, limit) -> bytes` replaces the HTTPS fetch (cards_bundle.py). `client` is the run's client spec
+        (None: the one the environment passes a job); a `preview-<tag>` client takes that release's bundle.
+        `bundle=False` leaves the card bundle untaken (and its members unset): for reading another member, such as
+        `runs`, before the run's client is known."""
         env = dict(os.environ if env is None else env)
         cwd = Path(cwd) if cwd is not None else Path.cwd()
         unknown = set(given) - set(MEMBERS)
@@ -220,10 +224,12 @@ class HarnessConfig:
                 where = f"the manifest {mpath}" if mpath is not None else f"any manifest (no {MANIFEST_NAME} from {cwd} up)"
                 raise HarnessError(f"harness member `{name}` is not given: no argument, not in {where}, "
                                    f"and ${ENV_PREFIX}{name.upper()} is unset")
+        if not bundle:
+            values.pop("cards_bundle", None)
         if values.get("cards_bundle") is not None:
             from ciris_harness import cards_bundle as cb  # noqa: PLC0415 - it imports this module
             base = mpath.parent if origin["cards_bundle"] == "manifest" else cwd
-            found, values["cards_bundle"] = cb.take(values["cards_bundle"], base, env, fetcher)
+            found, values["cards_bundle"] = cb.take(values["cards_bundle"], base, env, fetcher, client)
             twice = sorted(m for m in found if m in origin)
             if twice:
                 said = ", ".join(f"`{m}` ({origin[m]})" for m in twice)
@@ -692,7 +698,8 @@ def current() -> HarnessConfig:
 
 
 #: What a job record says of the card bundle: where it came from, what it is (cards_bundle.py).
-BUNDLE_RECORD_KEYS = ("repo", "version", "version_from", "commit", "sha256", "url")
+BUNDLE_RECORD_KEYS = ("repo", "version", "version_from", "tag", "asset", "client_version", "commit", "sha256",
+                      "url")
 
 
 def bundle_named(cfg: HarnessConfig | None = None) -> dict | None:

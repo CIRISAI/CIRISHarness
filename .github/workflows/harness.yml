@@ -156,7 +156,7 @@ env:
   # call failed in resolve without this ("No module named 'testing'").
   PYTHONPATH: ${{ github.workspace }}
   # The engine this file runs. Held to ciris_harness.__version__ by a test; a release tags the two together.
-  HARNESS_VERSION: "0.14.1"
+  HARNESS_VERSION: "0.14.2"
   # The ONE install every job runs (`run: eval "$HARNESS_INSTALL"`), so the jobs cannot drift apart: the released
   # engine at HARNESS_VERSION, for every consumer. It used to prefer a `harness/` directory in the consumer's
   # checkout, for CIRISClient while it carried the engine it tested. CIRISClient carries none now, no other consumer
@@ -659,7 +659,7 @@ jobs:
       - name: Joint checks over every place's evidence
         if: always() && needs.resolve.outputs.joint != ''
         timeout-minutes: 32
-        env: {HARNESS_SPEC: "${{ inputs.spec }}"}
+        env: {HARNESS_SPEC: "${{ inputs.spec }}", HARNESS_COMPONENTS: "${{ needs.resolve.outputs.components }}"}
         run: ciris-harness joint --records records --evidence evidence --out records/joint
       # AN A/B RUN (ab.py): both arms side by side, before the merge so the verdict counts the comparison. Pillow,
       # when it installs, gives each differing pair a pixel figure; without it the figure is null and says why.
