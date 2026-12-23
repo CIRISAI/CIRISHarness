@@ -32,7 +32,6 @@ cross the canonical and are the ones a direct link is proposed on.
 """
 from __future__ import annotations
 
-import json
 import time
 from typing import Any, Dict, List, Optional
 

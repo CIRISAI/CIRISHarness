@@ -43,8 +43,8 @@ NOT_YET = ("accord:drill:device", "accord:halt:device")
 
 
 # ── the scripted token: Ed25519 (RFC 8032 section 6) ────────────────────────
-# The harness depends on PyYAML alone, so the reference implementation is
-# used where `cryptography` is not installed. It signs one message per run.
+# The harness depends on PyYAML alone, so this is the reference implementation
+# and no crypto package. It signs one message per run.
 
 _P = 2**255 - 19
 _L = 2**252 + 27742317777372353535851937790883648493
@@ -109,20 +109,10 @@ def _expand(seed: bytes) -> Tuple[int, bytes]:
 
 
 def ed25519_public(seed: bytes) -> bytes:
-    try:
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-        return Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-    except ImportError:
-        return _compress(_mul(_expand(seed)[0], _G))
+    return _compress(_mul(_expand(seed)[0], _G))
 
 
 def ed25519_sign(seed: bytes, msg: bytes) -> bytes:
-    try:
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-        return Ed25519PrivateKey.from_private_bytes(seed).sign(msg)
-    except ImportError:
-        pass
     a, prefix = _expand(seed)
     pub = _compress(_mul(a, _G))
     r = int.from_bytes(hashlib.sha512(prefix + msg).digest(), "little") % _L

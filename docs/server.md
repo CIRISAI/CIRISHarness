@@ -216,12 +216,16 @@ is in the list.
 | `c077_remove_then_readd` | | CIRISServer#956 both ways: removed on the first device, added again on the second, listed again on the first; removed again, back on neither |
 | `connect_blocked` | | Bob blocked Alice: to her the request looks delivered; his owner reads that it came and why it is not shown; nothing of it is in her answers or her log |
 | `connect_caller_leaves` | | Alice's app asks to open a chat and goes away at once; the invitation still arrives under her id; each side's log tells its half; a second press joins |
+| `connect_from_old` | | an honest person on an OLDER server adds somebody on this one: is the invitation proven to be theirs, and how soon; also when their add was lost, and once the receiver adds them. The binary is a script that starts the old program for `bob` (`OLD_NODES`, `OLD_BIN`, `NEW_BIN`, `MIXED_LOG`) |
+| `connect_from_old_updated` | | the same person updates to this server while the invitation waits, and one accepts by hand before that |
 | `connect_inviter_away` | | Bob says yes while Alice's node is down: the mail node keeps his answer, and he is let in after her node is back |
 | `connect_key_late` | | Alice asks for Bob before any serve node holds a key of his; the request stays open, says why, and goes by itself once he announced; he accepts |
 | `connect_restart_midway` | | the same, with Alice's node killed while it looks: the same request goes on after the start |
 | `contact_count` | | Every node's device-list counters, as they stand, with how the read went. |
-| `flags2` | | flags2 |
-| `flags3` | | flags3 |
+| `first_after_restart` | | the first message after either side's restart, and two sent at once, timed, with what every mesh counter of both nodes moved by (CIRISEdge#1211) |
+| `first_after_restart_hidden` | | the same between two nodes that cannot dial each other |
+| `flags2` | | a moderator's flag hides a message from both sides of a chat at once, the reader may look, and the flag's end shows it again |
+| `flags3` | | the same in a room of three; a member who is no moderator can flag and hides nothing |
 | `leave_call` | | pair chat in a live call; B leaves the room: the call ends on B's node; A reads B gone |
 | `leave_cut_off` | | pair chat on wires; every link of B's node is cut; B leaves (200 at once, gone locally) while A still reads two; the links return and A reads B gone; A invites B again |
 | `leave_decline` | | A invites B; B declines: gone from the inbox, no room; A asks again: not shown (until block, CIRISServer#1035) |
@@ -232,11 +236,12 @@ is in the list.
 | `leave_room3` | | room of three by codes; B leaves: 200 at once, gone from B's list, community.left; A and C read two members and B's key off the roster; A's next message is under a new epoch; A invites B again: a new invitation, no room until B accepts; B is back under a new key |
 | `leave_seating` | | A invites B; B accepts and leaves at once while the seat is confirmed: 200, never community.seating; A ends with B not seated; invited again, B comes back |
 | `leave_self_room` | | a leave of the person's own notes room answers 200 own_notes and changes nothing |
-| `registry_all_serve` | | registry_all_serve |
-| `reset_alone` | | reset_alone |
-| `reset_alone_announced` | | reset_alone_announced |
+| `registry_all_serve` | | three serve nodes seated under a throwaway trust root; a build registered on any node stands, files included, on all three (CIRISServer#1074; needs `CIRIS_HARNESS_CEREMONY_TOOL`, `CIRIS_BUILD_SIGN_BIN`) |
+| `reset_alone` | | Start over on a node with no link: unclaimed at once and after a restart, and it can be claimed again |
+| `reset_alone_announced` | | the same for a node that had announced itself |
 | `reset_keeps_contacts_elsewhere` | | Round 5 (CIRISServer#1092): Start over of ONE of alice's devices is not alice removing her contacts. After she claims it again as herself, her other device still lists bob, past the 2-minute window in which an end that may be half of a reset is held back, and can still message him. |
-| `reset_stays_unclaimed` | | reset_stays_unclaimed |
+| `reset_stays_unclaimed` | | Start over with a serve node in reach: nothing that node holds gives the device back to its former owner |
+| `seats_converge` | | what one serve node holds alone (a history put into its store) reaches the other two once all three are seats, nobody pressing anything. `CIRIS_HARNESS_MADE_ROWS`: the rows; `CIRIS_HARNESS_FILL_S`: the bound; with `CIRIS_HARNESS_ROLL_TO` all three are updated on the way |
 | `self_manifest` | | a node started from the installed wheel and one from the binary each check their own files after their start, name their target, claim no pass with nothing registered, and check again on ?refresh=true |
 | `three_shape` | | Every node's device-list counters, as they stand, with how the read went. |
 
@@ -270,6 +275,7 @@ says both, and its summary lists every scenario that is not a pass with its firs
 | `pair-hidden-droppable` | The same, and bob's link can be cut. |
 | `pair-two-canonicals` | Two canonicals and two people. |
 | `pair-direct` | Two people, no canonical; bob dials alice. |
+| `old-and-two`, `old-and-four` | A canonical, bob, who runs an older server, and two or four people beside him (`connect_from_old*`). |
 | `pair-codes-only`, `trio-codes-only`, `quad-codes-only` | Two, three or four people whose only link is a contact code. |
 | `pair-plus-device` | Two people and an unclaimed device. |
 | `new-device`, `new-device-hidden-owner` | One person and an unclaimed device; the second also has a canonical and an owner who gives out no address. |
@@ -303,6 +309,9 @@ Options are in `ciris-harness server --help`. The rest are environment variables
 | `CIRIS_HARNESS_ROLL_TO_FOLD_PYTHON` | A Python with the new build's wheel, for `home_switched_before`, `home_switched_before_plain` and `home_lost_ai_before`. |
 | `CIRIS_HARNESS_MIX_BINARY` | The other build, for `call_mixed`. |
 | `CIRIS_HARNESS_CEREMONY_TOOL` | CIRISServer's `genesis-ceremony` binary, for `two_holders` and `later_root_*`. |
+| `CIRIS_HARNESS_MADE_ROWS` | `seats_converge`: a sqlite file of made-up strangers' rows (`ceg_statements`, `ceg_row_names`, `federation_keys` of a store). Never copy `ceg_changes`: the store's triggers write it. |
+| `CIRIS_HARNESS_FILL_S` | `seats_converge`: seconds the other serve nodes have to hold them all (1200). |
+| `CIRIS_HARNESS_TIMES`, `CIRIS_HARNESS_FIRST_S` | `first_after_restart*`: rounds (8), and the seconds a message may take (15). |
 | `HARNESS_FOLD_PYTHON`, `HARNESS_AGENT_DIR` | The same as `--fold-python` and `--agent-dir` (a CIRISAgent checkout whose adapter the fold uses; without it a stub answers). |
 | `HARNESS_FOLD_AGENT_KEY` | `0` starts a fold without an agent key of its own. |
 | `CIRIS_HARNESS_SERVER_SCENARIOS` | The same as `--scenarios`, separated like `PATH`. |
