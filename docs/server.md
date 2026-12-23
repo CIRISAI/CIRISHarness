@@ -223,7 +223,10 @@ is in the list.
 | `connect_restart_midway` | | the same, with Alice's node killed while it looks: the same request goes on after the start |
 | `contact_count` | | Every node's device-list counters, as they stand, with how the read went. |
 | `first_after_restart` | | the first message after either side's restart, and two sent at once, timed, with what every mesh counter of both nodes moved by (CIRISEdge#1211) |
+| `first_after_restart_far` | | the same with `CIRIS_HARNESS_DELAY_MS` on every hop (set `CIRIS_DIRECT_LINK_FACILITATOR=off`, or the direct path goes round it) |
+| `first_after_restart_full` | | the same when both stores hold `CIRIS_HARNESS_MADE_ROWS` too, as a device in use does |
 | `first_after_restart_hidden` | | the same between two nodes that cannot dial each other |
+| `first_after_restart_long_chat` | | the same in a chat that holds `CIRIS_HARNESS_PREFILL` messages: the wait must not grow with the chat (CIRISEdge#1213) |
 | `flags2` | | a moderator's flag hides a message from both sides of a chat at once, the reader may look, and the flag's end shows it again |
 | `flags3` | | the same in a room of three; a member who is no moderator can flag and hides nothing |
 | `leave_call` | | pair chat in a live call; B leaves the room: the call ends on B's node; A reads B gone |
@@ -236,11 +239,14 @@ is in the list.
 | `leave_room3` | | room of three by codes; B leaves: 200 at once, gone from B's list, community.left; A and C read two members and B's key off the roster; A's next message is under a new epoch; A invites B again: a new invitation, no room until B accepts; B is back under a new key |
 | `leave_seating` | | A invites B; B accepts and leaves at once while the seat is confirmed: 200, never community.seating; A ends with B not seated; invited again, B comes back |
 | `leave_self_room` | | a leave of the person's own notes room answers 200 own_notes and changes nothing |
+| `messages_through_the_move` | | a message each way every second while a new link moves from the canonical to a direct path; the reader restarts before each round |
 | `registry_all_serve` | | three serve nodes seated under a throwaway trust root; a build registered on any node stands, files included, on all three (CIRISServer#1074; needs `CIRIS_HARNESS_CEREMONY_TOOL`, `CIRIS_BUILD_SIGN_BIN`) |
+| `removed_asks_again` | | after B removed A: what A still lists, that the chat they share works, and what B sees when A asks again (CIRISServer#1098) |
 | `reset_alone` | | Start over on a node with no link: unclaimed at once and after a restart, and it can be claimed again |
 | `reset_alone_announced` | | the same for a node that had announced itself |
 | `reset_keeps_contacts_elsewhere` | | Round 5 (CIRISServer#1092): Start over of ONE of alice's devices is not alice removing her contacts. After she claims it again as herself, her other device still lists bob, past the 2-minute window in which an end that may be half of a reset is held back, and can still message him. |
 | `reset_stays_unclaimed` | | Start over with a serve node in reach: nothing that node holds gives the device back to its former owner |
+| `room3_accept_together` | | two people accept into one room within seconds; the second needs the first one's yes, is let in by it, and then all three read each other |
 | `seats_converge` | | what one serve node holds alone (a history put into its store) reaches the other two once all three are seats, nobody pressing anything. `CIRIS_HARNESS_MADE_ROWS`: the rows; `CIRIS_HARNESS_FILL_S`: the bound; with `CIRIS_HARNESS_ROLL_TO` all three are updated on the way |
 | `self_manifest` | | a node started from the installed wheel and one from the binary each check their own files after their start, name their target, claim no pass with nothing registered, and check again on ?refresh=true |
 | `three_shape` | | Every node's device-list counters, as they stand, with how the read went. |
@@ -275,6 +281,7 @@ says both, and its summary lists every scenario that is not a pass with its firs
 | `pair-hidden-droppable` | The same, and bob's link can be cut. |
 | `pair-two-canonicals` | Two canonicals and two people. |
 | `pair-direct` | Two people, no canonical; bob dials alice. |
+| `pair-far` | A canonical and two people who reach each other only through it, each connection through a wire that can delay it. |
 | `old-and-two`, `old-and-four` | A canonical, bob, who runs an older server, and two or four people beside him (`connect_from_old*`). |
 | `pair-codes-only`, `trio-codes-only`, `quad-codes-only` | Two, three or four people whose only link is a contact code. |
 | `pair-plus-device` | Two people and an unclaimed device. |
@@ -311,6 +318,9 @@ Options are in `ciris-harness server --help`. The rest are environment variables
 | `CIRIS_HARNESS_CEREMONY_TOOL` | CIRISServer's `genesis-ceremony` binary, for `two_holders` and `later_root_*`. |
 | `CIRIS_HARNESS_MADE_ROWS` | `seats_converge`: a sqlite file of made-up strangers' rows (`ceg_statements`, `ceg_row_names`, `federation_keys` of a store). Never copy `ceg_changes`: the store's triggers write it. |
 | `CIRIS_HARNESS_FILL_S` | `seats_converge`: seconds the other serve nodes have to hold them all (1200). |
+| `CIRIS_HARNESS_PREFILL`, `CIRIS_HARNESS_DELAY_MS` | `first_after_restart_long_chat`, `_far`: messages the chat holds (500), and the delay one way on each hop (20). |
+| `CIRIS_HARNESS_FILL_WHO`, `CIRIS_HARNESS_SETTLE_S` | `first_after_restart_full`: whose store is filled (`both`, or a node's name), and the seconds before it is measured (60). |
+| `CIRIS_HARNESS_GAP_S` | `room3_accept_together`: seconds between the two acceptances, a round for each (`0,2`). |
 | `CIRIS_HARNESS_TIMES`, `CIRIS_HARNESS_FIRST_S` | `first_after_restart*`: rounds (8), and the seconds a message may take (15). |
 | `HARNESS_FOLD_PYTHON`, `HARNESS_AGENT_DIR` | The same as `--fold-python` and `--agent-dir` (a CIRISAgent checkout whose adapter the fold uses; without it a stub answers). |
 | `HARNESS_FOLD_AGENT_KEY` | `0` starts a fold without an agent key of its own. |
