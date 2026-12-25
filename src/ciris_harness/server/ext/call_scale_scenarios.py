@@ -36,6 +36,8 @@ CELLS = os.environ.get("HARNESS_SCALE_CELLS", "2:360p,3:360p,4:360p")
 SECS = float(os.environ.get("HARNESS_SCALE_SECS", "15"))
 WARM_S = float(os.environ.get("HARNESS_SCALE_WARM", "4"))
 #: 1: everyone presses call in the same instant. Otherwise each presses once their node lists the first one's call.
+#: Join one at a time, each after everyone in the call is connected and this many seconds more (0: do not wait).
+PACED = float(os.environ.get("HARNESS_SCALE_PACED") or 0)
 TOGETHER = os.environ.get("HARNESS_SCALE_TOGETHER") == "1"
 FREEZE_MS = 200.0
 LATE_MS = 400.0          # the live budget here: a video frame later than this is of no use in a conversation
@@ -83,6 +85,13 @@ def _metrics(n: Node) -> Dict[str, int]:
 def _pct(xs: List[float], p: float) -> Optional[float]:
     s = sorted(xs)
     return round(s[min(len(s) - 1, int(len(s) * p / 100))], 1) if s else None
+
+
+def _forked(n: Node, since: int) -> bool:
+    """The node's place in the call's key group forked since byte `since`, and it holds its sends."""
+    with open(n.log_path, "rb") as f:
+        f.seek(since)
+        return b"StartsForked" in f.read()
 
 
 def _field(n: Node, since: int) -> Dict[str, int]:
@@ -136,6 +145,19 @@ def view(sent: List[Any], got: List[Any], t0: int, t1: int, media: str) -> Dict[
     return out
 
 
+def _settled(nodes: List[Node], room: str, bound: float = 40.0) -> float:
+    """Seconds until every one of `nodes` says every other is connected (-1: not within `bound`)."""
+    t = time.monotonic()
+    while time.monotonic() - t < bound:
+        views = [(n.api("GET", f"/v1/chat/{room}/call")[1] or {}).get("joined") or {} for n in nodes]
+        people = [(v.get("in_call") or {}).get("people") or [] for v in views]
+        if all(sum(1 for p in ps if p.get("connected")) >= len(nodes) - 1 for ps in people):
+            time.sleep(PACED)
+            return round(time.monotonic() - t - PACED, 1)
+        time.sleep(0.25)
+    return -1.0
+
+
 def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int, clips: Path,
              label: str) -> Dict[str, Any]:
     video = profile != "audio"
@@ -158,7 +180,9 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
         else:
             answers = [press(nodes[0])]
             first = str((answers[0][1] or {}).get("call_id"))
-            for n in nodes[1:]:
+            for i, n in enumerate(nodes[1:], 1):
+                if PACED and i > 1:
+                    row.setdefault("settled_s", []).append(_settled(nodes[:i], room))
                 t = time.monotonic()
                 while first not in json.dumps(n.api("GET", f"/v1/chat/{room}/call")[1]) and time.monotonic() - t < 20:
                     time.sleep(0.1)
@@ -173,6 +197,8 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
         row["heard_of_call_s"] = heard
         row.update(join_s=joins, calls_at_join=len(ids))
         tags = {n.name: (n.name.encode() + b"\0" * 8)[:8].hex() for n in nodes}
+        if PACED:
+            row.setdefault("settled_s", []).append(_settled(nodes, room))
         start = time.time_ns() + int(4e9)
         stop_ns = start + int((WARM_S + SECS) * 1e9)
         procs = []
@@ -269,6 +295,7 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
                 f":{str(e['detail'])[:60]}" if e.get("detail") else "")
             ev[k] = ev.get(k, 0) + 1
     row["events"] = ev
+    row["forked_nodes"] = sum(1 for n, at in zip(nodes, marks) if _forked(n, at))
     row["in_call_view"] = str(states[0])[:400]
     seen = work / "seen.h264"
     if video and seen.exists() and not profile.startswith("key"):
