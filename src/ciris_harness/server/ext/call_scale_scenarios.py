@@ -146,12 +146,21 @@ def view(sent: List[Any], got: List[Any], t0: int, t1: int, media: str) -> Dict[
     return out
 
 
-def _settled(nodes: List[Node], room: str, bound: float = 40.0) -> float:
+#: Press again for a member the call ended for before it was let in, and wait this long for everybody.
+SETTLE_S = float(os.environ.get("HARNESS_SCALE_SETTLE") or 40)
+AGAIN: List[str] = []
+
+
+def _settled(nodes: List[Node], room: str, bound: float = 0.0, video: bool = False) -> float:
     """Seconds until every one of `nodes` says every other is connected (-1: not within `bound`)."""
-    t = time.monotonic()
+    t, bound = time.monotonic(), bound or SETTLE_S
     while time.monotonic() - t < bound:
         views = [(n.api("GET", f"/v1/chat/{room}/call")[1] or {}).get("joined") or {} for n in nodes]
         people = [(v.get("in_call") or {}).get("people") or [] for v in views]
+        for n, v in zip(nodes, views):
+            if not v and SETTLE_S > 40:
+                st, _ = n.api("POST", f"/v1/chat/{room}/call", {"video": video})
+                AGAIN.append(f"{n.name}@{time.monotonic() - t:.0f}s:{st}")
         if all(sum(1 for p in ps if p.get("connected")) >= len(nodes) - 1 for ps in people):
             time.sleep(PACED)
             return round(time.monotonic() - t - PACED, 1)
@@ -166,6 +175,7 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
     work = ctx.mesh.work / "scale" / label
     work.mkdir(parents=True, exist_ok=True)
     joins, ids = [], set()
+    AGAIN.clear()
     marks = [n.log_path.stat().st_size for n in nodes]
     try:
         heard: List[Optional[float]] = []
@@ -183,7 +193,7 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
             first = str((answers[0][1] or {}).get("call_id"))
             for i, n in enumerate(nodes[1:], 1):
                 if PACED and i > 1:
-                    row.setdefault("settled_s", []).append(_settled(nodes[:i], room))
+                    row.setdefault("settled_s", []).append(_settled(nodes[:i], room, video=video))
                 t = time.monotonic()
                 while first not in json.dumps(n.api("GET", f"/v1/chat/{room}/call")[1]) and time.monotonic() - t < 20:
                     time.sleep(0.1)
@@ -199,7 +209,8 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
         row.update(join_s=joins, calls_at_join=len(ids))
         tags = {n.name: (n.name.encode() + b"\0" * 8)[:8].hex() for n in nodes}
         if PACED:
-            row.setdefault("settled_s", []).append(_settled(nodes, room))
+            row.setdefault("settled_s", []).append(_settled(nodes, room, video=video))
+        row["pressed_again"] = list(AGAIN)
         start = time.time_ns() + int(4e9)
         stop_ns = start + int((WARM_S + SECS) * 1e9)
         procs = []
@@ -401,7 +412,7 @@ def _queue(ctx: Ctx, room: str) -> None:
                     (k, profile, senders), = cells_of(rest[0])
                     row = run_cell(ctx, room, seated[:k], profile, senders, clips, f"q{i:03d}")
                 finally:
-                    globals().update({x: was[x] for x in ("SECS", "WARM_S", "PACED", "TOGETHER")})
+                    globals().update({x: was[x] for x in ("SECS", "WARM_S", "PACED", "TOGETHER", "SETTLE_S")})
                 i += 1
                 print("SCALE " + json.dumps({**row, "note": " ".join(rest[1:])}), flush=True)
                 time.sleep(4)
