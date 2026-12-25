@@ -34,7 +34,7 @@ from ciris_harness.server.scenarios import Ctx
 
 CELLS = os.environ.get("HARNESS_SCALE_CELLS", "2:360p,3:360p,4:360p")
 SECS = float(os.environ.get("HARNESS_SCALE_SECS", "15"))
-WARM_S = 6.0
+WARM_S = float(os.environ.get("HARNESS_SCALE_WARM", "4"))
 #: 1: everyone presses call in the same instant. Otherwise each presses once their node lists the first one's call.
 TOGETHER = os.environ.get("HARNESS_SCALE_TOGETHER") == "1"
 FREEZE_MS = 200.0
@@ -265,7 +265,8 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
     ev: Dict[str, int] = {}
     for r in recs.values():
         for _, e in r["events"]:
-            k = f"{e.get('type')}" + (f":{e['reason']}" if e.get("reason") else "")
+            k = f"{e.get('type')}" + (f":{e['reason']}" if e.get("reason") else "") + (
+                f":{str(e['detail'])[:60]}" if e.get("detail") else "")
             ev[k] = ev.get(k, 0) + 1
     row["events"] = ev
     row["in_call_view"] = str(states[0])[:400]
@@ -318,9 +319,16 @@ def stage_call_scale(ctx: Ctx) -> None:
         av_clip.make(Path(src or "/nonexistent"), clips, names)
     people = [n for n in ctx.mesh.people if n.token]
     rows: List[Dict[str, Any]] = []
+    idle = float(os.environ.get("HARNESS_SCALE_IDLE", "0"))
     for i, (k, profile, senders) in enumerate(cells):
         if i:
             time.sleep(5)
+        if idle:  # what the same nodes cost with no call
+            a, w = [_cpu(n.proc.pid)["total"] for n in people], time.monotonic()
+            time.sleep(idle)
+            b, w = [_cpu(n.proc.pid)["total"] for n in people], time.monotonic() - w
+            print("IDLE " + json.dumps({"before_cell": i, "nodes": len(people),
+                                        "cores": [round((y - x) / _TICK / w, 2) for x, y in zip(a, b)]}), flush=True)
         row = run_cell(ctx, room, people[:k], profile, senders, clips, f"{i:02d}-{k}-{profile}-{senders}")
         rows.append(row)
         ctx.step("scale:cell", proves="one call: what its viewers saw and what it cost", **row)
