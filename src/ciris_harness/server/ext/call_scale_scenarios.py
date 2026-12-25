@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from ciris_harness.server import av_clip
-from ciris_harness.server.ext.media_scenarios import found_room
+from ciris_harness.server.ext.media_scenarios import admit, found_room
 from ciris_harness.server.mesh import MeshError, Node, _strip_ansi
 from ciris_harness.server.scenarios import Ctx
 
@@ -38,6 +38,7 @@ WARM_S = float(os.environ.get("HARNESS_SCALE_WARM", "4"))
 #: 1: everyone presses call in the same instant. Otherwise each presses once their node lists the first one's call.
 #: Join one at a time, each after everyone in the call is connected and this many seconds more (0: do not wait).
 PACED = float(os.environ.get("HARNESS_SCALE_PACED") or 0)
+QUEUE = os.environ.get("HARNESS_SCALE_QUEUE")
 TOGETHER = os.environ.get("HARNESS_SCALE_TOGETHER") == "1"
 FREEZE_MS = 200.0
 LATE_MS = 400.0          # the live budget here: a video frame later than this is of no use in a conversation
@@ -308,11 +309,40 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
     return row
 
 
+def stage_scale_codes(ctx: Ctx) -> None:
+    """The founder and each person exchange contact codes: a star. Every pair (`codes`) is 240 adds at 16 people,
+    and an add took over 60 s there; a room needs only its founder to know each person."""
+    people = [n for n in ctx.mesh.people if n.token]
+    codes = {}
+    for n in people:
+        n.node_code()
+        n.api("POST", "/v1/federation/announce", {})
+        codes[n.name] = (n.api("GET", "/v1/self/contact-code")[1] or {}).get("code")
+    hub, secs = people[0], []
+    for n in people[1:]:
+        t = time.monotonic()
+        for a, b in ((hub, n), (n, hub)):
+            for _ in range(3):
+                st, body = a.api("POST", "/v1/contacts", {"key_id": codes[b.name]})
+                if st in (200, 201) and (body or {}).get("device_rows_addressed"):
+                    break
+                time.sleep(2)
+            else:
+                ctx.step.fail(f"scale:add_NOT:{a.name}+{b.name}", "the add must address this person's device rows",
+                              [a, b], r"contact|dial", status=st, body=str(body)[:300])
+                raise MeshError(f"{a.name} could not add {b.name}: {st}")
+        secs.append(round(time.monotonic() - t, 1))
+    ctx.step("scale:codes", proves="the founder and each person added each other by code", secs_each=secs)
+    print("SETUP " + json.dumps({"codes_secs_each": secs}), flush=True)
+
+
 def stage_scale_room(ctx: Ctx) -> None:
     """A private room of everyone, founded by the first."""
-    people = [n for n in ctx.mesh.people if n.token]
+    people = [n for n in ctx.mesh.people if n.token][:int(os.environ.get("HARNESS_SCALE_ROOM") or 99)]
     t0 = time.monotonic()
     ctx.values["scale_room"] = found_room(ctx, "scale", people)
+    ctx.values["scale_seated"] = people
+    print("SETUP " + json.dumps({"room_people": len(people), "room_secs": round(time.monotonic() - t0, 1)}), flush=True)
     ctx.step("scale:room", proves="a room of every person", people=len(people), secs=round(time.monotonic() - t0, 1))
 
 
@@ -334,8 +364,56 @@ def table(rows: List[Dict[str, Any]]) -> str:
     return "\n".join(out)
 
 
+def _queue(ctx: Ctx, room: str) -> None:
+    """Cells from a file that is read as it grows, on one standing room: `cell 4:360p k=v ...` (a module setting by
+    name: SECS, WARM_S, PACED, TOGETHER), `binary PATH`, `grow N`, `end`."""
+    everyone, seated = [n for n in ctx.mesh.people if n.token], list(ctx.values["scale_seated"])
+    clips, at, i = Path(os.environ["HARNESS_SCALE_CLIPS"]), 0, 0
+    while True:
+        lines = Path(QUEUE).read_text().splitlines() if Path(QUEUE).exists() else []
+        if at >= len(lines):
+            time.sleep(1)
+            continue
+        verb, *rest = lines[at].split() or ["#"]
+        at += 1
+        if verb == "end":
+            return
+        try:
+            if verb == "grow":
+                for n in everyone[len(seated):int(rest[0])]:
+                    secs = admit(ctx, "scale", room, seated[0], n, seated)
+                    seated.append(n)
+                    print("SETUP " + json.dumps({"room_people": len(seated), "admit_secs": secs}), flush=True)
+            elif verb == "binary":
+                for n in everyone:
+                    n.stop()
+                    n.binary = Path(rest[0])
+                with ThreadPoolExecutor(4) as pool:
+                    list(pool.map(lambda n: (n.start(), n.login()), everyone))
+                time.sleep(20)
+                print("SETUP " + json.dumps({"binary": rest[0]}), flush=True)
+            elif verb == "cell":
+                was = dict(globals())
+                for kv in rest[1:]:
+                    k, v = kv.split("=")
+                    globals()[k] = float(v)
+                try:
+                    (k, profile, senders), = cells_of(rest[0])
+                    row = run_cell(ctx, room, seated[:k], profile, senders, clips, f"q{i:03d}")
+                finally:
+                    globals().update({x: was[x] for x in ("SECS", "WARM_S", "PACED", "TOGETHER")})
+                i += 1
+                print("SCALE " + json.dumps({**row, "note": " ".join(rest[1:])}), flush=True)
+                time.sleep(4)
+        except Exception as e:  # noqa: BLE001 - the queue goes on
+            print("QUEUE_ERROR " + json.dumps({"line": lines[at - 1], "error": repr(e)[:600]}), flush=True)
+        print(f"DONE {lines[at - 1]}", flush=True)
+
+
 def stage_call_scale(ctx: Ctx) -> None:
     room = ctx.values["scale_room"]
+    if QUEUE:
+        return _queue(ctx, room)
     cells = cells_of(CELLS)
     clips = Path(os.environ.get("HARNESS_SCALE_CLIPS") or ctx.mesh.work / "clips")
     names = sorted({p for _, p, _ in cells} & set(av_clip.PROFILES))
@@ -373,11 +451,14 @@ def stage_call_scale(ctx: Ctx) -> None:
 
 
 def _need() -> int:
+    if os.environ.get("HARNESS_SCALE_NODES"):
+        return int(os.environ["HARNESS_SCALE_NODES"])
     return max(n for n, _, _ in cells_of(CELLS))
 
 
-STAGES = {"scale_room": stage_scale_room, "call_scale": stage_call_scale}
-SCENARIOS = {"call_scale": ("scale-codes-only", ["boot", "claim", "codes", "scale_room", "call_scale"])}
-PLANS = {"scale_room": "a private room of everyone",
+STAGES = {"scale_codes": stage_scale_codes, "scale_room": stage_scale_room, "call_scale": stage_call_scale}
+SCENARIOS = {"call_scale": ("scale-codes-only", ["boot", "claim", "scale_codes", "scale_room", "call_scale"])}
+PLANS = {"scale_codes": "the founder and each person exchange contact codes",
+         "scale_room": "a private room of everyone",
          "call_scale": "one video call per cell, every member sending a real clip: what viewers saw, what it cost"}
 TOPOLOGIES = {"scale-codes-only": {"nodes": [{"id": f"p{i:02d}"} for i in range(_need())]}}
