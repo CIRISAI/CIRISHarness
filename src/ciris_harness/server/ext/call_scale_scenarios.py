@@ -5,7 +5,7 @@ call per cell: `<people>:<profile>[:<senders>]`. Each member is a process of its
 H.264 clip and an Opus track. A cell reports what a viewer would see (frames that decode, late frames, freezes), what
 the nodes' own counters say was dropped, and what each node cost in CPU (whole process and busiest thread).
 
-    HARNESS_SCALE_CELLS   "2:720p,3:720p,4:720p" (cells, in order)
+    HARNESS_SCALE_CELLS   "2:720p,3:720p,4:720p" (cells, in order; default 2, 3 and 4 at 360p)
     HARNESS_SCALE_SECS    seconds measured per cell (15)
     HARNESS_SCALE_TOGETHER 1: everyone presses call in the same instant
     HARNESS_SCALE_SOURCE  a video file ffmpeg reads; the profiles are encoded from it
@@ -42,7 +42,7 @@ QUEUE = os.environ.get("HARNESS_SCALE_QUEUE")
 TOGETHER = os.environ.get("HARNESS_SCALE_TOGETHER") == "1"
 FREEZE_MS = 200.0
 LATE_MS = 400.0          # the live budget here: a video frame later than this is of no use in a conversation
-_TICK = os.sysconf("SC_CLK_TCK")
+_TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100     # this module is imported everywhere
 
 
 def cells_of(text: str) -> List[Tuple[int, str, int]]:
@@ -423,6 +423,8 @@ def _queue(ctx: Ctx, room: str) -> None:
 
 def stage_call_scale(ctx: Ctx) -> None:
     room = ctx.values["scale_room"]
+    if not Path("/proc/self/stat").exists():
+        raise MeshError("call_scale reads what a call costs from /proc, so it runs on Linux only")
     if QUEUE:
         return _queue(ctx, room)
     cells = cells_of(CELLS)

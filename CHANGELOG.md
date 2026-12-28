@@ -10,6 +10,9 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   so a `pace:` on a `model: mock:llm` run was refused before any leg started: "the trace types into ['model'], texts
   the model does not hold". It now plans with `with_ai.plan_texts`, as the legs and the gate job do. Node-only runs
   are counted as before.
+- **`server call_scale`** measures how large a video call can get: real video and sound from every member, one call
+  after another, with what each viewer could decode and what each node cost. A measurement on Linux, not in the full
+  list. It is the work of the `test/call-scale` branch of 2026-12-25.
 
 ## 0.14.4 (2026-12-22)
 
