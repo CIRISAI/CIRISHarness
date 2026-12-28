@@ -163,7 +163,7 @@ env:
   # checkout, for CIRISClient while it carried the engine it tested. CIRISClient carries none now, no other consumer
   # ever did, and this repository's own CI (tests.yml) never ran that branch, so a checkout cannot swap the engine.
   HARNESS_INSTALL: >-
-    python3 -m pip install --quiet "ciris-harness @ git+https://github.com/CIRISAI/CIRISHarness@v${HARNESS_VERSION}"
+    python3 -m pip install --quiet "ciris-harness @ git+https://github.com/CIRISAI/CIRISHarness@0530a3600ac6258bfc63c5dcbd143a1af601c510"
   HARNESS_WORK: ${{ github.workspace }}/../harness-work
 
 jobs:
