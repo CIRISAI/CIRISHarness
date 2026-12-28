@@ -364,15 +364,18 @@ def _camera(spec: dict | None, args, command: str, screens: dict, default: str |
     return stills.Camera(out, wanted, screens, default=default, display_names=names, **stills.camera_settings(spec))
 
 
-def planned_counts(cfg, target: str, modes: tuple = ("node", "agent"), answers: dict | None = None) -> tuple:
+def planned_counts(cfg, target: str, modes: tuple = ("node", "agent"), answers: dict | None = None,
+                   texts: dict | None = None) -> tuple:
     """(steps, held): how many steps the cards plan to `target`, and how many of them a pace is held after
     (capture.held_after: the person's, not the app's own and not the node's answers). Each is the most over the
     card modes a leg may run in (the leg's mode is its build's, known only on the leg). `resolve` counts a paced
-    run's holds with `held`, with the `answers` the run spec gives a leg's device. Raises card_plan.PlanError when
-    no mode plans it."""
+    run's holds with `held`, with the `answers` the run spec gives a leg's device. `texts` is what the run types
+    (default DEFAULT_TEXTS): a with-AI run types its provider's too (with_ai.plan_texts), and without them the cards
+    cannot plan it. Raises card_plan.PlanError when no mode plans it."""
     from ciris_harness import capture as cap  # noqa: PLC0415
     from ciris_harness import journey as jr  # noqa: PLC0415
     j = cp.Journey(cfg=cfg)
+    typed = dict(DEFAULT_TEXTS if texts is None else texts)
     counts, whys = [], []
     if jr.is_journey(j, target):
         # a journey's steps from the cards; its `reach:` legs add the shell's presses on a leg, which no host part
@@ -381,7 +384,7 @@ def planned_counts(cfg, target: str, modes: tuple = ("node", "agent"), answers: 
         for mode in modes:
             for window in ("wide", "compact"):
                 try:
-                    steps = jr.plan(j, jd, {"screen": ""}, mode == "agent", window, mode, dict(DEFAULT_TEXTS)).steps
+                    steps = jr.plan(j, jd, {"screen": ""}, mode == "agent", window, mode, dict(typed)).steps
                     counts.append((len(steps), sum(1 for s in steps if cap.held_after(s))))
                 except cp.PlanError as e:
                     whys.append(f"mode {mode} {window}: {e}")
@@ -390,7 +393,7 @@ def planned_counts(cfg, target: str, modes: tuple = ("node", "agent"), answers: 
         return max(n for n, _ in counts), max(h for _, h in counts)
     for mode in modes:
         try:
-            steps = cp.plan(j, target, answers=dict(answers) if answers else None, texts=dict(DEFAULT_TEXTS),
+            steps = cp.plan(j, target, answers=dict(answers) if answers else None, texts=dict(typed),
                             context={"mode": mode}).steps
             counts.append((len(steps), sum(1 for s in steps if cap.held_after(s))))
         except cp.PlanError as e:

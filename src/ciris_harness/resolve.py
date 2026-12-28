@@ -375,7 +375,7 @@ def resolve(inputs: dict, root: Path, env: Optional[dict] = None, reads: Optiona
             kind, why = xr.choose(dict(env))
             chosen.update(kind=kind, why=why)
         return chosen["kind"], chosen["why"]
-    pace = pace_checks(inputs, spec, legs, cap.minutes, run_steps or card_run_steps(cfg))
+    pace = pace_checks(inputs, spec, legs, cap.minutes, run_steps or card_run_steps(cfg, inputs["model"]))
     facts_note = FACTS_NOTE if (legs and cfg.adapters and mode in ("run", "scene", "dial")) else ""
     cycles = cycle_checks(inputs, spec, legs, cap.minutes, pace)
     scene_out, scene_later = scene_checks(inputs, spec, legs, cap.minutes, scene_planner or sc.card_planner(cfg),
@@ -497,12 +497,16 @@ FACTS_NOTE = ("this plan is made with the spec's answers and the cards' defaults
               "cannot tell), and every estimate here is for the plan made here")
 
 
-def card_run_steps(cfg) -> Callable:
+def card_run_steps(cfg, model: str = "mock") -> Callable:
     """The default count of a run's planned steps: the consumer's cards, through first_run.planned_steps, with the
-    answers the spec gives a leg's device when it gives any. Looked up only when a paced run asks."""
+    answers the spec gives a leg's device when it gives any, and on a with-AI run the texts its `model` types
+    (with_ai.plan_texts: what the leg types, and the gate job plans with). Looked up only when a paced run asks."""
     def count(target: str, answers: Optional[dict] = None) -> tuple:
-        from ciris_harness import first_run  # noqa: PLC0415
-        return first_run.planned_counts(cfg, target, answers=answers)
+        from ciris_harness import first_run, with_ai  # noqa: PLC0415
+        if model in ("", "mock"):
+            return first_run.planned_counts(cfg, target, answers=answers)
+        return first_run.planned_counts(cfg, target, answers=answers,
+                                        texts=with_ai.plan_texts(model, first_run.DEFAULT_TEXTS))
     return count
 
 
