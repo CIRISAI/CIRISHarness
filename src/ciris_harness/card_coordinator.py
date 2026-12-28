@@ -242,8 +242,9 @@ class GitHubIssueRendezvous(Rendezvous):
     def _req(self, method: str, path: str, body: dict | None = None):
         req = urllib.request.Request(f"{self.api}{path}", method=method,
                                      data=json.dumps(body).encode() if body is not None else None,
-                                     headers={"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
+                                     headers={"Accept": "application/vnd.github+json",
                                               "Content-Type": "application/json", "User-Agent": "ciris-qa-dial"})
+        req.add_unredirected_header("Authorization", f"Bearer {self.token}")    # to this host only (CIRISHarness#107)
         with urllib.request.urlopen(req, timeout=self.timeout) as r:
             raw = r.read()
             return json.loads(raw) if raw.strip() else None

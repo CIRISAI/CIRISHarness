@@ -152,9 +152,11 @@ class Sock:
 
     def __init__(self, n: Node, room: str) -> None:
         self.n, self.room = n, room
-        self.call_id = _cid(n, room)
         self.over = False
         self.ws = WebSocket(n.url, f"/v1/chat/{room}/call/frames", n.token)
+        # Read once the socket is open: a node that gave way between the two lines would leave the socket of the new
+        # call with the old one's label, and the harness would close it, which hangs up (CIRISHarness#103).
+        self.call_id = _cid(n, room)
         self.tag = b"hx-" + n.name.encode() + b"-" + os.urandom(6).hex().encode()
         self.heard: Dict[bytes, int] = {}
         self.events: List[Dict[str, Any]] = []

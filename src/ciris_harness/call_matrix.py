@@ -200,9 +200,11 @@ class ScenarioPair:
             raise MatrixError(f"`server {PAIR_SCENARIO}` exited {got.returncode} and left no report; see "
                               f"{self.log}") from None
         if got.returncode != 0 or report.get("verdict") != "PASS":
+            failed, broken = report.get("failures") or [], report.get("broken") or []
+            what = "; ".join(x for x in (f"{len(failed)} failed: {failed}" if failed else "",
+                                         f"{len(broken)} broken: {broken}" if broken else "") if x)
             raise MatrixError(f"the two nodes did not come up paired: `server {PAIR_SCENARIO}` said "
-                              f"{report.get('verdict')} (failed steps: {report.get('failures') or report.get('broken')}); "
-                              f"see {self.log}")
+                              f"{report.get('verdict')} ({what or 'it names no step'}); see {self.log}")
         people = [n for n in (report.get("nodes") or {}).values() if not n.get("canonical")]
         room = (report.get("values") or {}).get("room")
         if len(people) != 2 or not room:
@@ -655,6 +657,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.spec_env:
                 matrix["spec_env"] = hc.matrix_spec_env(args.spec_env, "--spec-env")
         asked = pick(matrix, args.cells, args.call_per_cell)
+        unset = [n for n in matrix.get("requires_env") or [] if not os.environ.get(n)]
+        if unset:
+            # Before a node or a build: without it every cell would read as failed, and none was ever tried (#76).
+            raise hc.HarnessError(f"not run: {', '.join(unset)} {'is' if len(unset) == 1 else 'are'} not set, and "
+                                  "the call matrix's `requires_env` names it. No node was started")
         why = cannot_stop_nodes()
         if why:
             raise hc.HarnessError(why)

@@ -270,13 +270,15 @@ def fetch(url: str, limit: int = FETCH_MAX_BYTES) -> bytes:
     without a token; a read of the GitHub API sends $GITHUB_TOKEN or $GH_TOKEN when one is set (to that host only)."""
     if not url.startswith("https://"):
         raise ValueError(f"the card bundle is fetched over https only, not {url!r}")
-    headers = {"User-Agent": "ciris-harness"}
+    headers, token = {"User-Agent": "ciris-harness"}, ""
     if url.startswith(API + "/"):
         headers["Accept"] = "application/vnd.github+json"
         token = next((os.environ[k] for k in TOKEN_ENVS if os.environ.get(k)), "")
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
+    if token:
+        # urllib copies a request's headers to wherever it is redirected, whatever the host. An unredirected header
+        # goes with the first request only (CIRISHarness#107).
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as r:  # noqa: S310 - https only, checked above
         return r.read(limit + 1)
 
