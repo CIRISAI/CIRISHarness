@@ -5,6 +5,8 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+## 0.14.5 (2026-12-28)
+
 - **A paced film of a with-AI first run is planned with the texts its leg types** (CIRISClient run 52377202096).
   `resolve` counts a paced run's holds from its plan, and planned `new_id_with_agent` with the default texts alone,
   so a `pace:` on a `model: mock:llm` run was refused before any leg started: "the trace types into ['model'], texts
