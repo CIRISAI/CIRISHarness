@@ -783,7 +783,7 @@ def test_a_new_run_stops_what_a_killed_run_left_and_starts_on_homes_of_its_own(t
 
 
 @pytest.mark.parametrize("kw,says", [
-    ({"verdict": "FAIL", "code": 1}, r"said FAIL \(failed steps: \['codes:linked_NOT'\]\)"),
+    ({"verdict": "FAIL", "code": 1}, r"said FAIL \(1 failed: \['codes:linked_NOT'\]\)"),
     ({"verdict": "PASS", "code": 3}, "did not come up paired"),
     ({"report": False, "code": 2}, "exited 2 and left no report"),
     ({"tokens": ("ta-0123456789", "")}, "left no owner session"),

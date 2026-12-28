@@ -60,6 +60,7 @@ your manifest or from flags.
 | `setup` | The cell that is the call itself. It is a row of every run, your command reports it without being asked, and `--cells` cannot name it. |
 | `again` | The cell a call-per-cell run adds: of the calls made again, how many connected. It is a row of such a run and of no other, and is never asked for by name. |
 | `not_run` | What the matrix does not cover: `{name, why}`. Printed with every run, so a reader does not take the matrix for more than it is. |
+| `requires_env` | The variables your command cannot do without, by name: `["ANDROID_HOME"]`. One that is not set stops the run before any node starts (exit code 2, "not run: ANDROID_HOME is not set"), so a missing toolchain is not read as failed cells. Their values are neither read nor recorded. |
 
 Every wrong member is refused by name before a node starts (exit code 2). An older engine refuses a manifest that
 has this member, by name, as it does any member it does not know.

@@ -544,7 +544,7 @@ def pinned_version(name: str, pin: dict) -> str:
 # ─── the `call_matrix` member: the consumer's own clients in one call ────────
 
 #: The keys of the member; `cmd` and `cells` are required.
-CALL_MATRIX_KEYS = ("cmd", "cwd", "spec_env", "title", "setup", "again", "cells", "not_run")
+CALL_MATRIX_KEYS = ("cmd", "cwd", "spec_env", "title", "setup", "again", "cells", "not_run", "requires_env")
 #: The variable the consumer's command reads the spec file's path from, when the member names none.
 CALL_MATRIX_SPEC_ENV = "CIRIS_CALL_MATRIX"
 ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -575,6 +575,16 @@ def matrix_spec_env(name, at: str) -> str:
     return name
 
 
+def matrix_requires_env(names, at: str) -> list:
+    """The variables the consumer's command cannot do without (`ANDROID_HOME`), by name; their values are never read."""
+    if not isinstance(names, list) or not all(isinstance(n, str) and ENV_NAME_RE.match(n) for n in names):
+        raise HarnessError(f"{at}: `requires_env` is a list of environment variables' names (A-Z, 0-9, _), not {names!r}")
+    twice = sorted({n for n in names if names.count(n) > 1})
+    if twice:
+        raise HarnessError(f"{at}: `requires_env` names {twice} twice")
+    return list(names)
+
+
 def _matrix_rows(raw, key: str, second: str, at: str) -> list:
     """`cells` ([{name, what}]) or `not_run` ([{name, why}]), checked: a list of objects, each name once."""
     if not isinstance(raw, list):
@@ -599,7 +609,7 @@ def _matrix_rows(raw, key: str, second: str, at: str) -> list:
 
 def call_matrix_of(raw, base: Path, where: str) -> dict:
     """The `call_matrix` member, validated, with its defaults filled: {cmd, cwd, root, spec_env, title, setup,
-    again, cells: [{name, what}], not_run: [{name, why}]}. `cmd` is one command line run without a shell in `cwd`
+    again, cells: [{name, what}], not_run: [{name, why}], requires_env: [name]}. `cmd` is one command line run without a shell in `cwd`
     (relative to the manifest, inside it); `cells` is the matrix in the order it is run and printed. Two of its rows
     may be the command's own, made without being named to it: `setup` (the call itself, a row of every run) and
     `again` (what a run with a call per cell adds: of the calls made again, how many connected; a row of such a run
@@ -645,7 +655,8 @@ def call_matrix_of(raw, base: Path, where: str) -> dict:
         raise HarnessError(f"{at}: `title` is a string, not {title!r}")
     return {"cmd": cmd, "cwd": cp.as_posix(), "root": base,
             "spec_env": matrix_spec_env(raw.get("spec_env", CALL_MATRIX_SPEC_ENV), at), "title": title,
-            "setup": setup, "again": again, "cells": cells, "not_run": not_run}
+            "setup": setup, "again": again, "cells": cells, "not_run": not_run,
+            "requires_env": matrix_requires_env(raw.get("requires_env", []), at)}
 
 
 def _value(name: str, kind: str, raw, base: Path, where: str):

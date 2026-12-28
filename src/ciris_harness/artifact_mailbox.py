@@ -207,7 +207,9 @@ class Results:
     # one HTTP exchange: (status, headers, body); a transport failure is status 0
     def _http(self, method: str, url: str, body: Optional[bytes], headers: dict,
               timeout_s: Optional[float] = None) -> tuple[int, dict, bytes]:
-        req = urllib.request.Request(url, data=body, method=method, headers={"User-Agent": USER_AGENT, **headers})
+        req = urllib.request.Request(url, data=body, method=method, headers={"User-Agent": USER_AGENT})
+        for name, value in headers.items():     # the token goes to this host, never on to a redirect's (#107)
+            req.add_unredirected_header(name, value)
         try:
             with (self.opener or urllib.request.urlopen)(req, timeout=timeout_s or self.timeout_s) as r:
                 return int(r.status), dict(r.headers.items()), r.read()

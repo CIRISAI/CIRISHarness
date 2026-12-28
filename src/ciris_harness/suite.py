@@ -89,6 +89,7 @@ import re
 import shlex
 import signal
 import subprocess
+import threading
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -487,7 +488,7 @@ def ingest_agent(doc: Optional[dict], exit_code: Optional[int]) -> dict:
         return {"verdict": "error", "why": "the qa_runner report holds no result", "tests": [], "incidents": gate}
     v = worst([t["verdict"] for t in tests] + (["fail"] if gate.get("failed") else []))
     bad = [t["name"] for t in tests if t["verdict"] != "pass"]
-    why = "; ".join(x for x in (("not passing: " + ", ".join(bad[:20])) if bad else "",
+    why = "; ".join(x for x in (("not passing: " + named(bad)) if bad else "",
                                 "the incidents gate failed" if gate.get("failed") else "") if x)
     if exit_code not in (None, 0) and v == "pass":
         v, why = "error", f"qa_runner exited {exit_code} with every result passing"
@@ -696,11 +697,12 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
         limit = clock.remaining_s()
         if s.timeout_minutes and s.timeout_minutes * 60 < limit:
             limit, own = s.timeout_minutes * 60, True
-        try:
-            proc.wait(timeout=max(1.0, limit))
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            _stop_group(proc)
+        with Live(s.name, log, fh.tell(), secrets):
+            try:
+                proc.wait(timeout=max(1.0, limit))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _stop_group(proc)
         rec["seconds"], rec["exit"] = round(time.monotonic() - t0, 1), proc.returncode
     # The scrub never raises for one file (it removes and names what it cannot scrub); anything else it raises, or a
     # scrub that left something it could not scrub, deletes the evidence: never left raw for the upload. Only a scrub
@@ -735,6 +737,62 @@ def run(s: Suite, values: dict, clock, work: Path, root: Path, *, env: Optional[
         v = worst([v, "error"])
         why = "; ".join(x for x in (why, f"declared home(s) {missing} do not exist after the suite") if x)
     return done(v, why, log_tail=tail, **got)
+
+
+class Live:
+    """A suite's output on this job's own log while the suite runs (CIRISHarness#75). The suite writes to its file;
+    this reads the file as it grows and prints each whole line, scrubbed as `log_tail` is, behind `  | `, so a line
+    that looks like a workflow command (`::error::`) is only text. When nothing was printed for `beat_s`, it says that
+    the suite still runs and for how long. What it prints is a help to whoever watches: nothing here fails a suite."""
+
+    def __init__(self, name: str, log: Path, start: int, secrets=(), *, say: Callable[[str], None] = None,
+                 beat_s: float = 60.0, poll_s: float = 0.5) -> None:
+        self.name, self.log, self.at, self.secrets = name, log, start, secrets
+        self.say, self.beat_s, self.poll_s = say or (lambda x: print(x, flush=True)), beat_s, poll_s
+        self.rest, self.t0 = b"", time.monotonic()
+        self.last = self.t0
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._follow, name=f"live-{name}", daemon=True)
+
+    def __enter__(self) -> "Live":
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.stop.set()
+        self.thread.join(timeout=10)
+
+    def _line(self, raw: bytes) -> None:
+        text = rr.scrub_text(raw.decode("utf-8", "replace").rstrip("\r"), self.secrets)
+        try:
+            self.say(f"  | {text}")
+        except UnicodeEncodeError:              # a Windows console's code page
+            self.say(f"  | {text.encode('ascii', 'replace').decode('ascii')}")
+        self.last = time.monotonic()
+
+    def _read(self, last: bool = False) -> None:
+        with self.log.open("rb") as fh:
+            fh.seek(self.at)
+            got = fh.read()
+        self.at += len(got)
+        *lines, self.rest = (self.rest + got).split(b"\n")
+        for raw in lines:
+            self._line(raw)
+        if last and self.rest:
+            self._line(self.rest)
+
+    def _follow(self) -> None:
+        try:
+            while not self.stop.wait(self.poll_s):
+                self._read()
+                now = time.monotonic()
+                if now - self.last >= self.beat_s:
+                    self.say(f"  | ({self.name} is still running, {(now - self.t0) / 60:.0f} min; nothing said for "
+                             f"{now - self.last:.0f} s)")
+                    self.last = now
+            self._read(last=True)
+        except (OSError, ValueError):           # the file or the console is gone: the record still has the output
+            return
 
 
 def _tail(log: Path, secrets=()) -> list:
