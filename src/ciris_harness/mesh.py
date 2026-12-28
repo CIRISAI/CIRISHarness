@@ -599,6 +599,8 @@ def main(argv: Optional[list] = None) -> int:
         if doc is None:
             print("gate: the manifest names no cards; nothing to gate")
             return 0
+        # The gate job has the caller's token in its environment, and a consumer's own gate command may echo it.
+        doc = rr.scrub(doc, rr.env_secrets(os.environ))
         name, line = "gate.json", f"gate: {doc['verdict']}" + (f" ({doc['failure']})" if doc["failure"] else "")
     else:
         chunk = json.loads(args.chunk or "{}")

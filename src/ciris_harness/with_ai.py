@@ -148,7 +148,9 @@ def split(model: str) -> tuple[str, str]:
 
 
 def _http(url: str, headers: dict, timeout: float) -> int:
-    req = urllib.request.Request(url, headers={"User-Agent": "ciris-harness", **headers})
+    req = urllib.request.Request(url, headers={"User-Agent": "ciris-harness"})
+    for name, value in headers.items():         # a provider's key goes to the provider, never on to a redirect's host
+        req.add_unredirected_header(name, value)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 — https constants above
             return r.status
