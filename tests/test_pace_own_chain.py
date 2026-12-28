@@ -343,3 +343,25 @@ def test_the_default_count_tells_the_person_s_steps_from_the_app_s_own(monkeypat
     assert fr.planned_steps("CFG", "new_id") == 9
     assert r.card_run_steps("CFG")("new_id") == (9, 4)
     assert r._counts(21) == (21, 21) and r._counts((28, 15)) == (28, 15)
+
+
+def test_a_with_ai_run_s_holds_are_counted_with_the_texts_its_leg_types(monkeypatch):
+    """CIRISClient run 52377202096: a paced film of `new_id_with_agent` on `mock:llm` was refused in `resolve`, because
+    the count planned with DEFAULT_TEXTS alone ("the trace types into ['model'], texts the model does not hold"),
+    while the leg and the gate job plan with the provider's texts (with_ai.plan_texts)."""
+    seen = []
+
+    def plan(j, target, answers=None, texts=None, context=None, **kw):
+        seen.append(texts)
+        if "model" not in texts:
+            raise fr.cp.PlanError("the trace types into ['model'], texts the model does not hold")
+        return SimpleNamespace(steps=first_run_plan())
+    monkeypatch.setattr(fr.cp, "Journey", lambda cfg=None: SimpleNamespace(cfg=cfg))
+    monkeypatch.setattr(fr.cp, "plan", plan)
+    assert r.card_run_steps("CFG", "mock:llm")("new_id_with_agent") == (8, 3)
+    assert seen[-1]["model"] == "llm" and seen[-1]["api_key"] == "mock"
+    assert all(seen[-1][k] == v for k, v in fr.DEFAULT_TEXTS.items()), "beside the run's own texts, not instead"
+    for node_only in ("mock", ""):
+        with pytest.raises(fr.cp.PlanError, match="texts the model does not hold"):
+            r.card_run_steps("CFG", node_only)("new_id_with_agent")
+    assert "model" not in fr.DEFAULT_TEXTS, "the count leaves the defaults as they are"

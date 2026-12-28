@@ -3,6 +3,14 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- **A paced film of a with-AI first run is planned with the texts its leg types** (CIRISClient run 52377202096).
+  `resolve` counts a paced run's holds from its plan, and planned `new_id_with_agent` with the default texts alone,
+  so a `pace:` on a `model: mock:llm` run was refused before any leg started: "the trace types into ['model'], texts
+  the model does not hold". It now plans with `with_ai.plan_texts`, as the legs and the gate job do. Node-only runs
+  are counted as before.
+
 ## 0.14.4 (2026-12-22)
 
 - **A run whose platform legs did not run is red, and names them** (#104, CIRISAgent run 51049503369). That run asked
