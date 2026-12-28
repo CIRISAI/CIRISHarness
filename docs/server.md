@@ -131,6 +131,7 @@ Python that runs the harness.
 | `call_leave_stays_gone` | | A person who left a call of three is not listed again. |
 | `call_introducer_leaves` | | The member both others were introduced to leaves; the two who stay still hear each other. |
 | `call_again_talks` | | A call, both hang up, and 3 s later a new call in the same room: both hear each other within 10 s, three times. FAILS on CIRISEdge 47.4.4 (#1148). |
+| `call_scale` | | A measurement, with no bar beyond the call being held: one call per cell (`HARNESS_SCALE_CELLS`), every member sending a real H.264 clip and an Opus track. Prints a table: what arrived and could be decoded, late frames, freezes, and the CPU and memory of each node. Linux only; needs ffmpeg and a video file (`HARNESS_SCALE_SOURCE`). |
 | `both_press_again` | yes | After a call, both press call at once, three times: the two nodes land in one call each time, and each hears the other on the socket of the call its node is in (CIRISServer#1036). |
 | `stale_socket` | | Both press call at once; the socket of the call that gave way publishes into no call and is ended by the node, and a new socket carries media both ways (CIRISServer#1036). Needs ciris-server 0.7.4. |
 | `call_second_device` | | A ring reaches both devices of a person; one answers, the other stops ringing and then joins the same call. Everyone hears everyone, and the person counts as one member. Needs ciris-server 0.7.2. |
@@ -284,6 +285,7 @@ says both, and its summary lists every scenario that is not a pass with its firs
 | `pair-far` | A canonical and two people who reach each other only through it, each connection through a wire that can delay it. |
 | `old-and-two`, `old-and-four` | A canonical, bob, who runs an older server, and two or four people beside him (`connect_from_old*`). |
 | `pair-codes-only`, `trio-codes-only`, `quad-codes-only` | Two, three or four people whose only link is a contact code. |
+| `scale-codes-only` | As many people as the largest call `call_scale` is asked for, linked by contact codes only. |
 | `pair-plus-device` | Two people and an unclaimed device. |
 | `new-device`, `new-device-hidden-owner` | One person and an unclaimed device; the second also has a canonical and an owner who gives out no address. |
 | `dial-fresh` | An unclaimed device that dials a person's node. |
@@ -339,6 +341,11 @@ Options are in `ciris-harness server --help`. The rest are environment variables
 | `CIRIS_HARNESS_CONTACT_HOLD_S` | seconds a removed or kept contact is watched (`c077_*`) |
 | `CIRIS_HARNESS_DEVICE_ROOMS` | rooms the person has before a device is added (`add_device_rooms_mailbox_whole`) |
 | `CIRIS_HARNESS_RESET_HOLD_S` | seconds a reset node must stay unclaimed (`reset_stays_unclaimed`; 130) |
+| `HARNESS_SCALE_CELLS` | `call_scale`: the calls, in order, as `<people>:<profile>[:<senders>]` (`2:360p,3:360p,4:360p`); the profiles are in `server/av_clip.py`. |
+| `HARNESS_SCALE_SOURCE`, `HARNESS_SCALE_CLIPS` | `call_scale`: the video file the profiles are encoded from, or a folder of clips already encoded. |
+| `HARNESS_SCALE_SECS`, `HARNESS_SCALE_WARM`, `HARNESS_SCALE_SETTLE`, `HARNESS_SCALE_IDLE` | `call_scale`: seconds measured in each call (15), before measuring (4), for everybody to be let in (40), and of the same nodes with no call (0). |
+| `HARNESS_SCALE_TOGETHER`, `HARNESS_SCALE_PACED` | `call_scale`: `1` has everyone press call in the same instant; or join one at a time, this many seconds after everyone in the call is connected. |
+| `HARNESS_SCALE_NODES`, `HARNESS_SCALE_ROOM`, `HARNESS_SCALE_QUEUE` | `call_scale`: how many nodes start, how many of them the room begins with, and a file of cells that is read as it grows. |
 
 ## A peer for a real device
 
