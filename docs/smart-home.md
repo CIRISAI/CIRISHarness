@@ -30,6 +30,10 @@ ciris-harness smart-home down --work "$W"
 The home is put into the state of the second column first, and seen there. That way a lamp that was already on, or a
 number the assistant remembers, cannot pass for something it did.
 
+How warm it is, is asked 45 seconds after the thermometer changed (`--fresh`), so an answer may be that old and no
+older. An assistant may keep a reading for a moment: CIRIS Agent 3.1.4 keeps one for 30 seconds, and this check found it
+in its first run. `--fresh 0` allows none.
+
 - `pass`: Home Assistant shows it within `--wait` seconds (180 unless you say otherwise).
 - `fail`: it does not. The record keeps what the assistant said.
 - `error`: the assistant or the home could not be asked. Exit code 2; a `fail` is 1.

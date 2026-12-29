@@ -8,6 +8,7 @@ import re
 import stat
 import subprocess
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -133,6 +134,7 @@ def a_home(w, tmp_path):
 
 
 def go(w, tmp_path, wait=0.8, **kw):
+    kw.setdefault("fresh", 0)
     rec = sh.check(a_home(w, tmp_path), sh.Assistant(w.url, "maya", "the assistant's password"), wait, **kw)
     return rec, {r["ask"]: r["verdict"] for r in rec["asks"]}
 
@@ -191,6 +193,24 @@ def test_an_assistant_that_refuses_or_is_gone_is_an_error(world, tmp_path):
     assert sh.one(a_home(w, tmp_path), chat, sh.ASKS[0], 5)["verdict"] == "error"
     with pytest.raises(sh.HomeError, match="did not sign maya in"):
         sh.Assistant(w.url, "maya", "wrong")
+
+
+@pytest.mark.parametrize("fresh, verdict", [(0, "fail"), (0.8, "pass")])
+def test_an_answer_may_be_as_old_as_fresh_says_and_no_older(world, tmp_path, fresh, verdict):
+    """An assistant that keeps a reading for half a second (CIRIS Agent 3.1.4 keeps one for 30)."""
+    w = world()
+    kept, set_at = w.degrees, []
+
+    def keeps(w, words):
+        if "warm" not in words:
+            return helpful(w, words)
+        old = time.monotonic() - set_at[0] < 0.5
+        return f"It is currently {kept if old else w.degrees} °C.", "complete"
+    w.mind, home = keeps, a_home(w, tmp_path)
+    real = home.set_degrees
+    home.set_degrees = lambda v: (real(v), set_at.append(time.monotonic()))
+    rec = sh.check(home, sh.Assistant(w.url, "maya", "the assistant's password"), 1, degrees=14, fresh=fresh)
+    assert rec["asks"][-1]["verdict"] == verdict and rec["fresh_s"] == fresh
 
 
 def test_the_test_model_gets_its_commands_and_no_question(world, tmp_path):
@@ -256,7 +276,7 @@ def test_the_command_line_asks_and_records_without_a_secret(world, tmp_path, mon
     w = world(lambda w, words: (helpful(w, words)[0] + " My password is the assistant's password.", "complete"))
     a_home(w, tmp_path)
     argv = ["smart-home", "ask", "--work", str(tmp_path), "--agent-url", w.url, "--username", "maya",
-            "--password-env", "HOME_TEST_PW", "--wait", "1", "--record", str(tmp_path / "out" / "r.json")]
+            "--password-env", "HOME_TEST_PW", "--wait", "1", "--fresh", "0", "--record", str(tmp_path / "out" / "r.json")]
     monkeypatch.delenv("HOME_TEST_PW", raising=False)
     assert entry.main(argv) == 2 and "$HOME_TEST_PW is not set" in capsys.readouterr().err
     monkeypatch.setenv("HOME_TEST_PW", "the assistant's password")

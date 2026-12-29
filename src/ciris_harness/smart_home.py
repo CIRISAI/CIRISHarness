@@ -18,6 +18,9 @@ from passing for nothing:
   * the home is first put where the ask is NOT yet true, by Home Assistant's own API, and seen there. A lamp that is
     already on proves nothing about "turn it on";
   * the thermometer gets a new whole number of degrees for each run, so an answer cannot be a guess or a memory.
+    How OLD an answer may be is `--fresh` seconds (FRESH_S): the question is asked that long after the change. An
+    assistant may keep a reading for a moment (CIRIS Agent 3.1.4 keeps one for 30 s, found by this check in its first
+    run); one that answers with an older one fails. `--fresh 0` allows none.
 
 `--mock` is for an assistant on its test model (`mock:llm`): the words are its `$tool` commands. It shows that the way
 from the chat to the lamp works, and nothing about what a model understands; the record says so. The thermometer's
@@ -62,7 +65,7 @@ LAMP, THERMOMETER = "light.living_room_lamp", "sensor.living_room_temperature"
 DEGREES = "input_number.temperature"
 STATE_FILE = "smart-home.json"
 RECORD_VERSION = 1
-UP_S, SETTLE_S, ASK_S = 240, 15, 180
+UP_S, SETTLE_S, ASK_S, FRESH_S = 240, 15, 180, 45
 #: What the person's name and sign-in are: invented, and the same in every run.
 PERSON, USERNAME = "Maya", "maya"
 
@@ -291,7 +294,8 @@ class Assistant:
         return {"text": str(body.get("response") or ""), "outcome": str(body.get("outcome") or "complete")}
 
 
-def one(home: Home, assistant, ask: Ask, wait: float, mock: bool = False, degrees: int = 0) -> dict:
+def one(home: Home, assistant, ask: Ask, wait: float, mock: bool = False, degrees: int = 0,
+        fresh: float = 0) -> dict:
     """One ask, judged: {ask, verdict, detail, said, seconds}."""
     out = {"ask": ask.name, "words": ask.tool if mock else ask.words, "said": "", "seconds": None}
     try:
@@ -305,6 +309,7 @@ def one(home: Home, assistant, ask: Ask, wait: float, mock: bool = False, degree
             home.set_degrees(degrees)
             if not wait_for(lambda: home.degrees() == degrees, SETTLE_S):
                 raise HomeError(f"the thermometer did not go to {degrees}")
+            time.sleep(fresh)
         began = time.monotonic()
         got = assistant.ask(out["words"], wait)
         out.update(said=got["text"], outcome=got["outcome"])
@@ -340,13 +345,14 @@ def whole(rows: list) -> str:
     return "error" if "error" in seen or not rows else "fail" if "fail" in seen else "pass"
 
 
-def check(home: Home, assistant, wait: float = ASK_S, mock: bool = False, asks=ASKS, degrees: Optional[int] = None) -> dict:
+def check(home: Home, assistant, wait: float = ASK_S, mock: bool = False, asks=ASKS, degrees: Optional[int] = None,
+          fresh: float = FRESH_S) -> dict:
     degrees = degrees if degrees is not None else random.randint(14, 28)  # noqa: S311 — a number nobody could know
-    rows = [one(home, assistant, a, wait, mock, degrees) for a in asks if a.tool or not mock]
+    rows = [one(home, assistant, a, wait, mock, degrees, fresh) for a in asks if a.tool or not mock]
     return {"smart_home": RECORD_VERSION, "engine": rr.engine_version(), "home": {"image": home.image, "digest": home.digest},
             "model": "the assistant's TEST model: this shows the way from the chat to the lamp, not what a model "
                      "understands" if mock else "the assistant's own",
-            "asks": rows, "not_asked": [a.name for a in asks if mock and not a.tool], "verdict": whole(rows)}
+            "fresh_s": fresh, "asks": rows, "not_asked": [a.name for a in asks if mock and not a.tool], "verdict": whole(rows)}
 
 
 # ── the command line ──
@@ -365,6 +371,7 @@ def main(argv: Optional[list] = None) -> int:
             p.add_argument("--username", required=True)
             p.add_argument("--password-env", required=True, metavar="VAR", help="the variable that holds the password")
             p.add_argument("--wait", type=float, default=ASK_S, help="seconds an ask may take")
+            p.add_argument("--fresh", type=float, default=FRESH_S, help="how old, in seconds, an answer may be")
             p.add_argument("--mock", action="store_true", help="the assistant is on its test model")
             p.add_argument("--record", type=Path)
     a = ap.parse_args(argv)
@@ -394,7 +401,7 @@ def main(argv: Optional[list] = None) -> int:
         password = os.environ.get(a.password_env) or ""
         if not password:
             raise HomeError(f"${a.password_env} is not set")
-        rec = check(home, Assistant(a.agent_url, a.username, password), a.wait, a.mock)
+        rec = check(home, Assistant(a.agent_url, a.username, password), a.wait, a.mock, fresh=a.fresh)
         rec = rr.scrub(rec, [password, *home.secrets()])
     except HomeError as e:
         print(f"ERROR {e}", file=sys.stderr)
