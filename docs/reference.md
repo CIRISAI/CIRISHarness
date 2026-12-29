@@ -28,6 +28,7 @@ Back to the [README](../README.md).
     ciris-harness server peer up --binary B --work DIR         # one node kept running for a real phone or desktop
     ciris-harness server call_contract --binary B --work DIR   # what a node tells a client about a call (server.md)
     ciris-harness call-matrix --node-binary B --work DIR       # a consumer's own clients in a call, cell by cell
+    ciris-harness smart-home ask --work W --agent-url U --username maya --password-env PW   # an AI assistant and a lamp
     ciris-harness --version
 
 `python -m ciris_harness ...` is the same entry.
@@ -69,6 +70,7 @@ Back to the [README](../README.md).
 | `build` | the `build` job: the consumer's own build of a component, run, checked, hashed and handed to the mesh and platform jobs |
 | `call_matrix` | `call-matrix` ([call-matrix.md](call-matrix.md)): two scratch nodes and a room, the consumer's command from the manifest's `call_matrix`, the spec file and the results file, the board, the record |
 | `scroll_reach` | `run --scroll-reach` ([Scroll reach](#scroll-reach)): each screen a run or journey visits, scrolled to its ends; a tagged element no scroll brings on screen fails the run |
+| `smart_home` | `smart-home` ([smart-home.md](smart-home.md)): Home Assistant in a container with a simulated lamp and thermometer; an AI assistant is asked to change it, and Home Assistant says whether it did |
 
 ## The host's optional parts
 

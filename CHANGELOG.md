@@ -5,6 +5,11 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- **`ciris-harness smart-home`: a simulated home for an AI assistant** ([docs/smart-home.md](docs/smart-home.md)). Home
+  Assistant in a container with one lamp and one thermometer; `ask` asks an assistant to turn the lamp on, dim it and
+  turn it off, and how warm it is, and reads the outcome from Home Assistant, never from the assistant's words. Each ask
+  starts where it is not yet true. `smart_home.Home` is what CIRISClient's film of the assistant stands on.
+
 ## 0.14.5 (2026-12-28)
 
 - **A paced film of a with-AI first run is planned with the texts its leg types** (CIRISClient run 52377202096).
