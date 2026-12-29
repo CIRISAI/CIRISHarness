@@ -32,6 +32,7 @@ OTHER TOOLS:
     ciris-harness mailbox probe --shapes                       # the artifact mailbox by hand: probe, place, sweep
     ciris-harness server call --binary target/debug/ciris-server   # CIRISServer's own scenarios (docs/server.md)
     ciris-harness call-matrix --node-binary B --work DIR       # the consumer's own clients in one call, cell by cell
+    ciris-harness smart-home up --work DIR                     # a simulated home for an AI assistant; ask, state, down
     ciris-harness --version
 
 THE CARD RUNNER. Anything that is not one of the tools above is the card runner's command line (`first_run.main`):
@@ -58,7 +59,8 @@ TOOLS = {"resolve": "resolve", "components": "components", "mesh": "mesh", "tear
          "verdict": "verdict", "platform": "platform_leg", "retry-on-fetch": "fetch_retry", "install": "install",
          "build": "build", "ab": "ab", "scene": "scene", "capture": "capture",
          "rendezvous": "crossrun", "mailbox": "artifact_mailbox", "churn": "peer_churn", "joint": "joint",
-         "server": "server.cli", "call-matrix": "call_matrix"}
+         "server": "server.cli", "call-matrix": "call_matrix",
+         "smart-home": "smart_home"}
 
 
 def help_text() -> str:

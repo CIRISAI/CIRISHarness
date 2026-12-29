@@ -91,6 +91,7 @@ ENGINE_MODULES = (
     "journey",            # journeys: a task across cards from an owned app, the shell's presses, a seed, the counts
     "call_matrix",        # the call matrix: two scratch nodes, a keyed room, and the consumer's own clients in one call
     "scroll_reach",       # scroll reach: every screen a run visits, scrolled to its ends; a tagged element out of reach fails
+    "smart_home",         # a simulated home (Home Assistant in a container) an AI assistant is asked to change, and the check
 )
 #: The package the engine modules live in.
 ENGINE_PACKAGE = "ciris_harness"
