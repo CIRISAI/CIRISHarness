@@ -3,7 +3,7 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
-## Unreleased
+## 0.15.0 (2026-12-28)
 
 - **`ciris-harness smart-home`: a simulated home for an AI assistant** ([docs/smart-home.md](docs/smart-home.md)). Home
   Assistant in a container with one lamp and one thermometer; `ask` asks an assistant to turn the lamp on, dim it and
