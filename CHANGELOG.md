@@ -5,6 +5,16 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- **`call_part`: one call measured on several machines and systems** (#117; [docs/server.md](docs/server.md), "A call
+  measured on several machines"). One machine measures a call of about eight people honestly. `call_part` runs a share
+  of the people on each machine (`HARNESS_PARTS=6,4,4`, `HARNESS_PART`), and the shares are one room and one call: the
+  parts meet on the production mesh (`HARNESS_PARTS_REACH=canonical`) or on a meeting point of the run's own
+  (`HARNESS_PARTS_BOOTSTRAP`), and talk through the run's mailbox. Part 0 holds the founder and plans each call's
+  presses and media by the time of day. Linux, macOS and Windows: a node is stopped and its CPU time is read on each.
+  `ciris-harness server call_parts_merge --records DIR` prints what `call_scale` prints over every part's records.
+  `.github/workflows/call-parts.yml` runs it from `measure/call-parts.json`: a job per part on the runner it names
+  (Linux x64, Linux ARM, Windows), the clips encoded once for all of them, a released server from the package index or
+  a commit built once per system, and a merge.
 - **`call_classroom` and `call_livestream`: two shapes of a call, each measured against its design target** (#117;
   [docs/server.md](docs/server.md)). A teacher sees fifty students; a hundred people watch one phone through one ordinary
   member of the room who passes it on. Each scenario runs a ladder of its shape up to the target or to what a call

@@ -202,6 +202,84 @@ def _cpu(pid: int) -> Dict[str, Any]:
     return {"total": _stat(f"/proc/{pid}/stat")[1], "threads": threads, "rss_mb": rss // 1024}
 
 
+def cpu_seconds(pid: int) -> Optional[float]:
+    """The CPU time a process has used, in seconds, on Linux, macOS and Windows; None where it cannot be read."""
+    try:
+        if Path(f"/proc/{pid}/stat").exists():
+            return _stat(f"/proc/{pid}/stat")[1] / _TICK
+        if os.name == "nt":
+            return _windows_cpu_seconds(pid)
+        got = subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+        return clock_seconds(got.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _windows_cpu_seconds(pid: int) -> Optional[float]:
+    """The process and everything it started: a server installed from the package index is a launcher that starts
+    Python, and the launcher itself uses nothing."""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    children: Dict[int, List[int]] = {}
+    snap = k.CreateToolhelp32Snapshot(0x2, 0)                      # TH32CS_SNAPPROCESS
+    if snap and snap != wintypes.HANDLE(-1).value:
+        try:
+            e = Entry()
+            e.dwSize = ctypes.sizeof(Entry)
+            more = k.Process32FirstW(snap, ctypes.byref(e))
+            while more:
+                children.setdefault(int(e.th32ParentProcessID), []).append(int(e.th32ProcessID))
+                more = k.Process32NextW(snap, ctypes.byref(e))
+        finally:
+            k.CloseHandle(snap)
+    tree, todo = [], [pid]
+    while todo and len(tree) < 64:
+        one = todo.pop()
+        if one not in tree:
+            tree.append(one)
+            todo += children.get(one, [])
+    total, read = 0.0, False
+    for one in tree:
+        h = k.OpenProcess(0x1000, False, one)                      # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            continue
+        try:
+            t = [wintypes.FILETIME() for _ in range(4)]
+            if k.GetProcessTimes(h, *[ctypes.byref(x) for x in t]):
+                total += sum((x.dwHighDateTime << 32) + x.dwLowDateTime for x in t[2:]) / 1e7
+                read = True
+        finally:
+            k.CloseHandle(h)
+    return total if read else None
+
+
+def clock_seconds(text: str) -> Optional[float]:
+    """`ps -o time=`: [[dd-]hh:]mm:ss[.cc] as seconds."""
+    text = text.strip()
+    if not text:
+        return None
+    days, _, rest = text.rpartition("-")
+    secs = 0.0
+    for part in rest.split(":"):
+        secs = secs * 60 + float(part)
+    return secs + 86400 * int(days or 0)
+
+
 def _host() -> Tuple[int, int]:
     v = [int(x) for x in Path("/proc/stat").read_text().splitlines()[0].split()[1:9]]
     return sum(v), v[3] + v[4]
@@ -374,6 +452,20 @@ def join_body(video: bool, relay: Optional[bool] = None) -> Dict[str, Any]:
             **({} if relay is None else {"relay": relay})}
 
 
+def by_node_of(rows: Dict[str, List[Any]]) -> Dict[str, Dict[str, float]]:
+    """Each node's own middle sample: its links, what it sent and received, and how many links it fed (a link
+    it sent over 20 kbit/s on: more than a call's control messages)."""
+    out = {}
+    for name, got in rows.items():
+        legs = [x.get("legs") or [] for _, x in got]
+        if legs:
+            out[name] = {"links": _mid([float(len(ls)) for ls in legs]),
+                         "send_kbps": _mid([sum(leg.get("send_bps") or 0 for leg in ls) / 1000 for ls in legs]),
+                         "recv_kbps": _mid([sum(leg.get("recv_bps") or 0 for leg in ls) / 1000 for ls in legs]),
+                         "feeds": _mid([float(sum(1 for leg in ls if (leg.get("send_bps") or 0) > 20_000)) for ls in legs])}
+    return out
+
+
 class Numbers:
     """Each node's `call/numbers`, once a second, on a thread of its own. A node that does not serve the route
     (404) is asked no more, and the cell then has no `numbers`."""
@@ -408,17 +500,7 @@ class Numbers:
         return None if self.absent else numbers_of(self.rows)
 
     def by_node(self) -> Dict[str, Dict[str, float]]:
-        """Each node's own middle sample: its links, what it sent and received, and how many links it fed (a link
-        it sent over 20 kbit/s on: more than a call's control messages)."""
-        out = {}
-        for name, got in self.rows.items():
-            legs = [x.get("legs") or [] for _, x in got]
-            if legs:
-                out[name] = {"links": _mid([float(len(ls)) for ls in legs]),
-                             "send_kbps": _mid([sum(leg.get("send_bps") or 0 for leg in ls) / 1000 for ls in legs]),
-                             "recv_kbps": _mid([sum(leg.get("recv_bps") or 0 for leg in ls) / 1000 for ls in legs]),
-                             "feeds": _mid([float(sum(1 for leg in ls if (leg.get("send_bps") or 0) > 20_000)) for ls in legs])}
-        return out
+        return by_node_of(self.rows)
 
 
 def _mid(xs: List[float]) -> Optional[float]:
@@ -482,6 +564,75 @@ def numbers_of(rows: Dict[str, List[Tuple[float, Dict[str, Any]]]]) -> Dict[str,
             "legs_moved": legs_moved, "streams_moved": stream_moved, "egress_moved": egress,
             "lost_per_1000_most": lost_per_1000, "limited_samples": limited, "tree_moved": dict(sorted(tree.items())),
             "counters_per_s_per_node": {k: round(v / per, 1) for k, v in sorted(moved.items())}}
+
+
+def media_figures(row: Dict[str, Any], plan: "Plan", names: List[str], recs: Dict[str, Any], start: int, t0: int,
+                  t1: int) -> None:
+    """What the viewers saw between `t0` and `t1`, from each member's own record, into `row`: every stream, or the
+    streams a shape is about. `names` are the members in the plan's order; the records may come from several
+    machines, and then a latency has the difference of their clocks in it."""
+    senders = [names[t] for t in plan.senders]
+    video = plan.video
+    firsts = [min((g[3] for g in recs[rx]["got"].get(tx, [])), default=None)
+              for rx in names for tx in senders if rx != tx]
+    row["all_flowing_s"] = None if None in firsts else round((max(firsts) - start) / 1e9, 1)
+    # -- media, every stream --
+    for media, name in (("v", "video"), ("a", "audio")):
+        if media == "v" and not video:
+            continue
+        every = {(rx, tx): view(recs[tx]["sent"], recs[rx]["got"].get(tx, []), t0, t1, media)
+                 for rx in names for tx in senders if rx != tx
+                 and (media == "a" or plan.send[names.index(tx)] != "audio")}
+        about = {(names[v], names[t]) for v, t in plan.wanted}
+        # A shape is about some of the streams: those are the cell's figures, and the rest are said beside them.
+        vs = {k: v for k, v in every.items() if not about or k in about}
+        if about:
+            rest = {k: v for k, v in every.items() if k not in about}
+            row[f"{name}_beside"] = {"streams": len(rest), "arrived_pct": round(
+                100 * sum(v["got"] for v in rest.values()) / (sum(v["sent"] for v in rest.values()) or 1), 1)}
+        sent = sum(v["sent"] for v in vs.values()) or 1
+        lat = [x for v in vs.values() for x in v["lat"]]
+        o = {"streams": len(vs), "arrived_pct": round(100 * sum(v["got"] for v in vs.values()) / sent, 1),
+             "late_pct": round(100 * sum(v["late"] for v in vs.values()) / sent, 1),
+             "p50_ms": _pct(lat, 50), "p95_ms": _pct(lat, 95), "p99_ms": _pct(lat, 99),
+             "silent_streams": sum(1 for v in vs.values() if not v["got"])}
+        if media == "v":
+            dec = [100 * v["decodable"] / v["sent"] for v in vs.values() if v["sent"]]
+            if plan.shape:
+                # Toward the target: the students the teacher sees, the viewers who see the phone. "Sees" is nine
+                # pictures in ten decodable and under a tenth of the time frozen.
+                fine = {k for k, v in vs.items() if v["sent"] and v["decodable"] >= 0.9 * v["sent"]
+                        and v["frozen_ms"] <= 0.1 * (t1 - t0) / 1e6}
+                seen = ({tx for rx, tx in fine if rx == names[0]} if plan.shape == "class"
+                        else {rx for rx, tx in fine})
+                row["reached"] = len(seen)
+            o.update(decodable_pct=round(100 * sum(v["decodable"] for v in vs.values()) / sent, 1),
+                     worst_stream_decodable_pct=round(min(dec, default=0), 1),
+                     frozen_pct=round(100 * sum(v["frozen_ms"] for v in vs.values()) / (len(vs) * (t1 - t0) / 1e6), 1),
+                     keyframes_arrived_pct=round(100 * sum(v["keys_got"] for v in vs.values())
+                                                 / (sum(v["keys"] for v in vs.values()) or 1), 1))
+        row[name] = o
+
+
+def _cores(xs: List[Optional[float]]) -> Dict[str, Any]:
+    """Mean and most of the cores some nodes used; a node whose machine could not say is left out."""
+    known = [x for x in xs if x is not None]
+    return {"cpu_cores": {"mean": round(sum(known) / len(known), 2), "max": max(known)}} if known else {}
+
+
+def role_figures(row: Dict[str, Any], plan: "Plan", names: List[str], cores: List[Optional[float]],
+                 by_node: Dict[str, Dict[str, float]]) -> None:
+    """What each role cost (`by_role`): the cores its nodes used, and from `call/numbers` what one sent, received
+    and fed."""
+    roles = plan.roles or ["member"] * len(names)
+    row["by_role"] = {}
+    for role in dict.fromkeys(roles):
+        mine = [i for i, r in enumerate(roles) if r == role]
+        nums = [by_node[names[i]] for i in mine if names[i] in by_node]
+        row["by_role"][role] = {
+            "nodes": len(mine), **_cores([cores[i] for i in mine]),
+            **({"send_kbps": _mid([x["send_kbps"] for x in nums]), "recv_kbps": _mid([x["recv_kbps"] for x in nums]),
+                "links": _mid([x["links"] for x in nums]), "feeds": _mid([x["feeds"] for x in nums])} if nums else {})}
 
 
 def run_cell(ctx: Ctx, room: str, nodes: List[Node], plan: Plan, clips: Path, label: str) -> Dict[str, Any]:
@@ -599,46 +750,7 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], plan: Plan, clips: Path, la
         for n in nodes:
             n.api("DELETE", f"/v1/chat/{room}/call")
     span = w1 - w0
-    senders = [nodes[t] for t in txs]
-    firsts = [min((g[3] for g in recs[rx.name]["got"].get(tx.name, [])), default=None)
-              for rx in nodes for tx in senders if rx is not tx]
-    row["all_flowing_s"] = None if None in firsts else round((max(firsts) - start) / 1e9, 1)
-    # -- media, every stream --
-    for media, name in (("v", "video"), ("a", "audio")):
-        if media == "v" and not video:
-            continue
-        every = {(rx.name, tx.name): view(recs[tx.name]["sent"], recs[rx.name]["got"].get(tx.name, []), t0, t1, media)
-                 for rx in nodes for tx in senders if rx is not tx
-                 and (media == "a" or plan.send[nodes.index(tx)] != "audio")}
-        about = {(nodes[v].name, nodes[t].name) for v, t in plan.wanted}
-        # A shape is about some of the streams: those are the cell's figures, and the rest are said beside them.
-        vs = {k: v for k, v in every.items() if not about or k in about}
-        if about:
-            rest = {k: v for k, v in every.items() if k not in about}
-            row[f"{name}_beside"] = {"streams": len(rest), "arrived_pct": round(
-                100 * sum(v["got"] for v in rest.values()) / (sum(v["sent"] for v in rest.values()) or 1), 1)}
-        sent = sum(v["sent"] for v in vs.values()) or 1
-        lat = [x for v in vs.values() for x in v["lat"]]
-        o = {"streams": len(vs), "arrived_pct": round(100 * sum(v["got"] for v in vs.values()) / sent, 1),
-             "late_pct": round(100 * sum(v["late"] for v in vs.values()) / sent, 1),
-             "p50_ms": _pct(lat, 50), "p95_ms": _pct(lat, 95), "p99_ms": _pct(lat, 99),
-             "silent_streams": sum(1 for v in vs.values() if not v["got"])}
-        if media == "v":
-            dec = [100 * v["decodable"] / v["sent"] for v in vs.values() if v["sent"]]
-            if plan.shape:
-                # Toward the target: the students the teacher sees, the viewers who see the phone. "Sees" is nine
-                # pictures in ten decodable and under a tenth of the time frozen.
-                fine = {k for k, v in vs.items() if v["sent"] and v["decodable"] >= 0.9 * v["sent"]
-                        and v["frozen_ms"] <= 0.1 * (t1 - t0) / 1e6}
-                seen = ({tx for rx, tx in fine if rx == nodes[0].name} if plan.shape == "class"
-                        else {rx for rx, tx in fine})
-                row["reached"] = len(seen)
-            o.update(decodable_pct=round(100 * sum(v["decodable"] for v in vs.values()) / sent, 1),
-                     worst_stream_decodable_pct=round(min(dec, default=0), 1),
-                     frozen_pct=round(100 * sum(v["frozen_ms"] for v in vs.values()) / (len(vs) * (t1 - t0) / 1e6), 1),
-                     keyframes_arrived_pct=round(100 * sum(v["keys_got"] for v in vs.values())
-                                                 / (sum(v["keys"] for v in vs.values()) or 1), 1))
-        row[name] = o
+    media_figures(row, plan, [n.name for n in nodes], recs, start, t0, t1)
     # -- cost --
     cores = [round((b["total"] - a["total"]) / _TICK / span, 2) for a, b in zip(c0, c1)]
     busiest: Dict[str, float] = {}
@@ -646,16 +758,7 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], plan: Plan, clips: Path, la
         for t, (name, v) in b["threads"].items():
             if t in a["threads"]:
                 busiest[name] = max(busiest.get(name, 0.0), round((v - a["threads"][t][1]) / _TICK / span, 2))
-    roles = plan.roles or ["member"] * len(nodes)
-    row["by_role"] = {}
-    for role in dict.fromkeys(roles):
-        mine = [i for i, r in enumerate(roles) if r == role]
-        nums = [by_node[nodes[i].name] for i in mine if nodes[i].name in by_node]
-        row["by_role"][role] = {
-            "nodes": len(mine), "cpu_cores": {"mean": round(sum(cores[i] for i in mine) / len(mine), 2),
-                                              "max": max(cores[i] for i in mine)},
-            **({"send_kbps": _mid([x["send_kbps"] for x in nums]), "recv_kbps": _mid([x["recv_kbps"] for x in nums]),
-                "links": _mid([x["links"] for x in nums]), "feeds": _mid([x["feeds"] for x in nums])} if nums else {})}
+    role_figures(row, plan, [n.name for n in nodes], cores, by_node)
     row.update(node_cpu_cores={"mean": round(sum(cores) / len(cores), 2), "max": max(cores)},
                busiest_threads=dict(sorted(busiest.items(), key=lambda kv: -kv[1])[:4]),
                rss_mb=max(x["rss_mb"] for x in c1),

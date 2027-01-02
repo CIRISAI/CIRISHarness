@@ -123,6 +123,21 @@ def _strip_ansi(s: str) -> str:
 MESH_PORT_TAKEN = r"mesh: host-side start step failed"
 
 
+def end_group(proc: "subprocess.Popen[bytes]", now: bool = False) -> None:
+    """Ask a node's process group to stop, or end it at once (`now`). Windows has no process groups of this kind and
+    no gentle ending: there the process and what it started are ended (a server installed from the package index is a
+    launcher that starts Python), and then the process itself in case the first found nothing."""
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30, check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if proc.poll() is None:
+            proc.kill()
+    else:
+        os.killpg(proc.pid, signal.SIGKILL if now else signal.SIGTERM)
+
+
 @dataclass
 class Node:
     name: str
@@ -296,10 +311,10 @@ class Node:
         code = None
         if self.proc and self.proc.poll() is None:
             try:
-                os.killpg(self.proc.pid, signal.SIGTERM)
+                end_group(self.proc)
                 code = self.proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                os.killpg(self.proc.pid, signal.SIGKILL)
+                end_group(self.proc, now=True)
                 code = self.proc.wait(timeout=10)
             except ProcessLookupError:
                 pass
@@ -320,7 +335,7 @@ class Node:
         code = None
         if self.proc and self.proc.poll() is None:
             try:
-                os.killpg(self.proc.pid, signal.SIGKILL)
+                end_group(self.proc, now=True)
                 code = self.proc.wait(timeout=10)
             except ProcessLookupError:
                 pass

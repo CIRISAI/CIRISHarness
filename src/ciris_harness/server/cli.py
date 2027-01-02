@@ -4,6 +4,7 @@
     ciris-harness server list --binary B --work DIR   # the full list a release is checked with (`list --help`)
     ciris-harness server roll --binary OLD --roll-to NEW [--topology pair]
     ciris-harness server topologies          # the built-in topologies
+    ciris-harness server call_parts_merge --records DIR   # a call measured on several machines, as one table
     ciris-harness server down --work DIR     # stop a --keep mesh
     ciris-harness server peer up|code|add|chat|accept|say|name|status|down --work DIR
                                                   # a FIELD PEER: one kept node on the LAN address
@@ -66,6 +67,10 @@ def main(argv: list[str] | None = None) -> int:
         # A field peer: one kept node a real device can add (peer.py).
         from ciris_harness.server.peer import main as peer_main
         return peer_main(argv[1:])
+    if argv and argv[0] == "call_parts_merge":
+        # Every part's records of a call measured on several machines, as one table (ext/call_parts_scenarios.py).
+        from ciris_harness.server.ext.call_parts_scenarios import merge_main
+        return merge_main(argv[1:])
     if argv and argv[0] == "list":
         # The full scenario list, each scenario its own process (list_run.py).
         from ciris_harness.server.list_run import main as list_main

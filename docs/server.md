@@ -134,6 +134,7 @@ Python that runs the harness.
 | `call_scale` | | A measurement, with no bar beyond the call being held: one call per cell (`HARNESS_SCALE_CELLS`), every member sending a real H.264 clip and an Opus track. Prints a table: what arrived and could be decoded, late frames, freezes, and the CPU and memory of each node. Linux only; needs ffmpeg and a video file (`HARNESS_SCALE_SOURCE`). |
 | `call_classroom` | | A measurement toward a target: a teacher and a class, every one of them sending (the teacher `360p`, a student `thumb`), up a ladder of class sizes to 50 students or to what a call holds (`HARNESS_SCALE_MOST`). What counts is the students the teacher sees and the students who see the teacher; each student asks the other students for their lowest layer (`audio_only` on `call/layers`), and `video_beside` says what of the students' pictures reached each other all the same. A member whose node was never let into the call is listed in `not_in` and counted as not seen. Prints `TARGET` with how many students the teacher saw. Linux only; needs ffmpeg and `HARNESS_SCALE_SOURCE`. |
 | `call_livestream` | | A measurement toward a target: one phone films, one ordinary member is in the room beside it, and viewers watch, up a ladder to 100 viewers or to what a call holds. The phone and the viewers join as a phone's app does (`relay: false`); the member beside them joins as a desktop does and is the only one who can pass the picture on. Give the phone a narrow line with `HARNESS_SCALE_UPLINK_KBIT=first:<kbit>`, or it sends to every viewer itself. `by_role` says what the phone, the member beside it and a viewer each sent, received and fed. Prints `TARGET` with how many viewers saw the phone. Linux only. |
+| `call_part` | | One machine's PART of a call measured on several machines (`HARNESS_PARTS`, `HARNESS_PART`): its share of the members, one room and one call with the other parts', which meet on the production mesh (`HARNESS_PARTS_REACH=canonical`) or on a meeting point of the run's own (`HARNESS_PARTS_BOOTSTRAP`), and talk through the run's mailbox (`HARNESS_RENDEZVOUS`). Linux, macOS and Windows. Each part records its half under `<work>/parts/`; `ciris-harness server call_parts_merge --records DIR` prints what `call_scale` prints, over every part's. The cells are `call_scale`'s, shapes included. See [Across machines](#a-call-measured-on-several-machines). |
 | `both_press_again` | yes | After a call, both press call at once, three times: the two nodes land in one call each time, and each hears the other on the socket of the call its node is in (CIRISServer#1036). |
 | `stale_socket` | | Both press call at once; the socket of the call that gave way publishes into no call and is ended by the node, and a new socket carries media both ways (CIRISServer#1036). Needs ciris-server 0.7.4. |
 | `call_second_device` | | A ring reaches both devices of a person; one answers, the other stops ringing and then joins the same call. Everyone hears everyone, and the person counts as one member. Needs ciris-server 0.7.2. |
@@ -288,6 +289,7 @@ says both, and its summary lists every scenario that is not a pass with its firs
 | `old-and-two`, `old-and-four` | A canonical, bob, who runs an older server, and two or four people beside him (`connect_from_old*`). |
 | `pair-codes-only`, `trio-codes-only`, `quad-codes-only` | Two, three or four people whose only link is a contact code. |
 | `scale-codes-only` | As many people as the largest call `call_scale` is asked for, linked by contact codes only. |
+| `scale-part` | The members `HARNESS_PARTS` gives this machine's part (`HARNESS_PART`), named `p00`, `p01`, ... across the parts in order. |
 | `scale-classroom`, `scale-livestream` | As many people as the largest step of `call_classroom`'s or `call_livestream`'s ladder, every pair linked by contact codes. |
 | `pair-plus-device` | Two people and an unclaimed device. |
 | `new-device`, `new-device-hidden-owner` | One person and an unclaimed device; the second also has a canonical and an owner who gives out no address. |
@@ -310,6 +312,44 @@ A node may set:
 | `wired` | Its links are wires. |
 | `alone` | alice |
 | `c077-hidden-pair-plus-device` | canonical, alice, bob, phone |
+
+## A call measured on several machines
+
+One machine measures a call of about eight people honestly; past that it is the machine that is measured
+(`call_scale`, and CIRISHarness#117). `call_part` runs a share of the people on each of several machines, and the
+shares are one room and one call:
+
+```sh
+# on each machine, with its own HARNESS_PART (0, 1, 2) and --work:
+HARNESS_PARTS=6,4,4 HARNESS_PART=0 HARNESS_RENDEZVOUS='{"artifacts": "<run>-<attempt>"}' \
+  HARNESS_PARTS_REACH=canonical HARNESS_SCALE_CELLS=4:360p HARNESS_SCALE_CLIPS=clips \
+  ciris-harness server call_part --binary ciris-server --work w0 --mint-key-ids
+# afterwards, over every machine's --work:
+ciris-harness server call_parts_merge --records DIR
+```
+
+- **The parts must be able to dial one node.** A GitHub runner takes no inbound connection, so on runners that node
+  is the production canonical (`HARNESS_PARTS_REACH=canonical`): the nodes start as a shipped install starts, each
+  with an identity that expires, and the Bridge session is told the run's size first. A measuring build
+  (`test-anchor`, with `CIRIS_TEST_CALL_PEOPLE`) may join it too: the owner's ruling of 2027-01-02. Such a build still
+  goes to no package index and into nobody's real home. Machines that can reach each other (one machine, one network)
+  can meet on a node of the run's own instead (`HARNESS_PARTS_BOOTSTRAP`).
+- **The parts talk through the run's mailbox** ([cross-runner.md](cross-runner.md)): the run's own artifacts on
+  GitHub, a directory on one machine. Few, large messages: who each part's members are, the room, how many members
+  each node reads, each call's times, and that a part's half is recorded.
+- **Part 0 leads.** It holds the founder, invites each member in turn and waits until every node of every part reads
+  the room one larger; each part accepts and voices for its own members. It then plans each call: when each member
+  presses, when the media starts and stops. A member whose node is in no call 40 s after its press presses again.
+- **Each machine's clock is its own.** The presses and the media are at times of day, so the machines need the time
+  right to about a second, and a latency between two machines has the difference of their clocks in it. What arrived,
+  what could be decoded and what froze do not depend on the clocks.
+- **The clips are the same files on every part**: a picture is checked against its sender's clip, and two ffmpegs
+  do not encode alike. Make them once (`av_clip.make`) and hand them to every part in `HARNESS_SCALE_CLIPS`.
+- **What a node cost** is read on Linux, macOS and Windows (a process's CPU time); the busiest thread and the
+  machine's own load are Linux's.
+
+`.github/workflows/call-scale.yml` runs this from `measure/call-scale.json`: a run with `parts` gets a job for each
+part on the runner it names, and a last job that merges.
 
 ## Settings
 
@@ -348,6 +388,15 @@ Options are in `ciris-harness server --help`. The rest are environment variables
 | `HARNESS_SCALE_VIDEO_PEOPLE` | `call_scale`: what every member says when it joins: its app does video with up to so many people (`video_people`). Unset, nothing is said, and a node holds video to two people. |
 | `HARNESS_SCALE_UPLINK_KBIT` | `call_scale`: what a node sends to other nodes leaves through a line of this many kbit/s: `600` for every node, `first:1500` for the first alone (the teacher, the phone), `first:1500,rest:20000` for both (Linux; `sudo -n` for a cgroup, a packet mark and an htb class per node on `lo`, and those nodes are started again inside their cgroups). Unset, a node's uplink on one machine has no end and every sender sends to everybody itself. |
 | `HARNESS_SCALE_MOST` | `call_classroom`, `call_livestream`: the most people a call holds (16); their ladders stop there. |
+| `HARNESS_PARTS` | `call_part`: how many members each part holds, in order (`6,4,4`). |
+| `HARNESS_PART` | `call_part`: which part this machine is (0 holds the founder and leads). |
+| `HARNESS_PARTS_REACH` | `call_part`: `canonical` starts the nodes as a shipped install starts, on the production mesh, each with an identity that expires. A measuring build may join it too (the owner, 2027-01-02). Tell the Bridge session the run's size before the first run. |
+| `HARNESS_PARTS_BOOTSTRAP` | `call_part`: `host:port[,...]`, a meeting point of the run's own that every part can dial, in place of the production mesh. |
+| `HARNESS_PARTS_FORWARDERS` | `call_part`: with `HARNESS_PARTS_BOOTSTRAP`, the node key(s) of that meeting point, which carry the parts' sealed mail. |
+| `HARNESS_PARTS_RUN` | `call_part`: the name the parts' messages are filed under in the mailbox (`scale`). |
+| `HARNESS_PARTS_MINUTES` | `call_part`: how long the mesh is held once every part said hello (45, at most 60). A node's identity expires that long after it starts, plus the wait and a margin. |
+| `HARNESS_PARTS_WAIT` | `call_part`: seconds a part waits for the other parts to come up (2700). |
+| `HARNESS_SCALE_PACE` | `call_part`: seconds between one member's press of call and the next (6). |
 | `HARNESS_SCALE_CODES` | `call_scale`: `all` has every pair exchange contact codes, so every two nodes have a link of their own. Otherwise a star around the founder. |
 | `HARNESS_SCALE_SOURCE`, `HARNESS_SCALE_CLIPS` | `call_scale`: the video file the profiles are encoded from, or a folder of clips already encoded. |
 | `HARNESS_SCALE_SECS`, `HARNESS_SCALE_WARM`, `HARNESS_SCALE_SETTLE`, `HARNESS_SCALE_IDLE` | `call_scale`: seconds measured in each call (15), before measuring (4), for everybody to be let in (40), and of the same nodes with no call (0). |

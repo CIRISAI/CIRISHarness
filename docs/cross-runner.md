@@ -298,6 +298,11 @@ What those runs showed:
 - **The sweep left no mail** in any of the three runs' artifacts ("rendezvous close: the artifacts mailbox is
   empty").
 
+The same mailbox carries one more kind of run, with no app in it: `ciris-harness server call_part`
+([server.md](server.md), "A call measured on several machines") puts a share of one call's people on each of several
+runners, Linux, Linux on ARM and Windows, and `.github/workflows/call-parts.yml` runs it. Its messages are few (who is
+where, the room, each call's times), so a job's 450 are far away.
+
 These have not run yet:
 
 - a dial across runners (a scene is a dial cut into beats, so the coordinator and the worker are the same; the

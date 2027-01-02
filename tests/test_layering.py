@@ -58,6 +58,10 @@ def test_nothing_outside_the_stdlib_yaml_and_the_package():
 SERVER = PKG / "server"
 GPA_EXTRA = {"numpy", "scipy"}
 SERVER_MAY = {"gpa.py": GPA_EXTRA, "gpa_synth.py": GPA_EXTRA, "fold_node.py": {"ciris_server", "ciris_engine"}}
+# One scenario runs on several runners at once, and those meet the way the engine's places meet: through the run's
+# mailbox, under the mesh's cap. It takes those two engine modules by name, and no other file takes any. A second
+# mailbox in the server section would be a second source for the same thing.
+SERVER_ENGINE = {"call_parts_scenarios.py": {"ciris_harness.crossrun", "ciris_harness.capped"}}
 
 
 def server_foreign(src: str, name: str) -> list[str]:
@@ -76,7 +80,8 @@ def server_foreign(src: str, name: str) -> list[str]:
             if name != "fold_node.py":
                 out.append(f"{name}:{node.lineno} touches sys.path")
         out += [f"{name}:{node.lineno} imports {m}" for m in mods
-                if m.split(".")[0] not in may and m.split(".")[:2] != ["ciris_harness", "server"]]
+                if m.split(".")[0] not in may and m.split(".")[:2] != ["ciris_harness", "server"]
+                and m not in SERVER_ENGINE.get(name, set())]
     return out
 
 
@@ -84,6 +89,15 @@ def test_the_server_section_imports_only_itself():
     files = sorted(SERVER.rglob("*.py"))
     assert len(files) > 15
     assert [v for p in files for v in server_foreign(p.read_text(encoding="utf-8"), p.name)] == []
+
+
+def test_the_server_section_takes_two_engine_modules_in_one_file_and_no_more():
+    took = "from ciris_harness.crossrun import mailbox\nfrom ciris_harness.capped import identity_ttl_s\n"
+    assert server_foreign(took, "call_parts_scenarios.py") == []
+    assert len(server_foreign(took, "call_scale_scenarios.py")) == 2                     # no other file may
+    assert server_foreign("from ciris_harness import crossrun\n", "call_parts_scenarios.py")      # by full name only
+    assert server_foreign("from ciris_harness.journey import plan\n", "call_parts_scenarios.py")  # and only those two
+    assert {m.split(".")[1] for ms in SERVER_ENGINE.values() for m in ms} <= set(hc.ENGINE_MODULES)
 
 
 def test_the_engine_does_not_import_the_server_section():

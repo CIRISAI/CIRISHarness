@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import resource
 import struct
 import sys
 import threading
@@ -151,8 +150,7 @@ def main(path: str) -> int:
     sock.close()
     rx.join(3)
     rec["ended"] = ended
-    u = resource.getrusage(resource.RUSAGE_SELF)
-    rec["cpu_s"] = round(u.ru_utime + u.ru_stime, 2)
+    rec["cpu_s"] = round(time.process_time(), 2)          # user and system time of this process, on every system
     Path(job["out"]).write_text(json.dumps(rec))
     return 0
 

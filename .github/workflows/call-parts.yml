@@ -1,0 +1,341 @@
+# A call measured on several runners and systems: `ciris-harness server call_part` (docs/server.md, "A call measured
+# on several machines"), one job per part, and a last job that merges every part's records into one table.
+#
+# A push to a `measure/**` branch that changes measure/call-parts.json runs what that file says. One run, one mesh:
+#
+#   plan    reads the file and refuses what it does not know, by name.
+#   build   only when the file names a commit of the server: one build per system among the parts, kept in the cache by
+#           commit, features and system. A `release` is installed from the package index and builds nothing.
+#   clips   what the members send, encoded ONCE: a picture is checked against its sender's clip, and two ffmpegs do not
+#           encode alike.
+#   part    one per part, on the runner the file names: that part's nodes and members.
+#   merge   every part's records as one table, and the run's mail deleted.
+#
+# THE PARTS MEET ON THE PRODUCTION MESH (`reach: canonical`): a runner takes no inbound connection, so there is no
+# other node all of them can dial. The rules are harness.yml's for a mesh on the canonical:
+#   * one mesh per repository at a time: this workflow is in harness.yml's mesh group, queued and never cancelled;
+#   * the mesh is held `minutes` (45 at most here) from the moment every part is up, every node's identity expires, and
+#     each part's nodes are stopped when its job ends, however it ends;
+#   * the plan job's summary says the size first (so many nodes on the canonical for so many minutes from so many
+#     runners). Tell the Bridge session, which runs the canonical, before the first run of a new size.
+# A measuring build (`test-anchor`, with CIRIS_TEST_CALL_PEOPLE) may join the production mesh: the owner's ruling of
+# 2027-01-02. It still goes to no package index and into nobody's real home.
+#
+# The parts talk through the run's own artifacts (docs/cross-runner.md): no secret, `contents: read`.
+name: call parts
+
+on:
+  push:
+    branches: ["measure/**"]
+    paths: ["measure/call-parts.json", ".github/workflows/call-parts.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-mesh-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      name: ${{ steps.plan.outputs.name }}
+      parts: ${{ steps.plan.outputs.parts }}
+      layout: ${{ steps.plan.outputs.layout }}
+      builds: ${{ steps.plan.outputs.builds }}
+      release: ${{ steps.plan.outputs.release }}
+      repo: ${{ steps.plan.outputs.repo }}
+      ref: ${{ steps.plan.outputs.ref }}
+      features: ${{ steps.plan.outputs.features }}
+      env: ${{ steps.plan.outputs.env }}
+      minutes: ${{ steps.plan.outputs.minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          doc = json.load(open("measure/call-parts.json"))
+          SYSTEMS = ("ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm", "windows-latest")
+          assert re.fullmatch(r"[a-z0-9-]+", doc["name"]), doc["name"]
+          assert doc["reach"] == "canonical", "runners can only meet on the production mesh: reach is `canonical`"
+          minutes = int(doc.get("minutes", 40))
+          assert 5 <= minutes <= 45, "the mesh is held 5 to 45 minutes"
+          parts = doc["parts"]
+          assert 2 <= len(parts) <= 12, "2 to 12 parts"
+          for p in parts:
+              assert p["os"] in SYSTEMS, f"{p['os']}: a part runs on one of {SYSTEMS}"
+              assert 1 <= int(p["people"]) <= 12, "a part holds 1 to 12 people"
+          people = sum(int(p["people"]) for p in parts)
+          assert people <= 64, "64 people at most"
+          s, out = doc["server"], {}
+          if "release" in s:
+              assert re.fullmatch(r"[0-9]+(\.[0-9]+){2}", s["release"]), s["release"]
+              out.update(release=s["release"], builds="[]", repo="", ref="", features="")
+          else:
+              assert re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", s["repo"]), s["repo"]
+              assert re.fullmatch(r"[0-9a-f]{40}", s["ref"]), "the server is named by a full commit"
+              assert re.fullmatch(r"[a-z0-9,-]*", s["features"]), s["features"]
+              out.update(release="", builds=json.dumps(sorted({p["os"] for p in parts})), repo=s["repo"], ref=s["ref"],
+                         features=s["features"])
+          for k, v in doc["env"].items():
+              assert re.fullmatch(r"(HARNESS_SCALE|CIRIS_TEST)_[A-Z0-9_]+", k), k
+              assert re.fullmatch(r"[A-Za-z0-9:,._-]*", v), v
+          out.update(name=doc["name"], minutes=str(minutes), env=json.dumps(doc["env"]),
+                     layout=",".join(str(int(p["people"])) for p in parts),
+                     parts=json.dumps([{"index": i, "os": p["os"], "people": int(p["people"])} for i, p in enumerate(parts)]))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              for k, v in out.items():
+                  f.write(f"{k}={v}\n")
+          build = s.get("release") and f"release {s['release']}" or f"{s['repo']}@{s['ref'][:9]} ({s['features'] or 'plain'})"
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(f"**up to {people} nodes on the canonical for up to {minutes} minutes from {len(parts)} runners** "
+                      f"({doc['name']}; server: {build})\n\n| part | runner | people |\n|---|---|---|\n")
+              for i, p in enumerate(parts):
+                  f.write(f"| {i} | {p['os']} | {p['people']} |\n")
+          PY
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.builds != '[]'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.builds) }}
+    name: build (${{ matrix.os }})
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - id: have
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin
+          key: server-parts-${{ matrix.os }}-${{ needs.plan.outputs.ref }}-${{ needs.plan.outputs.features || 'plain' }}
+      - if: steps.have.outputs.cache-hit != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.repo }}
+          ref: ${{ needs.plan.outputs.ref }}
+          path: server
+          persist-credentials: false
+      - name: Build the server
+        if: steps.have.outputs.cache-hit != 'true'
+        env:
+          FEATURES: ${{ needs.plan.outputs.features }}
+          CARGO_NET_RETRY: "10"
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/share/swift || true
+            for i in 1 2 3; do
+              sudo timeout 300 apt-get update -o Acquire::Retries=3 && sudo timeout 600 apt-get install -y libtss2-dev libsqlite3-dev libudev-dev && break
+              sleep 20
+            done
+          fi
+          cd server
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          cargo build --profile harness --bin ciris-server ${FEATURES:+--features "$FEATURES"}
+          mkdir -p ../bin && cp target/harness/ciris-server* ../bin/ && rm -f ../bin/*.d ../bin/*.pdb
+          ls -la ../bin && ../bin/ciris-server --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: call-parts-server-${{ matrix.os }}
+          path: bin
+          retention-days: 3
+
+  clips:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Encode what the members send
+        env:
+          RUN_ENV: ${{ needs.plan.outputs.env }}
+        run: |
+          for i in 1 2 3; do
+            sudo timeout 300 apt-get update -o Acquire::Retries=3 && sudo timeout 600 apt-get install -y ffmpeg && break
+            sleep 20
+          done
+          python -m pip install -e .
+          ffmpeg -v error -f lavfi -i "testsrc2=size=1280x720:rate=30" -t 10 -pix_fmt yuv420p "$RUNNER_TEMP/source.mp4"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from ciris_harness.server import av_clip
+          from ciris_harness.server.ext import call_scale_scenarios as cs
+          cells = json.loads(os.environ["RUN_ENV"]).get("HARNESS_SCALE_CELLS") or cs.CELLS
+          names = sorted({x for plan in cs.plans_of(cells) for x in plan.profiles} & set(av_clip.PROFILES))
+          av_clip.make(Path(os.environ["RUNNER_TEMP"]) / "source.mp4", Path("clips"), names)
+          print(names, sorted(p.name for p in Path("clips").iterdir()))
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: call-parts-clips
+          path: clips
+          retention-days: 3
+
+  part:
+    needs: [plan, build, clips]
+    if: always() && needs.plan.result == 'success' && needs.clips.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    runs-on: ${{ matrix.part.os }}
+    # the wait for the other parts (45) + the mesh (45) + the records
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    name: part ${{ matrix.part.index }} (${{ matrix.part.os }}, ${{ matrix.part.people }})
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: call-parts-clips
+          path: clips
+      - if: needs.plan.outputs.release == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: call-parts-server-${{ matrix.part.os }}
+          path: bin
+      - name: Install
+        env:
+          RELEASE: ${{ needs.plan.outputs.release }}
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            for i in 1 2 3; do
+              sudo timeout 300 apt-get update -o Acquire::Retries=3 && sudo timeout 600 apt-get install -y libtss2-dev libsqlite3-0 libudev1 && break
+              sleep 20
+            done
+          fi
+          python -m pip install -e .
+          if [ -n "$RELEASE" ]; then
+            python -m pip install "ciris-server==$RELEASE"
+            BIN=$(python -c "import shutil; print(shutil.which('ciris-server'))")
+          else
+            chmod +x bin/ciris-server* || true
+            BIN=$(python -c "import glob, os; print(os.path.abspath(sorted(glob.glob('bin/ciris-server*'))[0]))")
+          fi
+          "$BIN" --version
+          echo "SERVER_BIN=$BIN" >> "$GITHUB_ENV"
+      - name: The run's settings
+        env:
+          RUN_ENV: ${{ needs.plan.outputs.env }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import json, os
+          for k, v in json.loads(os.environ["RUN_ENV"]).items():
+              print(f"{k}={v}")
+          PY
+      - id: rt
+        name: The job's runtime credential (for the run's mailbox)
+        uses: ./.github/actions/runtime-env
+      - name: This part
+        env:
+          ACTIONS_RUNTIME_TOKEN: ${{ steps.rt.outputs.token }}
+          ACTIONS_RESULTS_URL: ${{ steps.rt.outputs.results_url }}
+          HARNESS_PARTS: ${{ needs.plan.outputs.layout }}
+          HARNESS_PART: ${{ matrix.part.index }}
+          HARNESS_PARTS_REACH: canonical
+          HARNESS_PARTS_MINUTES: ${{ needs.plan.outputs.minutes }}
+          HARNESS_PARTS_RUN: ${{ needs.plan.outputs.name }}
+          HARNESS_RENDEZVOUS: '{"artifacts": "${{ github.run_id }}-${{ github.run_attempt }}"}'
+          PYTHONUNBUFFERED: "1"
+        run: |
+          set -o pipefail
+          export HARNESS_SCALE_CLIPS="$PWD/clips"
+          ulimit -n 65536 2>/dev/null || true
+          ciris-harness server call_part --binary "$SERVER_BIN" --work "$PWD/work" --mint-key-ids \
+            --ready-wait 600 --arrive-wait 600 2>&1 | tee part.log | grep -E "^(SETUP|═══|report:| \"|\{|\})|part:" | cut -c1-1500
+      - name: Collect this part's records
+        if: always()
+        env:
+          INDEX: ${{ matrix.part.index }}
+        run: |
+          python3 - <<'PY'
+          import os, shutil
+          from pathlib import Path
+          out = Path("out") / f"w{os.environ['INDEX']}"
+          out.mkdir(parents=True, exist_ok=True)
+          if Path("work/parts").exists():
+              shutil.copytree("work/parts", out / "parts")
+              for p in (out / "parts").rglob("*.job"):
+                  p.unlink()
+          for name in ("work/report.json", "part.log"):
+              if Path(name).exists():
+                  shutil.copy(name, out / Path(name).name)
+          # the end of each node's log, for a part that did not get through
+          for log in Path("work").glob("*/node.log"):
+              text = log.read_text(errors="replace").splitlines()[-400:]
+              (out / f"{log.parent.name}.node.log").write_text("\n".join(text))
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: call-parts-part-${{ matrix.part.index }}
+          path: out
+          retention-days: 14
+
+  merge:
+    needs: [plan, part]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: call-parts-part-*
+          path: records
+          merge-multiple: true
+      - name: Every part's records as one table
+        env:
+          NAME: ${{ needs.plan.outputs.name }}
+        run: |
+          python -m pip install -e .
+          mkdir -p out
+          ciris-harness server call_parts_merge --records records --out "out/$NAME.rows.json" | tee merge.log | cut -c1-2000 || true
+          grep -E "^(SETUP|SCALE|TARGET) " merge.log > "out/$NAME.jsonl" || true
+          { echo "### $NAME"; echo; grep -E "^\|" merge.log || echo "no table: no part recorded a call"; echo; grep -E "^(SETUP|TARGET) " merge.log | cut -c1-600 | sed 's/^/`/; s/$/`/' || true; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: call-parts-${{ needs.plan.outputs.name }}
+          path: out
+          retention-days: 14
+      - id: rt
+        name: The job's runtime credential (to delete the run's mail)
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/runtime-env
+      - name: Delete the run's mail
+        if: always()
+        continue-on-error: true
+        env:
+          ACTIONS_RUNTIME_TOKEN: ${{ steps.rt.outputs.token }}
+          ACTIONS_RESULTS_URL: ${{ steps.rt.outputs.results_url }}
+          HARNESS_RENDEZVOUS: '{"artifacts": "${{ github.run_id }}-${{ github.run_attempt }}"}'
+        run: ciris-harness rendezvous close
