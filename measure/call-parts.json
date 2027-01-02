@@ -1,27 +1,31 @@
 {
   "$comment": "What a push to a measure/** branch measures across runners (.github/workflows/call-parts.yml): one room and its calls, with a share of the people on each runner. `server` is {\"release\": \"0.7.13\"} (from the package index, every system) or {\"repo\", \"ref\", \"features\"} (built once per system). The parts meet on the production mesh, so say the size to the Bridge session before the first run of a new size. `env` takes HARNESS_SCALE_ and CIRIS_TEST_ names only.",
-  "name": "eight-across-four-runners",
+  "name": "sixteen-across-five-runners",
   "server": {
     "release": "0.7.13"
   },
   "reach": "canonical",
-  "minutes": 30,
+  "minutes": 45,
   "parts": [
     {
       "os": "ubuntu-latest",
-      "people": 2
+      "people": 4
     },
     {
       "os": "ubuntu-24.04-arm",
-      "people": 2
+      "people": 3
     },
     {
       "os": "windows-latest",
-      "people": 2
+      "people": 3
     },
     {
       "os": "ubuntu-24.04",
-      "people": 2
+      "people": 3
+    },
+    {
+      "os": "ubuntu-24.04-arm",
+      "people": 3
     }
   ],
   "env": {
