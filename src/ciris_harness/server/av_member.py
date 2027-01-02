@@ -64,6 +64,10 @@ def _sender(sock: ms.MediaSocket, job: Dict[str, Any], clips: Dict[str, Any], re
 def _receiver(sock: ms.MediaSocket, job: Dict[str, Any], clips: Dict[str, Any], rec: Dict[str, Any]) -> None:
     names = {bytes.fromhex(t): n for t, n in job["tags"].items()}
     crcs = {m: [zlib.crc32(f) for f in c["frames"]] for m, c in clips.items()}
+    # A picture is checked against its sender's clip, which need not be this member's own (a teacher's, a student's).
+    theirs: Dict[str, List[int]] = {}
+    for who, profile in (job.get("video_of") or {}).items():
+        theirs[who] = [zlib.crc32(f) for f in av_clip.load(Path(job["clips"]), profile)["frames"]]
     s, buf = sock.sock, bytearray(sock.buf)
     dump = open(job["dump"], "wb") if job.get("dump") else None
     got: Dict[str, List[Any]] = rec["got"]
@@ -107,7 +111,7 @@ def _receiver(sock: ms.MediaSocket, job: Dict[str, Any], clips: Dict[str, Any], 
                     continue
                 media = "audio" if p[0] == ms.KIND_AUDIO else "video"
                 body = f["payload"][ms.HDR_LEN:]
-                c = crcs.get(media)
+                c = theirs.get(who) if media == "video" and "video_of" in job else crcs.get(media)
                 if c and zlib.crc32(body) != c[p[2] % len(c)]:
                     rec["corrupt"] += 1
                 got.setdefault(who, []).append((media[0], p[2], p[3], t, int(p[0] == ms.KIND_KEY)))

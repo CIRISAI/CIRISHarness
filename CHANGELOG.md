@@ -3,6 +3,23 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- **`call_classroom` and `call_livestream`: two shapes of a call, each measured against its design target** (#117;
+  [docs/server.md](docs/server.md)). A teacher sees fifty students; a hundred people watch one phone through one ordinary
+  member of the room who passes it on. Each scenario runs a ladder of its shape up to the target or to what a call
+  holds (`HARNESS_SCALE_MOST`, 16) and prints `TARGET`: how many students the teacher saw, how many viewers saw the
+  phone. They judge nothing beyond the calls being held. A cell of `call_scale` can be a shape too:
+  `class:<students>` and `live:<viewers>` beside `<people>:<profile>[:<senders>]`.
+- **`call_scale` reads more of a call.** Each node's `call/numbers` (links, paths, what a node sent and received, the
+  relay tree's counters), what each role cost (`by_role`), and the members who were never let in (`not_in`), with the
+  call measured among the others. A join can say `video_people` (`HARNESS_SCALE_VIDEO_PEOPLE`), every pair can be linked
+  by contact codes (`HARNESS_SCALE_CODES=all`), and a node's uplink can be a narrow line
+  (`HARNESS_SCALE_UPLINK_KBIT`: every node, or `first:<kbit>` for the teacher or the phone alone), without which nobody
+  on one machine ever has a reason to relay. A picture is checked against its sender's clip.
+- **`.github/workflows/call-scale.yml`** builds a CIRISServer commit with the features named and runs what
+  `measure/call-scale.json` says, one mesh per job, on a push to a `measure/**` branch.
+
 ## 0.15.0 (2026-12-28)
 
 - **`ciris-harness smart-home`: a simulated home for an AI assistant** ([docs/smart-home.md](docs/smart-home.md)). Home

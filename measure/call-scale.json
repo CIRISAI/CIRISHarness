@@ -1,0 +1,72 @@
+{
+  "$comment": "What a push to a measure/** branch measures (.github/workflows/call-scale.yml). `server` is the commit built and the cargo features it is built with; each run is one job with its own mesh on one runner: `scenario` is call_scale (the default), call_classroom or call_livestream, and `env` takes HARNESS_ and CIRIS_TEST_ names only. A room of sixteen did not seat its fifteenth member within ten minutes on a runner, and twelve nodes in one room keep a 4-core runner half busy with no call (2027-01-02), so these rounds stay at eight people: a cell whose host CPU reads 100 says more about the runner than about the call. A shape is listed twice so that its second call, which lets people in quickly, is measured too.",
+  "server": {
+    "repo": "CIRISAI/CIRISServer",
+    "ref": "0381a3aa811039cacbbef9f08746d06b9ec0f952",
+    "features": "test-anchor"
+  },
+  "runs": [
+    {
+      "name": "classroom-8",
+      "scenario": "call_classroom",
+      "env": {
+        "HARNESS_SCALE_SECS": "20",
+        "HARNESS_SCALE_PACED": "1",
+        "HARNESS_SCALE_SETTLE": "90",
+        "HARNESS_SCALE_IDLE": "10",
+        "HARNESS_SCALE_CELLS": "class:3,class:5,class:7,class:7"
+      }
+    },
+    {
+      "name": "livestream-8",
+      "scenario": "call_livestream",
+      "env": {
+        "HARNESS_SCALE_SECS": "20",
+        "HARNESS_SCALE_PACED": "1",
+        "HARNESS_SCALE_SETTLE": "90",
+        "HARNESS_SCALE_IDLE": "10",
+        "HARNESS_SCALE_CELLS": "live:2,live:4,live:6,live:6"
+      }
+    },
+    {
+      "name": "livestream-8-phone-1200",
+      "scenario": "call_livestream",
+      "env": {
+        "HARNESS_SCALE_SECS": "45",
+        "HARNESS_SCALE_PACED": "1",
+        "HARNESS_SCALE_SETTLE": "90",
+        "HARNESS_SCALE_IDLE": "10",
+        "HARNESS_SCALE_WARM": "30",
+        "HARNESS_SCALE_CELLS": "live:2,live:4,live:6,live:6",
+        "HARNESS_SCALE_UPLINK_KBIT": "first:1200"
+      }
+    },
+    {
+      "name": "livestream-8-phone-700",
+      "scenario": "call_livestream",
+      "env": {
+        "HARNESS_SCALE_SECS": "45",
+        "HARNESS_SCALE_PACED": "1",
+        "HARNESS_SCALE_SETTLE": "90",
+        "HARNESS_SCALE_IDLE": "10",
+        "HARNESS_SCALE_WARM": "30",
+        "HARNESS_SCALE_CELLS": "live:2,live:4,live:6,live:6",
+        "HARNESS_SCALE_UPLINK_KBIT": "first:700"
+      }
+    },
+    {
+      "name": "one-sender-8-lines-1000",
+      "scenario": "call_scale",
+      "env": {
+        "HARNESS_SCALE_SECS": "45",
+        "HARNESS_SCALE_PACED": "1",
+        "HARNESS_SCALE_SETTLE": "90",
+        "HARNESS_SCALE_IDLE": "10",
+        "HARNESS_SCALE_WARM": "30",
+        "HARNESS_SCALE_CELLS": "8:360p:1,8:360p:1",
+        "HARNESS_SCALE_CODES": "all",
+        "HARNESS_SCALE_UPLINK_KBIT": "1000"
+      }
+    }
+  ]
+}
