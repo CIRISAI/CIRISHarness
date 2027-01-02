@@ -50,7 +50,7 @@ jobs:
           assert re.fullmatch(r"[a-z0-9,-]*", s["features"]), s["features"]
           for r in doc["runs"]:
               assert re.fullmatch(r"[a-z0-9-]+", r["name"]), r["name"]
-              assert r.setdefault("scenario", "call_scale") in ("call_scale", "call_classroom", "call_livestream"), r["scenario"]
+              assert r.setdefault("scenario", "call_scale") in ("call_scale", "call_classroom", "call_livestream", "room_seats"), r["scenario"]
               for k, v in r["env"].items():
                   assert re.fullmatch(r"(HARNESS|CIRIS_TEST)_[A-Z0-9_]+", k), k
                   assert re.fullmatch(r"[A-Za-z0-9:,._-]*", v), v
