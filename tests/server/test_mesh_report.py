@@ -92,6 +92,9 @@ def test_the_mesh_before_any_call_is_read_from_the_nodes_own_logs():
     assert [(p["a"], p["b"], p["took_ms"]) for p in m["pipes"]] == [("p00", "p02", 5737)]
     assert m["missing"] == [{"a": "p00", "b": "p01", "why": "punch_timeout"}]
     assert mr.sentences(m)[0] == "1 of the 2 pairs on different machines had a direct link."
+    m["people"][2]["not_in"] = "not in the room"                                           # its links are counted all the same
+    assert mr.sentences(m)[0] == "1 of the 2 pairs on different machines had a direct link."
+    assert "Windows, not in the room" in mr.svg(m)
     lost = mr.links_before(list(TWO), TWO, KEYS, {"p00": mr.links_in(LOG + END.format("silent"))})
     assert not lost["pipes"] and {"a": "p00", "b": "p02", "why": "lost again: silent"} in lost["missing"]
 

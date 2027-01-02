@@ -243,7 +243,8 @@ def sentences(m: Dict[str, Any], row: Optional[Dict[str, Any]] = None) -> List[s
     boxes = len({p["machine"] for p in people})
     far = [p for p in pipes if not p["same_machine"]]
     at = {p["name"]: p["machine"] for p in people}
-    there = [p["name"] for p in people if not p.get("not_in")]
+    # Who is not in the room still has links; who is not in the call has none to speak of.
+    there = [p["name"] for p in people if m.get("before_calls") or not p.get("not_in")]
     pairs = [(a, b) for i, a in enumerate(there) for b in there[i + 1:] if at[a] != at[b]]
     out = []
     if m.get("before_calls"):
@@ -436,7 +437,7 @@ def svg(m: Dict[str, Any], title: str = "") -> str:
             continue
         anchor = "middle" if abs(side) < 0.3 else "start" if side > 0 else "end"
         up = -14 if math.sin(t) < -0.9 else 14 if math.sin(t) > 0.9 else 0
-        second = p["not_in"] if p.get("not_in") else p["system"] + (f", machine {p['machine'] + 1}" if len(groups) > 1 else "")
+        second = p["system"] + (f", {p['not_in']}" if p.get("not_in") else f", machine {p['machine'] + 1}" if len(groups) > 1 else "")
         o.append(f'<text class="who" x="{lx:.1f}" y="{ly + up:.1f}" text-anchor="{anchor}">{e(p["label"])}</text>'
                  f'<text class="sub" x="{lx:.1f}" y="{ly + up + 16:.1f}" text-anchor="{anchor}">{e(second)}</text>')
     if big and len(groups) > 1:
