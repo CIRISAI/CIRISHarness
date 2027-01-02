@@ -5,6 +5,10 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- **The run's mailbox reads the newest message, not the one with the highest id.** GitHub's artifact ids do not rise with
+  time, so a key written more than once could be read as its first message until the run ended. Messages are ordered by
+  when the service made them, then by the sender's own number. A call across runners stopped at its first member on
+  another machine for this reason, though that member's node had the room in seven seconds.
 - **A call's report a person can read, with a picture of the mesh** ([docs/server.md](docs/server.md), "What a call looked
   like"). Who was linked to whom, directly or through another node, and what each link carried, as sentences, a picture
   whose lines are as thick as the traffic, and a table: `report.html`, `.svg`, `report.md` and `mesh.json`, from

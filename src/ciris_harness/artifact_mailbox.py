@@ -454,6 +454,15 @@ def unpack(data: bytes, name: str = "") -> dict:
     return msg
 
 
+def written(a: dict) -> tuple:
+    """What orders the listed messages: when the service made each one, then its sender's own number (a sender writes
+    one message at a time). Never the artifact's id: GitHub's ids do not rise with time. Of 181 pairs of artifacts one
+    after the other in one run, 52 gave the later one the lower id (2027-01-02), and a reader that took the highest id
+    for the newest read a key's first message for ten minutes."""
+    number = a["name"].rsplit(".", 2)[-2:-1]
+    return (str(a.get("created_at") or "").rstrip("Z"), int(number[0]) if number and number[0].isdigit() else 0, a["id"])
+
+
 # ─── the mailbox ─────────────────────────────────────────────────────────────
 
 class ArtifactMailbox:
@@ -481,7 +490,7 @@ class ArtifactMailbox:
         self._interval = poll_s
         self._seen: set = set()
         self._docs: dict[str, dict] = {}            # artifact name -> message (an artifact never changes)
-        self._mine: dict[str, tuple[int, dict]] = {}  # key -> (artifact id, doc): this place's own last write
+        self._mine: dict[str, tuple[str, dict]] = {}  # key -> (artifact name, doc): this place's own last write
         self._failing: dict = {}                    # "list" / "body" -> when that kind of read began to fail
         self._lock = threading.RLock()
 
@@ -504,7 +513,8 @@ class ArtifactMailbox:
                 self.seq += 1
                 data = pack({"key": key, "doc": doc, "from": self.sender, "seq": self.seq, "t": time.time()})
                 try:
-                    aid = self.r.upload(self._name(key), data, deadline)
+                    name = self._name(key)
+                    self.r.upload(name, data, deadline)
                     break
                 except MailboxError as e:
                     # a name already taken (a write whose answer was lost, then sent again): the next number
@@ -512,7 +522,7 @@ class ArtifactMailbox:
                         continue
                     raise MailboxError(f"the mailbox (the run's artifacts) cannot be written: {e}", e.status) from None
             self.written += 1
-            self._mine[key] = (aid, doc)
+            self._mine[key] = (name, doc)
             self._interval = self.poll_s             # mail is moving: an answer is likely, so read soon
 
     # ── reading ─────────────────────────────────────────────────────────────
@@ -542,11 +552,18 @@ class ArtifactMailbox:
         if e.status in (401, 403, 404) or self.now() - since >= self.patience_s:
             raise MailboxError(f"the mailbox (the run's artifacts) cannot be read: {e}", e.status) from None
 
-    def _newest(self, key: str, deadline: float) -> Optional[tuple[int, dict]]:
-        """(artifact id, doc) of the newest message for `key` that another sender wrote, fetched when not yet held."""
+    def _own(self, key: str) -> Optional[tuple[tuple, dict]]:
+        """(order, doc) of this place's own last write. One the listing does not hold yet is newer than all it holds."""
+        if key not in self._mine:
+            return None
+        name, doc = self._mine[key]
+        return next((written(a) for a in self._listing if a["name"] == name), ("~",)), doc
+
+    def _newest(self, key: str, deadline: float) -> Optional[tuple[tuple, dict]]:
+        """(order, doc) of the newest message for `key` that another sender wrote, fetched when not yet held."""
         tail = "." + key_hash(key)
         own = f"{self.head}{self.sender}."
-        for a in sorted((a for a in self._listing if a["name"].endswith(tail)), key=lambda a: -a["id"]):
+        for a in sorted((a for a in self._listing if a["name"].endswith(tail)), key=written, reverse=True):
             if a["name"].startswith(own):
                 continue                             # its own writes are in memory
             msg = self._docs.get(a["name"])
@@ -565,7 +582,7 @@ class ArtifactMailbox:
                 self._docs[a["name"]] = msg
                 self.fetched += 1
             if msg["key"] == key:                    # (the hash is 48 bits: another key may share it)
-                return a["id"], msg["doc"]
+                return written(a), msg["doc"]
         return None
 
     def get(self, key: str, timeout: float = 0.0) -> Optional[dict]:
@@ -573,7 +590,7 @@ class ArtifactMailbox:
         while True:
             with self._lock:
                 self._refresh(end)
-                best = max((x for x in (self._newest(key, end), self._mine.get(key)) if x is not None),
+                best = max((x for x in (self._newest(key, end), self._own(key)) if x is not None),
                            key=lambda x: x[0], default=None)
                 due = self._interval - (self.now() - (self._listed_at if self._listed_at is not None else self.now()))
             if best is not None:

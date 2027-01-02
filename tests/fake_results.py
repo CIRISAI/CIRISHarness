@@ -11,6 +11,8 @@ int64 as a string, and the refusals:
     any call, a token that is not one      401, an empty body
     the body, PUT / GET                    201 / 200 with content-type application/zip
     a deleted artifact                     no longer listed, at once
+    the artifacts' ids                     do NOT rise with time: of 181 pairs one after the other in one run, 52
+                                           gave the later one the lower id (2027-01-02). Here every later one is lower
 
 It is handed to `artifact_mailbox.Results` as its `opener`, so no test opens a socket.
 
@@ -79,9 +81,11 @@ class FakeResults:
         self.run = run
         self.arts: dict = {}          # name -> {job, id, data, finalized, expires_at}
         self.next_id = 7000
+        self.made = 0                 # how many were finalized: the seconds of `created_at`
         self.seen: list = []          # (what, job backend id, request body or None), in order
         self.faults: list = []        # [what, status, headers, body, times]
         self.lock = threading.Lock()
+        self.one_second = False       # a test sets it: everything is made within one second
 
     # ── what a test arranges ────────────────────────────────────────────────
 
@@ -166,13 +170,15 @@ class FakeResults:
             if a is None or a["data"] is None:
                 self._refuse(url, 404, {"code": "not_found", "msg": "artifact not found"})
             assert body["size"] == str(len(a["data"])) and body["hash"].startswith("sha256:")
-            self.next_id += 1
-            a.update(finalized=True, id=self.next_id)
+            self.next_id -= 1
+            at = f"2026-12-13T16:{self.made // 60 % 60:02d}:{self.made % 60:02d}Z"
+            self.made += 0 if self.one_second else 1
+            a.update(finalized=True, id=self.next_id, created_at=at)
             return Response(200, json.dumps({"ok": True, "artifact_id": str(self.next_id)}).encode())
         if method == "ListArtifacts":
             rows = [{"workflow_run_backend_id": self.run, "workflow_job_run_backend_id": a["job"],
                      "database_id": str(a["id"]), "name": n, "size": str(len(a["data"])),
-                     "created_at": "2026-12-13T16:00:00Z",
+                     "created_at": a["created_at"],
                      "digest": "sha256:" + hashlib.sha256(a["data"]).hexdigest()}
                     for n, a in self.arts.items() if a["finalized"]]
             return Response(200, json.dumps({"artifacts": rows}).encode())
