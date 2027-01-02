@@ -198,6 +198,7 @@ is in the list.
 | `roll_further_key` | yes | A mesh with a person's second device, rolled from an older build. Needs `CIRIS_HARNESS_ROLL_TO`. |
 | `all` | | One pair of people through claim, contact, chat, file, call and traces. |
 | `accord_drill_device` | | A drill signed on a holder's own device is taken, shows in every node's history, and a replay or a wrong signature is refused by name. |
+| `holders_halt_and_resume` | | One holder halts every assistant: in force on every node, messages go on. Two of three holders, at two nodes, confirm it; a node restarts in between; two of three end it everywhere. |
 | `accord_later_root` | | A later trust root: proposed and signed by two holders on one node, in force there, and handed to nobody (it travels by release). |
 | `adc_count` | | Every node's device-list counters, as they stand, with how the read went. |
 | `add_device_after_restart` | | A device joins by the code after its node was restarted. |
