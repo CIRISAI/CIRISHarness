@@ -52,7 +52,7 @@ jobs:
               assert re.fullmatch(r"[a-z0-9-]+", r["name"]), r["name"]
               assert r.setdefault("scenario", "call_scale") in ("call_scale", "call_classroom", "call_livestream", "room_seats"), r["scenario"]
               for k, v in r["env"].items():
-                  assert re.fullmatch(r"(HARNESS|CIRIS_TEST)_[A-Z0-9_]+", k), k
+                  assert re.fullmatch(r"(HARNESS|CIRIS_TEST)_[A-Z0-9_]+|RUST_MIN_STACK", k), k
                   assert re.fullmatch(r"[A-Za-z0-9:,._-]*", v), v
           print("runs=" + json.dumps([{"name": r["name"], "scenario": r["scenario"], "env": json.dumps(r["env"])} for r in doc["runs"]]))
           print(f"repo={s['repo']}\nref={s['ref']}\nfeatures={s['features']}")

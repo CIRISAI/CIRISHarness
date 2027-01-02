@@ -1,5 +1,5 @@
 {
-  "$comment": "CIRISServer#1121: how long a room takes to seat its next member with the whole of the server's cure for slow rooms (a newcomer gets how everybody came in, with their own yes). This server also takes a newer Edge (103d6655) than the two rounds before. The room of sixteen is seated as in the first round (22061b4cf), so that the two tables compare; each seat says when the members had it and when the newcomer did. 8:audio twice is a first and a second call of eight.",
+  "$comment": "CIRISServer#1121, how much room the cure leaves: reading mail takes more stack than it did. Every node has 2 MiB for each thread as shipped; here a room of eight is seated with half and with a quarter of that, on the program of the round before (the same commit, so its build is kept).",
   "server": {
     "repo": "CIRISAI/CIRISServer",
     "ref": "8a4d4eff83a143629cc0d805143dbdf59d9d1937",
@@ -7,22 +7,21 @@
   },
   "runs": [
     {
-      "name": "room-of-16",
+      "name": "stack-1024-kib",
       "scenario": "room_seats",
       "env": {
-        "HARNESS_LET_IN_PEOPLE": "16",
+        "HARNESS_LET_IN_PEOPLE": "8",
         "HARNESS_SEAT_BOUND": "60",
-        "CIRIS_TEST_LOG_EVERY_LINE": "1"
+        "RUST_MIN_STACK": "1048576"
       }
     },
     {
-      "name": "calls-of-8",
-      "scenario": "call_scale",
+      "name": "stack-512-kib",
+      "scenario": "room_seats",
       "env": {
-        "HARNESS_SCALE_CELLS": "8:audio,8:audio",
-        "HARNESS_SCALE_SECS": "20",
-        "HARNESS_SCALE_PACED": "1",
-        "HARNESS_SCALE_SETTLE": "90"
+        "HARNESS_LET_IN_PEOPLE": "8",
+        "HARNESS_SEAT_BOUND": "60",
+        "RUST_MIN_STACK": "524288"
       }
     }
   ]
