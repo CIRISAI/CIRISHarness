@@ -91,7 +91,7 @@ def test_a_step_without_the_credential_is_told_which_variable_is_missing(svc):
 def test_a_write_is_create_then_the_body_then_finalize_with_the_proto_s_own_names(svc):
     r = svc.results("job-a")
     aid = r.upload("harness-mail-x.a.1.h", b"zipbytes")
-    assert [w for w, _j, _b in svc.seen] == ["CreateArtifact", "PUT", "FinalizeArtifact"] and aid == 7001
+    assert [w for w, _j, _b in svc.seen] == ["CreateArtifact", "PUT", "FinalizeArtifact"] and aid == 6999
     create, final = svc.bodies("CreateArtifact")[0], svc.bodies("FinalizeArtifact")[0]
     assert set(create) == {"workflow_run_backend_id", "workflow_job_run_backend_id", "name", "expires_at", "version"}
     assert (create["workflow_run_backend_id"], create["workflow_job_run_backend_id"]) == ("run-backend-1", "job-a")
@@ -105,7 +105,7 @@ def test_a_read_lists_every_job_s_artifacts_and_fetches_with_the_writer_s_ids(sv
     svc.results("job-a").upload("one", b"A")
     b = svc.results("job-b")
     rows = b.list()
-    assert rows == [{"name": "one", "id": 7001, "size": 1, "created_at": "2026-12-13T16:00:00Z",
+    assert rows == [{"name": "one", "id": 6999, "size": 1, "created_at": "2026-12-13T16:00:00Z",
                      "run": "run-backend-1", "job": "job-a"}]
     assert b.download(rows[0]) == b"A"
     assert svc.bodies("GetSignedArtifactURL")[0]["workflow_job_run_backend_id"] == "job-a", "the writer's job, not b's"
@@ -338,6 +338,23 @@ def test_the_newest_message_of_a_key_wins_whoever_wrote_it(svc):
     a.put("k", {"v": 3})
     assert a.get("k") == {"v": 3} and b.get("k", 1) == {"v": 3}
     assert c.get("other") is None
+
+
+def test_a_later_message_wins_though_github_gave_it_a_lower_id(svc):
+    a, b = (svc.mailbox(x, poll_s=0, idle_poll_s=0) for x in "ab")
+    a.put("room/1", {"counts": {}})
+    a.put("room/1", {"counts": {"p02": 3}})
+    first, second = sorted(svc.arts.values(), key=lambda x: x["created_at"])
+    assert second["id"] < first["id"], "the service's ids fall here, as they do on GitHub about one time in four"
+    assert b.get("room/1") == {"counts": {"p02": 3}}
+
+
+def test_one_sender_s_messages_of_one_second_are_told_apart_by_its_own_numbers(svc):
+    svc.one_second = True
+    a, b = (svc.mailbox(x, poll_s=0, idle_poll_s=0) for x in "ab")
+    for i in range(12):
+        a.put("k", {"v": i})
+    assert b.get("k") == {"v": 11}
 
 
 def test_a_reader_fetches_only_the_newest_message_of_the_key_it_wants_and_only_once(svc):

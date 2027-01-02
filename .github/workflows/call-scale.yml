@@ -16,7 +16,8 @@ name: call scale
 on:
   push:
     branches: ["measure/**"]
-    paths: ["measure/call-scale.json", ".github/workflows/call-scale.yml", "src/ciris_harness/server/**"]
+    # The plan alone starts a run: a branch that measures something else should not rerun it with every change of code.
+    paths: ["measure/call-scale.json"]
 
 permissions:
   contents: read
@@ -159,6 +160,8 @@ jobs:
           grep -E "^(SETUP|IDLE|SCALE|TARGET) " "$RUNNER_TEMP/scale.log" > "out/$NAME.jsonl" || true
           { echo "### $NAME"; echo; grep -E "^\|" "$RUNNER_TEMP/scale.log" || echo "no table: the run did not finish"; echo; grep -E "^TARGET " "$RUNNER_TEMP/scale.log" | sed 's/^/`/; s/$/`/' || true; echo; nproc | sed 's/^/cores: /'; } >> "$GITHUB_STEP_SUMMARY"
           cp "$RUNNER_TEMP/scale/report.json" "out/$NAME.report.json" 2>/dev/null || true
+          # What each call looked like: sentences and a picture of the mesh (report/report.html in the artifact).
+          cp -r "$RUNNER_TEMP/scale/report" out/report 2>/dev/null && cat out/report/report.md >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

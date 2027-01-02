@@ -5,6 +5,24 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- **The run's mailbox reads the newest message, not the one with the highest id.** GitHub's artifact ids do not rise with
+  time, so a key written more than once could be read as its first message until the run ended. Messages are ordered by
+  when the service made them, then by the sender's own number. A call across runners stopped at its first member on
+  another machine for this reason, though that member's node had the room in seven seconds.
+- **A call's report a person can read, with a picture of the mesh** ([docs/server.md](docs/server.md), "What a call looked
+  like"). Who was linked to whom, directly or through another node, and what each link carried, as sentences, a picture
+  whose lines are as thick as the traffic, and a table: `report.html`, `.svg`, `report.md` and `mesh.json`, from
+  `call_scale` and its shapes and from `call_parts_merge --report`. Both measuring workflows put it in the run's summary.
+- **`call_part`: one call measured on several machines and systems** (#117; [docs/server.md](docs/server.md), "A call
+  measured on several machines"). One machine measures a call of about eight people honestly. `call_part` runs a share
+  of the people on each machine (`HARNESS_PARTS=6,4,4`, `HARNESS_PART`), and the shares are one room and one call: the
+  parts meet on the production mesh (`HARNESS_PARTS_REACH=canonical`) or on a meeting point of the run's own
+  (`HARNESS_PARTS_BOOTSTRAP`), and talk through the run's mailbox. Part 0 holds the founder and plans each call's
+  presses and media by the time of day. Linux, macOS and Windows: a node is stopped and its CPU time is read on each.
+  `ciris-harness server call_parts_merge --records DIR` prints what `call_scale` prints over every part's records.
+  `.github/workflows/call-parts.yml` runs it from `measure/call-parts.json`: a job per part on the runner it names
+  (Linux x64, Linux ARM, Windows), the clips encoded once for all of them, a released server from the package index or
+  a commit built once per system, and a merge.
 - **`call_classroom` and `call_livestream`: two shapes of a call, each measured against its design target** (#117;
   [docs/server.md](docs/server.md)). A teacher sees fifty students; a hundred people watch one phone through one ordinary
   member of the room who passes it on. Each scenario runs a ladder of its shape up to the target or to what a call
