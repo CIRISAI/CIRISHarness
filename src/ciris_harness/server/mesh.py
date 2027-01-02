@@ -646,7 +646,11 @@ class Mesh:
                 self.proxies.setdefault(name, []).append(px)
                 via.append(px.address)
             upstream, extra = via, []
-        n = Node(name=name, binary=self.binary, home=self.work / name / "home", port=self._port(),
+        # One node on another version, in any scenario: HARNESS_BIN_ALICE=/path/to/ciris-server.
+        other = os.environ.get("HARNESS_BIN_" + re.sub(r"[^A-Z0-9]", "_", name.upper()))
+        if other and not Path(other).is_file():
+            raise MeshError(f"the program named for {name} is not a file: {other}")
+        n = Node(name=name, binary=Path(other).resolve() if other else self.binary, home=self.work / name / "home", port=self._port(),
                  log_path=self.work / name / "node.log", canonical=canonical,
                  dial=list(dict.fromkeys(upstream + extra)), env={"RUST_LOG": self.rust_log},
                  fold=fold, fold_python=self.fold_python, hidden=hidden,

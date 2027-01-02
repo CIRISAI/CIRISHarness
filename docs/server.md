@@ -246,6 +246,14 @@ is in the list.
 | `leave_room3` | | room of three by codes; B leaves: 200 at once, gone from B's list, community.left; A and C read two members and B's key off the roster; A's next message is under a new epoch; A invites B again: a new invitation, no room until B accepts; B is back under a new key |
 | `leave_seating` | | A invites B; B accepts and leaves at once while the seat is confirmed: 200, never community.seating; A ends with B not seated; invited again, B comes back |
 | `leave_self_room` | | a leave of the person's own notes room answers 200 own_notes and changes nothing |
+| `private_person`, `private_person_hub` | | somebody who answered "only people I add" is added by their code, sees the request and says yes; a stranger on the same hub learns nothing of whose device that is |
+| `private_group`, `private_group_hub` | | a group of three private people, two of them strangers to each other |
+| `code_tells`, `erase_tells` | | what somebody learns from a private person's code before the yes, and what the end of an ownership tells (CIRISServer#1188) |
+| `lost_two_agree`, `lost_alone`, `lost_first`, `lost_objects`, `lost_off_all_day`, `lost_call` | | a lost device is taken off by the person's others: two of three at once, one alone after a day, the first device, an objection, a device that was off meanwhile, one in a call. All but the first and the last need `HARNESS_FAKETIME` |
+| `removed_device`, `removed_by_two`, `lost_but_on` | | who reads what is written after a device was removed, and whether others can still join the group |
+| `come_and_go` | | four people with voice and picture, and somebody leaves and comes back every half minute: does everybody hear everybody (CIRISEdge#1306) |
+| `mixed_pair` | | two people on two versions (`HARNESS_BIN_ALICE`, `HARNESS_BIN_BOB`, `HARNESS_BIN_CANONICAL`): contact, direct link, messages, files, a call (CIRISEdge#1307) |
+| `route_sweep` | | every readable route of a node with a group, files and contacts, asked as its owner (`HARNESS_ROUTES`: the server's `routes.tsv`): which one answers with an error of the store |
 | `members_decide` | | a room of three: a member reports a message and everybody is asked, a vote can be changed, a moderator's word settles it; two members lift what the moderator held back (CIRISServer#665, #873) |
 | `moderator_removes` | | a room of three with two moderators: one removes a message for everybody, its author appeals, who removed it can't decide that, and the other brings it back (CIRISServer#910, #1183) |
 | `group_elects` | | a room of three: its moderator stops and stays a member, everybody is asked to vote, second choices decide, the winner says yes and the room goes on; the two others take the duty back (CIRISServer#1183) |

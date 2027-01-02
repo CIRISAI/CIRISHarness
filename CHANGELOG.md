@@ -13,6 +13,10 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   holders confirm a halt and end it on a throwaway trust root (`holders_halt_and_resume`; it needs
   `CIRIS_HARNESS_CEREMONY_TOOL`). Each ends as an error where what it is about did not work before. None is in the full
   list yet.
+- **Scenarios that ran on one machine until now**: a private person and a private group, a lost device (six ways), a removed
+  one, people who come and go in a call of four, two versions at once (`mixed_pair`), every readable route (`route_sweep`),
+  and what a code and an erased device tell others. `store_rows.py` reads a node's statements from either store.
+- `HARNESS_BIN_<NODE>` runs one node of any scenario on another version (`HARNESS_BIN_BOB=/path/to/ciris-server`).
 
 ## 0.15.0 (2026-12-28)
 
