@@ -345,6 +345,10 @@ ciris-harness server call_parts_merge --records DIR
   what could be decoded and what froze do not depend on the clocks.
 - **The clips are the same files on every part**: a picture is checked against its sender's clip, and two ffmpegs
   do not encode alike. Make them once (`av_clip.make`) and hand them to every part in `HARNESS_SCALE_CLIPS`.
+- **Direct, or through another node.** The canonical introduces the nodes; the media is meant to go direct. Each row
+  has `links`: every node's legs by where the other end is (`same_machine`, `other_machine`) and whether the leg is
+  direct (`call/numbers` says `Neighbour`) or goes `through_another` node, with the kbit/s each kind carried. The
+  table's last column is the direct legs between machines, of all the legs between machines.
 - **What a node cost** is read on Linux, macOS and Windows (a process's CPU time); the busiest thread and the
   machine's own load are Linux's.
 

@@ -190,12 +190,12 @@ def stage_part_hello(ctx: Ctx) -> None:
     box, sizes = ctx.values["part_box"], ctx.values["part_sizes"]
     mine = {}
     for n in ctx.mesh.people:
-        n.node_code()
+        node = n.node_code().get("key_id")
         n.api("POST", "/v1/federation/announce", {})
         code = (n.api("GET", "/v1/self/contact-code")[1] or {}).get("code")
         if not code:
             raise MeshError(f"{n.name} has no contact code")
-        mine[n.name] = {"person": n.person, "code": code}
+        mine[n.name] = {"person": n.person, "code": code, "node": node}
     box.put(f"hello/{PART}", {"part": PART, "system": f"{platform.system()} {platform.machine()}", "members": mine})
     t0 = time.monotonic()
     hellos = box.wait_all([f"hello/{i}" for i in range(len(sizes))], WAIT_S, "the other parts' hello")
@@ -476,6 +476,7 @@ def local_call(ctx: Ctx, index: int, plan: cs.Plan, doc: Dict[str, Any], sleep: 
         if host0 and host1:
             rec["host_cpu_pct"] = round(100 * (1 - (host1[1] - host0[1]) / max(1, host1[0] - host0[0])), 1)
         rec["numbers"] = None if numbers.absent else numbers.rows
+        rec["where"] = {m["node"]: [name, m["part"]] for name, m in ctx.values["part_members"].items() if m.get("node")}
         rec["not_in"], rec["died"] = [], {}
         for _, n in mine:
             if (work / f"{n.name}.json").exists():
@@ -587,6 +588,8 @@ def merge(records: Path) -> List[Dict[str, Any]]:
         cs.role_figures(row, plan, names, [cores.get(name) for name in names], cs.by_node_of(numbers))
         if numbers:
             row["numbers"] = cs.numbers_of(numbers)
+            where = {k: v for p in parts for k, v in (p.get("where") or {}).items()}
+            row["links"] = links_of(numbers, where)
         row.update(cs._cores([cores.get(name) for name in names]))
         hosts = [p["host_cpu_pct"] for p in parts if p.get("host_cpu_pct") is not None]
         row["host_cpu_pct_most"] = max(hosts, default=None)
@@ -605,9 +608,41 @@ def merge(records: Path) -> List[Dict[str, Any]]:
     return rows
 
 
+DIRECT = "Neighbour"            # what `call/numbers` calls a leg whose other end is this node's own neighbour
+
+
+def links_of(numbers: Dict[str, List[Any]], where: Dict[str, List[Any]]) -> Dict[str, Any]:
+    """Each node's legs at its last sample, by where the other end is (this machine, another machine, or a node no
+    part named) and by whether the leg is direct or goes through another node. With what each kind carried. The
+    point of a mesh on the production mesh: the canonical introduces the nodes, and the media goes direct."""
+    part_of = {name: part for name, part in where.values()}
+    out: Dict[str, Dict[str, float]] = {}
+    for name, got in numbers.items():
+        if not got:
+            continue
+        for leg in (got[-1][1] or {}).get("legs") or []:
+            other = where.get(str(leg.get("member")))
+            if other is None:
+                place = "unknown"
+            else:
+                place = "same_machine" if other[1] == part_of.get(name) else "other_machine"
+            kind = "direct" if str(leg.get("path")) == DIRECT else "through_another"
+            slot = out.setdefault(place, {"direct": 0, "through_another": 0, "direct_kbps": 0.0, "through_another_kbps": 0.0})
+            slot[kind] += 1
+            slot[kind + "_kbps"] = round(slot[kind + "_kbps"] + (leg.get("send_bps") or 0) / 1000, 1)
+    return out
+
+
+def _direct(r: Dict[str, Any]) -> str:
+    """`5/6`: the legs between machines that are direct, of all the legs between machines."""
+    far = (r.get("links") or {}).get("other_machine")
+    return "-" if not far else f"{far['direct']}/{far['direct'] + far['through_another']}"
+
+
 def table(rows: List[Dict[str, Any]]) -> str:
     out = ["| cell | people | senders | everybody connected s | not let in | video arrived | decodable | frozen | "
-           "late | p50/p95 ms | audio arrived | cores/node | busiest machine |", "|" + "---|" * 13]
+           "late | p50/p95 ms | audio arrived | cores/node | busiest machine | direct between machines |",
+           "|" + "---|" * 14]
     for r in rows:
         v, a = r.get("video") or {}, r.get("audio") or {}
         g = lambda k: v.get(k, "-")  # noqa: E731
@@ -616,7 +651,7 @@ def table(rows: List[Dict[str, Any]]) -> str:
         out.append(f"| {r['cell']} | {r['people']} | {r['senders']} | {r.get('everybody_connected_s')} | "
                    f"{len(r.get('not_in') or [])} | {g('arrived_pct')} | {g('decodable_pct')} | {g('frozen_pct')} | "
                    f"{m.get('late_pct')} | {m.get('p50_ms')}/{m.get('p95_ms')} | {a.get('arrived_pct')} | {cores} | "
-                   f"{r.get('host_cpu_pct_most')} |")
+                   f"{r.get('host_cpu_pct_most')} | {_direct(r)} |")
     return "\n".join(out)
 
 

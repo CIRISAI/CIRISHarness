@@ -155,6 +155,22 @@ def test_the_parts_records_are_merged_into_one_row_and_a_member_without_a_record
     said = capsys.readouterr().out
     assert '"systems": {"0": "Linux x86_64", "1": "Windows AMD64"}' in said and '"room_people": 4' in said
     assert "| 4:thumb:1 | 4 | 1 | None | 1 |" in said
+    assert said.splitlines()[-1].endswith("| - |") or "| - |" in said       # no node's numbers: nothing said of links
+
+
+def test_a_leg_is_direct_or_through_another_node_on_this_machine_or_on_another():
+    where = {"k0": ["p00", 0], "k1": ["p01", 0], "k2": ["p02", 1]}
+    leg = lambda member, path, bps: {"member": member, "path": path, "send_bps": bps}  # noqa: E731
+    numbers = {"p00": [[1.0, {"legs": []}],
+                       [2.0, {"legs": [leg("k1", "Neighbour", 64000), leg("k2", "Forwarded { hops: 2 }", 300000)]}]],
+               "p02": [[2.0, {"legs": [leg("k0", "Neighbour", 100000), leg("k1", "Neighbour", 50000),
+                                       leg("somebody", "Neighbour", 0)]}]],
+               "p01": []}
+    got = cp.links_of(numbers, where)
+    assert got["same_machine"] == {"direct": 1, "through_another": 0, "direct_kbps": 64.0, "through_another_kbps": 0.0}
+    assert got["other_machine"] == {"direct": 2, "through_another": 1, "direct_kbps": 150.0, "through_another_kbps": 300.0}
+    assert got["unknown"]["direct"] == 1                                    # a leg to a node no part named is said so
+    assert cp._direct({"links": got}) == "2/3" and cp._direct({}) == "-"
 
 
 def test_a_merge_with_no_records_says_where_a_part_writes_them(tmp_path):
