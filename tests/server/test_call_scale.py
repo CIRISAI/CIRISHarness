@@ -140,3 +140,9 @@ def test_a_join_says_whether_it_relays_only_where_the_plan_does(monkeypatch):
     monkeypatch.setattr(sc, "VIDEO_PEOPLE", 0)
     assert sc.join_body(True, False) == {"video": True, "relay": False}
     assert sc.join_body(True, None) == {"video": True}
+
+
+def test_a_member_who_was_never_let_in_is_told_from_a_client_that_broke():
+    refused = "MeshError: websocket /v1/chat/r/call/frames: HTTP/1.1 409 Conflict b'{\"reason_id\":\"call.not_joined\"}'"
+    assert sc.not_let_in(refused)
+    assert not sc.not_let_in("ConnectionResetError: [Errno 104] Connection reset by peer")

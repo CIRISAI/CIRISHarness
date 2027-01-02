@@ -364,6 +364,11 @@ def uplink_sent(count: int, dev: str = "lo") -> Dict[str, Any]:
     return uplink_parse(got.stdout, count)
 
 
+def not_let_in(said: str) -> bool:
+    """A member's client that ended because its node is in no call (`call.not_joined` on the media socket)."""
+    return "call.not_joined" in said
+
+
 def join_body(video: bool, relay: Optional[bool] = None) -> Dict[str, Any]:
     return {"video": video, **({"video_people": VIDEO_PEOPLE} if VIDEO_PEOPLE else {}),
             **({} if relay is None else {"relay": relay})}
@@ -570,13 +575,26 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], plan: Plan, clips: Path, la
                 p.wait(timeout=30)
             except subprocess.TimeoutExpired:
                 p.kill()
-        recs = {}
+        recs, not_in = {}, []
         for n in nodes:
             f = work / f"{n.name}.json"
-            if not f.exists():
-                row["error"] = f"{n.name}'s client died: {(work / f'{n.name}.err').read_text()[-300:]}"
+            if f.exists():
+                recs[n.name] = json.loads(f.read_text())
+                continue
+            said = (work / f"{n.name}.err").read_text()[-300:]
+            if not not_let_in(said):
+                row["error"] = f"{n.name}'s client died: {said}"
                 return row
-            recs[n.name] = json.loads(f.read_text())
+            # Its node was never let into the call, so its media socket was refused. The call is measured with
+            # the others: this member sent nothing and saw nothing, and a shape counts it as not reached.
+            not_in.append(n.name)
+            recs[n.name] = {"name": n.name, "sent": [], "got": {}, "events": [], "ended": None, "foreign": 0,
+                            "cpu_s": 0.0, "late_ms": 0.0, "blocked_ms": 0.0, "skipped": 0, "corrupt": 0}
+        if not_in:
+            row["not_in"] = not_in
+        if len(not_in) == len(nodes):
+            row["error"] = "nobody was let into the call"
+            return row
     finally:
         for n in nodes:
             n.api("DELETE", f"/v1/chat/{room}/call")
