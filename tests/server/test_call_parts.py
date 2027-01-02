@@ -88,6 +88,18 @@ def test_the_mailbox_files_a_run_under_its_name_and_a_wait_that_ends_names_the_k
         box.wait_all(["hello/0", "hello/1"], 0.1, "the other parts' hello")
 
 
+def test_a_wait_ends_at_once_when_another_part_ended(tmp_path):
+    mine, other = cp.Box(DirRendezvous(tmp_path), "scale", parts=3, me=0), cp.Box(DirRendezvous(tmp_path), "scale", parts=3, me=2)
+    other.gone()
+    with pytest.raises(MeshError, match="part 2 ended before"):
+        mine.wait("room", 600, "the room", every=0.05)
+    with pytest.raises(MeshError, match="part 2 ended before"):
+        mine.wait_all(["hello/1", "hello/2"], 600, "the other parts' hello")
+    mine.gone()
+    other.put("room", {"room": "r"})
+    assert other.wait("room", 1, "the room") == {"room": "r"}          # what came is taken, whoever ended since
+
+
 class FakeNode:
     def __init__(self, name, count=0, invited=False, pending=()):
         self.name, self.count, self.invited, self.pending, self.calls = name, count, invited, list(pending), []

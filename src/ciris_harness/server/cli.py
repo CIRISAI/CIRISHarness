@@ -63,6 +63,12 @@ def _fold_python(args: argparse.Namespace) -> tuple[str, str]:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    for stream in (sys.stdout, sys.stderr):
+        # A Windows console's own encoding has no box-drawing line, and the verdict is printed under one.
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        except (AttributeError, ValueError, OSError):
+            pass
     if argv and argv[0] == "peer":
         # A field peer: one kept node a real device can add (peer.py).
         from ciris_harness.server.peer import main as peer_main

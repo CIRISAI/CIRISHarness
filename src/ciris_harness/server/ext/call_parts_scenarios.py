@@ -117,10 +117,23 @@ def reach_of(reach: str, bootstrap: str, env: Dict[str, str]) -> Tuple[bool, Lis
 
 
 class Box:
-    """The run's mailbox, with this run's name before every key."""
+    """The run's mailbox, with this run's name before every key. A part that ends says so (`gone/<part>`), and a
+    wait that another part's ending makes pointless ends at once, naming that part."""
 
-    def __init__(self, rv: Any, run: str) -> None:
-        self.rv, self.run = rv, run
+    def __init__(self, rv: Any, run: str, parts: int = 0, me: int = 0) -> None:
+        self.rv, self.run, self.parts, self.me = rv, run, parts, me
+
+    def gone(self) -> None:
+        """Say this part ended. Said at the end of every part, so it is only read by a part that still waits."""
+        try:
+            self.put(f"gone/{self.me}", {"part": self.me})
+        except Exception:  # noqa: BLE001 - a part that cannot say it ended has ended all the same
+            pass
+
+    def others_here(self) -> None:
+        for i in range(self.parts):
+            if i != self.me and self.get(f"gone/{i}") is not None:
+                raise MeshError(f"part {i} ended before this part had what it waited for: its own log says why")
 
     def put(self, key: str, doc: Dict[str, Any]) -> None:
         self.rv.put(f"{self.run}/{key}", doc)
@@ -136,6 +149,7 @@ class Box:
                 return doc
             if time.monotonic() >= end:
                 raise MeshError(f"{what} did not come within {within_s:.0f} s (mailbox key {self.run}/{key})")
+            self.others_here()
             time.sleep(every)
 
     def wait_all(self, keys: List[str], within_s: float, what: str) -> List[Dict[str, Any]]:
@@ -150,6 +164,7 @@ class Box:
                 return [got[k] for k in keys]
             if time.monotonic() >= end:
                 raise MeshError(f"{what}: {[k for k in keys if k not in got]} did not come within {within_s:.0f} s")
+            self.others_here()
             time.sleep(2.0)
 
 
@@ -158,7 +173,10 @@ def open_box() -> Box:
     raw = os.environ.get(ADDRESS_ENV, "")
     if not raw:
         raise MeshError(f"the parts talk through a mailbox, and {ADDRESS_ENV} names none")
-    return Box(mailbox(json.loads(raw), place=f"part{PART}"), RUN)
+    import atexit  # noqa: PLC0415
+    box = Box(mailbox(json.loads(raw), place=f"part{PART}"), RUN, parts=len(layout_of(LAYOUT)), me=PART)
+    atexit.register(box.gone)
+    return box
 
 
 # ── a part comes up ─────────────────────────────────────────────────────────

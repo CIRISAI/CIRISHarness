@@ -190,7 +190,8 @@ jobs:
 
   part:
     needs: [plan, build, clips]
-    if: always() && needs.plan.result == 'success' && needs.clips.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    # `!cancelled()`, never `always()`: a job whose condition says always() is not stopped by cancelling the run.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.clips.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     runs-on: ${{ matrix.part.os }}
     # the wait for the other parts (45) + the mesh (45) + the records
     timeout-minutes: 110
@@ -261,12 +262,13 @@ jobs:
           HARNESS_PARTS_RUN: ${{ needs.plan.outputs.name }}
           HARNESS_RENDEZVOUS: '{"artifacts": "${{ github.run_id }}-${{ github.run_attempt }}"}'
           PYTHONUNBUFFERED: "1"
+          PYTHONUTF8: "1"
         run: |
           set -o pipefail
           export HARNESS_SCALE_CLIPS="$PWD/clips"
           ulimit -n 65536 2>/dev/null || true
           ciris-harness server call_part --binary "$SERVER_BIN" --work "$PWD/work" --mint-key-ids \
-            --ready-wait 600 --arrive-wait 600 2>&1 | tee part.log | grep -E "^(SETUP|═══|report:| \"|\{|\})|part:" | cut -c1-1500
+            --ready-wait 600 --arrive-wait 600 2>&1 | tee part.log | grep -E "^(SETUP|═══|report:| \"|\{|\}|Traceback)|part:|Error" | cut -c1-1500
       - name: Collect this part's records
         if: always()
         env:
@@ -285,6 +287,8 @@ jobs:
               if Path(name).exists():
                   shutil.copy(name, out / Path(name).name)
           # the end of each node's log, for a part that did not get through
+          if Path("part.log").exists():
+              print("\n".join(Path("part.log").read_text(errors="replace").splitlines()[-40:])[:6000])
           for log in Path("work").glob("*/node.log"):
               text = log.read_text(errors="replace").splitlines()[-400:]
               (out / f"{log.parent.name}.node.log").write_text("\n".join(text))
@@ -298,7 +302,7 @@ jobs:
 
   merge:
     needs: [plan, part]
-    if: always() && needs.plan.result == 'success'
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
