@@ -1,67 +1,29 @@
 {
-  "$comment": "What a push to a measure/** branch measures (.github/workflows/call-scale.yml). `server` is the commit built and the cargo features it is built with; each run is one job with its own mesh on one runner: `scenario` is call_scale (the default), call_classroom or call_livestream, and `env` takes HARNESS_ and CIRIS_TEST_ names only. A room of sixteen did not seat its fifteenth member within ten minutes on a runner (2027-01-02), so the shapes stop at twelve people here. A room of twelve beside a call of two already kept a 4-core runner half busy, so HARNESS_SCALE_IDLE is set where the cost of the room itself is wanted, and a cell whose host CPU reads 100 says more about the runner than about the call.",
+  "$comment": "CIRISServer#1121: how long a room takes to seat its next member with the server's cure for slow rooms, measured with the settings of the first round (22061b4cf), so that the two tables compare. 16:audio seats sixteen people; 8:audio twice is a first and a second call of eight.",
   "server": {
     "repo": "CIRISAI/CIRISServer",
-    "ref": "0381a3aa811039cacbbef9f08746d06b9ec0f952",
+    "ref": "a844a9b1efcb9cffd53a932200e52187be91538c",
     "features": "test-anchor"
   },
   "runs": [
     {
-      "name": "classroom",
-      "scenario": "call_classroom",
-      "env": {
-        "HARNESS_SCALE_SECS": "20",
-        "HARNESS_SCALE_PACED": "1",
-        "HARNESS_SCALE_SETTLE": "90",
-        "HARNESS_SCALE_MOST": "12",
-        "HARNESS_SCALE_IDLE": "15"
-      }
-    },
-    {
-      "name": "livestream",
-      "scenario": "call_livestream",
-      "env": {
-        "HARNESS_SCALE_SECS": "20",
-        "HARNESS_SCALE_PACED": "1",
-        "HARNESS_SCALE_SETTLE": "90",
-        "HARNESS_SCALE_MOST": "12"
-      }
-    },
-    {
-      "name": "livestream-phone-line",
-      "scenario": "call_livestream",
-      "env": {
-        "HARNESS_SCALE_SECS": "45",
-        "HARNESS_SCALE_WARM": "30",
-        "HARNESS_SCALE_PACED": "1",
-        "HARNESS_SCALE_SETTLE": "90",
-        "HARNESS_SCALE_MOST": "12",
-        "HARNESS_SCALE_UPLINK_KBIT": "first:1200"
-      }
-    },
-    {
-      "name": "one-sender-narrow-lines",
+      "name": "room-of-16",
       "scenario": "call_scale",
       "env": {
-        "HARNESS_SCALE_SECS": "45",
-        "HARNESS_SCALE_WARM": "30",
+        "HARNESS_SCALE_CELLS": "16:audio",
+        "HARNESS_SCALE_SECS": "20",
         "HARNESS_SCALE_PACED": "1",
-        "HARNESS_SCALE_SETTLE": "90",
-        "HARNESS_SCALE_CELLS": "12:thumb:1,12:thumb:1",
-        "HARNESS_SCALE_CODES": "all",
-        "HARNESS_SCALE_UPLINK_KBIT": "1000"
+        "HARNESS_SCALE_SETTLE": "90"
       }
     },
     {
-      "name": "all-send-every-pair-linked",
+      "name": "calls-of-8",
       "scenario": "call_scale",
       "env": {
+        "HARNESS_SCALE_CELLS": "8:audio,8:audio",
         "HARNESS_SCALE_SECS": "20",
         "HARNESS_SCALE_PACED": "1",
-        "HARNESS_SCALE_SETTLE": "90",
-        "HARNESS_SCALE_CELLS": "8:thumb,8:360p",
-        "HARNESS_SCALE_CODES": "all",
-        "HARNESS_SCALE_IDLE": "15"
+        "HARNESS_SCALE_SETTLE": "90"
       }
     }
   ]
