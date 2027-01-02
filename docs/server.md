@@ -200,6 +200,7 @@ is in the list.
 | `roll_further_key` | yes | A mesh with a person's second device, rolled from an older build. Needs `CIRIS_HARNESS_ROLL_TO`. |
 | `all` | | One pair of people through claim, contact, chat, file, call and traces. |
 | `accord_drill_device` | | A drill signed on a holder's own device is taken, shows in every node's history, and a replay or a wrong signature is refused by name. |
+| `holders_halt_and_resume` | | One holder halts every assistant: in force on every node, messages go on. Two of three holders, at two nodes, confirm it; a node restarts in between; two of three end it everywhere. |
 | `accord_later_root` | | A later trust root: proposed and signed by two holders on one node, in force there, and handed to nobody (it travels by release). |
 | `adc_count` | | Every node's device-list counters, as they stand, with how the read went. |
 | `add_device_after_restart` | | A device joins by the code after its node was restarted. |
@@ -210,6 +211,7 @@ is in the list.
 | `add_device_retry_after_owner_deny` | | After the owner denied it, the same device asks again and is let in. |
 | `add_device_rooms_mailbox_whole` | | After `add_device`: the owner founds rooms, the joined device takes its key in each, and no node's mailbox cut the ids it answers for. |
 | `add_refusals` | | CIRISServer#1072: an invitee's read of the room answers 403 chat.not_a_member; a second add of a seated member answers 409 community.already_member |
+| `block_all_devices` | | a block made on one of a person's devices holds on the other, and its end too (CIRISServer#1112) |
 | `block_peer` | | A and B share a chat of two and, with C, a room of three. A blocks B: the refusal is written, the chat of two is left, the room of three is not. While it stands B's new message, ring, re-invitation, invitation to a new room and contact request do not reach A, and B's message in the room of three does. A unblocks: no room is rejoined; B invites A to a new room and it arrives, A accepts, and B's mes |
 | `both_press_again_077` | | after a call (the opener leaves first), both press call within milliseconds, six rounds: no socket refused after a 200 join, no join naming a call the node left, both in one call, each hears the other on a socket of that call |
 | `c077_accept_while_first_away` | | CIRISServer#1020 point 4: a contact accepted on a second device while the first device is offline |
@@ -217,6 +219,7 @@ is in the list.
 | `c077_remove_contact` | | CIRISServer#956: removing a contact ends its rows and its direct link; adding it again restores both |
 | `c077_remove_on_joined_device` | | CIRISServer#956: a removal signed by a device that joined by code (first device away) ends the contact at the contact within a minute and on the first device; added again on the joined device, all three list each other |
 | `c077_remove_then_readd` | | CIRISServer#956 both ways: removed on the first device, added again on the second, listed again on the first; removed again, back on neither |
+| `config_beside_node` | | `config get` beside a running node answers, or says in plain words why not (CIRISServer#1163) |
 | `connect_blocked` | | Bob blocked Alice: to her the request looks delivered; his owner reads that it came and why it is not shown; nothing of it is in her answers or her log |
 | `connect_caller_leaves` | | Alice's app asks to open a chat and goes away at once; the invitation still arrives under her id; each side's log tells its half; a second press joins |
 | `connect_from_old` | | an honest person on an OLDER server adds somebody on this one: is the invitation proven to be theirs, and how soon; also when their add was lost, and once the receiver adds them. The binary is a script that starts the old program for `bob` (`OLD_NODES`, `OLD_BIN`, `NEW_BIN`, `MIXED_LOG`) |
@@ -225,6 +228,9 @@ is in the list.
 | `connect_key_late` | | Alice asks for Bob before any serve node holds a key of his; the request stays open, says why, and goes by itself once he announced; he accepts |
 | `connect_restart_midway` | | the same, with Alice's node killed while it looks: the same request goes on after the start |
 | `contact_count` | | Every node's device-list counters, as they stand, with how the read went. |
+| `device_given_away` | | a device goes from one member of a private room to another; it gets the room's messages under its new owner (CIRISServer#1167) |
+| `device_signs_stop` | | a device added by code signs its owner's stop (CIRISServer#1171) |
+| `device_writes_alone` | | a person's first device is off and somebody leaves the group: their other device still writes there (CIRISServer#1178) |
 | `first_after_restart` | | the first message after either side's restart, and two sent at once, timed, with what every mesh counter of both nodes moved by (CIRISEdge#1211) |
 | `first_after_restart_far` | | the same with `CIRIS_HARNESS_DELAY_MS` on every hop (set `CIRIS_DIRECT_LINK_FACILITATOR=off`, or the direct path goes round it) |
 | `first_after_restart_full` | | the same when both stores hold `CIRIS_HARNESS_MADE_ROWS` too, as a device in use does |
@@ -242,9 +248,24 @@ is in the list.
 | `leave_room3` | | room of three by codes; B leaves: 200 at once, gone from B's list, community.left; A and C read two members and B's key off the roster; A's next message is under a new epoch; A invites B again: a new invitation, no room until B accepts; B is back under a new key |
 | `leave_seating` | | A invites B; B accepts and leaves at once while the seat is confirmed: 200, never community.seating; A ends with B not seated; invited again, B comes back |
 | `leave_self_room` | | a leave of the person's own notes room answers 200 own_notes and changes nothing |
+| `private_person`, `private_person_hub` | | somebody who answered "only people I add" is added by their code, sees the request and says yes; a stranger on the same hub learns nothing of whose device that is |
+| `private_group`, `private_group_hub` | | a group of three private people, two of them strangers to each other |
+| `code_tells`, `erase_tells` | | what somebody learns from a private person's code before the yes, and what the end of an ownership tells (CIRISServer#1188) |
+| `lost_two_agree`, `lost_alone`, `lost_first`, `lost_objects`, `lost_off_all_day`, `lost_call` | | a lost device is taken off by the person's others: two of three at once, one alone after a day, the first device, an objection, a device that was off meanwhile, one in a call. All but the first and the last need `HARNESS_FAKETIME` |
+| `removed_device`, `removed_by_two`, `lost_but_on` | | who reads what is written after a device was removed, and whether others can still join the group |
+| `removed_device_hub`, `first_is_lost`, `added_from_second` | | the same beside a canonical; the device the person began with is the lost one, and the tablet goes on alone (needs `HARNESS_FAKETIME`); a third device is added from the second one and reads the group |
+| `come_and_go` | | four people with voice and picture, and somebody leaves and comes back every half minute: does everybody hear everybody (CIRISEdge#1306) |
+| `room_seats` | | a private room that grows one person at a time (`HARNESS_LET_IN_PEOPLE`, 8): each one's time until every node reads the room with them, held to `HARNESS_SEAT_BOUND` (30 s) (CIRISServer#1121) |
+| `call_let_in` | | a call that grows one person at a time, then one every second and a half: when each one is in, and the Commits that let them in. Needs `CIRIS_TEST_CALL_PEOPLE` and a program built with `test-anchor` (CIRISEdge#1322) |
+| `mixed_pair` | | two people on two versions (`HARNESS_BIN_ALICE`, `HARNESS_BIN_BOB`, `HARNESS_BIN_CANONICAL`): contact, direct link, messages, files, a call (CIRISEdge#1307) |
+| `route_sweep` | | every readable route of a node with a group, files and contacts, asked as its owner (`HARNESS_ROUTES`: the server's `routes.tsv`): which one answers with an error of the store |
+| `members_decide` | | a room of three: a member reports a message and everybody is asked, a vote can be changed, a moderator's word settles it; two members lift what the moderator held back (CIRISServer#665, #873) |
+| `moderator_removes` | | a room of three with two moderators: one removes a message for everybody, its author appeals, who removed it can't decide that, and the other brings it back (CIRISServer#910, #1183) |
+| `group_elects` | | a room of three: its moderator stops and stays a member, everybody is asked to vote, second choices decide, the winner says yes and the room goes on; the two others take the duty back (CIRISServer#1183) |
 | `messages_through_the_move` | | a message each way every second while a new link moves from the canonical to a direct path; the reader restarts before each round |
 | `registry_all_serve` | | three serve nodes seated under a throwaway trust root; a build registered on any node stands, files included, on all three (CIRISServer#1074; needs `CIRIS_HARNESS_CEREMONY_TOOL`, `CIRIS_BUILD_SIGN_BIN`) |
 | `removed_asks_again` | | after B removed A: what A still lists, that the chat they share works, and what B sees when A asks again (CIRISServer#1098) |
+| `removed_writes_on` | | somebody is removed while their device is off, and writes before it learns of it: nobody is shown that (CIRISServer#1134) |
 | `reset_alone` | | Start over on a node with no link: unclaimed at once and after a restart, and it can be claimed again |
 | `reset_alone_announced` | | the same for a node that had announced itself |
 | `reset_keeps_contacts_elsewhere` | | Round 5 (CIRISServer#1092): Start over of ONE of alice's devices is not alice removing her contacts. After she claims it again as herself, her other device still lists bob, past the 2-minute window in which an end that may be half of a reset is held back, and can still message him. |
@@ -252,7 +273,9 @@ is in the list.
 | `room3_accept_together` | | two people accept into one room within seconds; the second needs the first one's yes, is let in by it, and then all three read each other |
 | `seats_converge` | | what one serve node holds alone (a history put into its store) reaches the other two once all three are seats, nobody pressing anything. `CIRIS_HARNESS_MADE_ROWS`: the rows; `CIRIS_HARNESS_FILL_S`: the bound; with `CIRIS_HARNESS_ROLL_TO` all three are updated on the way |
 | `self_manifest` | | a node started from the installed wheel and one from the binary each check their own files after their start, name their target, claim no pass with nothing registered, and check again on ?refresh=true |
+| `start_over_again` | | a device is started over and claimed again by the same person: their two devices find each other (CIRISServer#1161) |
 | `three_shape` | | Every node's device-list counters, as they stand, with how the read went. |
+| `yes_reaches_all` | | a friend's yes reaches another device than the one that asked, and they are let in (CIRISServer#1176) |
 
 `roll` is a command of its own: it replaces the nodes one at a time, the canonical first, and checks identity, session,
 chat and a call after each.
@@ -289,11 +312,19 @@ says both, and its summary lists every scenario that is not a pass with its firs
 | `pair-codes-only`, `trio-codes-only`, `quad-codes-only` | Two, three or four people whose only link is a contact code. |
 | `scale-codes-only` | As many people as the largest call `call_scale` is asked for, linked by contact codes only. |
 | `scale-classroom`, `scale-livestream` | As many people as the largest step of `call_classroom`'s or `call_livestream`'s ladder, every pair linked by contact codes. |
+| `let-in-codes-only` | As many people as `HARNESS_LET_IN_PEOPLE` says, linked by contact codes only. |
+| `private-codes`, `pgroup-codes`, `tells-codes`, `sweep-codes` | Three people linked by contact codes only. |
+| `private-hub`, `private-hub-erase`, `pgroup-hub` | A canonical and three people who give out no address. |
+| `three-devices`, `three-devices-hub`, `three-devices-hub-14` | Three people and two unclaimed devices that become the first person's; the last two with a canonical. |
 | `pair-plus-device` | Two people and an unclaimed device. |
 | `new-device`, `new-device-hidden-owner` | One person and an unclaimed device; the second also has a canonical and an owner who gives out no address. |
 | `dial-fresh` | An unclaimed device that dials a person's node. |
 | `seat-pair` | A canonical and two people who start late. |
 | `fold-pair`, `fold-pair-via-canonical`, `fold-codes-only` | Pairs in which one or both homes have an AI. |
+| `own-two-devices` | A canonical, one person, and an unclaimed tablet that becomes their second device. |
+| `own-two-people` | The same with a second person. |
+| `own-devices` | The same with two other people. |
+| `four-in-a-room` | A canonical and four people. |
 | `wired-pair-hidden`, `wired-trio-hidden` | A canonical and two or three people, every link a wire. |
 
 A node may set:
@@ -353,6 +384,14 @@ Options are in `ciris-harness server --help`. The rest are environment variables
 | `HARNESS_SCALE_SECS`, `HARNESS_SCALE_WARM`, `HARNESS_SCALE_SETTLE`, `HARNESS_SCALE_IDLE` | `call_scale`: seconds measured in each call (15), before measuring (4), for everybody to be let in (40), and of the same nodes with no call (0). |
 | `HARNESS_SCALE_TOGETHER`, `HARNESS_SCALE_PACED` | `call_scale`: `1` has everyone press call in the same instant; or join one at a time, this many seconds after everyone in the call is connected. |
 | `HARNESS_SCALE_NODES`, `HARNESS_SCALE_ROOM`, `HARNESS_SCALE_QUEUE` | `call_scale`: how many nodes start, how many of them the room begins with, and a file of cells that is read as it grows. |
+| `HARNESS_LET_IN_PEOPLE`, `HARNESS_LET_IN_BOUND`, `HARNESS_SEAT_BOUND` | `room_seats`, `call_let_in`: how many people (8), and the longest one of them may wait for the call (20) and for a seat in the room (30), in seconds. |
+| `HARNESS_BIN_` | `HARNESS_BIN_<NODE>` names the server one node of any scenario runs, such as `HARNESS_BIN_BOB`. |
+| `HARNESS_FAKETIME`, `HARNESS_SHIFT`, `HARNESS_HOURS` | The scenarios of a lost or removed device: the path of `libfaketime.so.1`, without which no day passes; how far the clock is moved (`+25h`); and how many hours a clock that runs on goes (50). |
+| `HARNESS_NO_REMOVE`, `HARNESS_FROM_FIRST`, `HARNESS_TWO` | `1` runs a control: `removed_device` removes nothing; `added_from_second` adds from the first device; `removed_by_two` has no tablet. |
+| `HARNESS_CLASS`, `HARNESS_SHAPING` | `private_person`, `private_group`: the kind of device the people have (`laptop`), and whether they hide their traffic (`off`). |
+| `HARNESS_START_OVER` | `1` has `erase_tells` start over and not erase everything. |
+| `HARNESS_ONCE_WAIT` | `code_tells`: seconds until the request counts as seen (25). |
+| `HARNESS_ROUTES` | `route_sweep`: the server's `routes.tsv`. |
 
 ## A peer for a real device
 

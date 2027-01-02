@@ -1,19 +1,18 @@
 {
-  "$comment": "CIRISServer#1121: how long a room takes to seat its next member with the server's cure for slow rooms, measured with the settings of the first round (22061b4cf), so that the two tables compare. 16:audio seats sixteen people; 8:audio twice is a first and a second call of eight.",
+  "$comment": "CIRISServer#1121: how long a room takes to seat its next member with the server's cure for slow rooms. The room of sixteen is seated as in the first round (22061b4cf), so that the two tables compare; each seat says when the members had it and when the newcomer did. 8:audio twice is a first and a second call of eight.",
   "server": {
     "repo": "CIRISAI/CIRISServer",
-    "ref": "a844a9b1efcb9cffd53a932200e52187be91538c",
+    "ref": "SERVER_REF",
     "features": "test-anchor"
   },
   "runs": [
     {
       "name": "room-of-16",
-      "scenario": "call_scale",
+      "scenario": "room_seats",
       "env": {
-        "HARNESS_SCALE_CELLS": "16:audio",
-        "HARNESS_SCALE_SECS": "20",
-        "HARNESS_SCALE_PACED": "1",
-        "HARNESS_SCALE_SETTLE": "90"
+        "HARNESS_LET_IN_PEOPLE": "16",
+        "HARNESS_SEAT_BOUND": "60",
+        "CIRIS_TEST_LOG_EVERY_LINE": "1"
       }
     },
     {
