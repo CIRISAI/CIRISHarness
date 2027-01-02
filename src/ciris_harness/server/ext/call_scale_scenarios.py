@@ -10,6 +10,12 @@ the nodes' own counters say was dropped, and what each node cost in CPU (whole p
     HARNESS_SCALE_TOGETHER 1: everyone presses call in the same instant
     HARNESS_SCALE_SOURCE  a video file ffmpeg reads; the profiles are encoded from it
     HARNESS_SCALE_CLIPS   a folder of clips already encoded (default <work>/clips)
+    HARNESS_SCALE_VIDEO_PEOPLE  what every member's join says of its app: video with up to so many people
+                          (`video_people`; unset: nothing is said, and a node holds video to two)
+
+Where the node answers `GET /v1/chat/{room}/call/numbers` (CIRISServer's refactor line), each node is asked once a
+second while a cell is measured, and the cell's `numbers` say what the links and streams did: how many links a node
+held, what it sent and received, what was lost, and which of the call's counters moved.
 
 Every node runs on this machine, so a cell that runs out of CPU is this machine's limit: `host_cpu_pct` says so, and
 `node_cpu_cores` is the figure that carries to a call with a machine for each person. Nothing here is judged against
@@ -22,6 +28,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -40,6 +47,8 @@ WARM_S = float(os.environ.get("HARNESS_SCALE_WARM", "4"))
 PACED = float(os.environ.get("HARNESS_SCALE_PACED") or 0)
 QUEUE = os.environ.get("HARNESS_SCALE_QUEUE")
 TOGETHER = os.environ.get("HARNESS_SCALE_TOGETHER") == "1"
+#: What each member's join says its app does: video with up to so many people. 0: the join says nothing of it.
+VIDEO_PEOPLE = int(os.environ.get("HARNESS_SCALE_VIDEO_PEOPLE") or 0)
 FREEZE_MS = 200.0
 LATE_MS = 400.0          # the live budget here: a video frame later than this is of no use in a conversation
 _TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100     # this module is imported everywhere
@@ -159,13 +168,111 @@ def _settled(nodes: List[Node], room: str, bound: float = 0.0, video: bool = Fal
         people = [(v.get("in_call") or {}).get("people") or [] for v in views]
         for n, v in zip(nodes, views):
             if not v and SETTLE_S > 40:
-                st, _ = n.api("POST", f"/v1/chat/{room}/call", {"video": video})
+                st, _ = n.api("POST", f"/v1/chat/{room}/call", join_body(video))
                 AGAIN.append(f"{n.name}@{time.monotonic() - t:.0f}s:{st}")
         if all(sum(1 for p in ps if p.get("connected")) >= len(nodes) - 1 for ps in people):
             time.sleep(PACED)
             return round(time.monotonic() - t - PACED, 1)
         time.sleep(0.25)
     return -1.0
+
+
+def join_body(video: bool) -> Dict[str, Any]:
+    return {"video": video, **({"video_people": VIDEO_PEOPLE} if VIDEO_PEOPLE else {})}
+
+
+class Numbers:
+    """Each node's `call/numbers`, once a second, on a thread of its own. A node that does not serve the route
+    (404) is asked no more, and the cell then has no `numbers`."""
+
+    def __init__(self, nodes: List[Node], room: str) -> None:
+        self.nodes, self.room, self.rows = nodes, room, {n.name: [] for n in nodes}
+        self.stop, self.absent = threading.Event(), False
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self) -> None:
+        while not self.stop.is_set() and not self.absent:
+            t = time.monotonic()
+            for n in self.nodes:
+                try:
+                    st, got = n.api("GET", f"/v1/chat/{self.room}/call/numbers", timeout=5)
+                except Exception:  # noqa: BLE001 - a sample lost is a sample lost
+                    continue
+                if st == 404:
+                    self.absent = True
+                    return
+                if st == 200 and isinstance(got, dict):
+                    self.rows[n.name].append((time.monotonic(), got))
+            self.stop.wait(max(0.0, 1.0 - (time.monotonic() - t)))
+
+    def start(self) -> "Numbers":
+        self.thread.start()
+        return self
+
+    def end(self) -> Optional[Dict[str, Any]]:
+        self.stop.set()
+        self.thread.join(timeout=10)
+        return None if self.absent else numbers_of(self.rows)
+
+
+def _mid(xs: List[float]) -> Optional[float]:
+    s = sorted(xs)
+    return round(s[len(s) // 2], 1) if s else None
+
+
+def numbers_of(rows: Dict[str, List[Tuple[float, Dict[str, Any]]]]) -> Dict[str, Any]:
+    """What the nodes' own numbers say of one call: each node's first and last sample, and what lay between."""
+    links, send, recv, jitter, rtt, queue, streams, paths = [], [], [], [], [], [], [], {}
+    moved: Dict[str, float] = {}
+    legs_moved = {k: 0 for k in ("datagrams_lost", "datagrams_replayed", "frames_lost", "chunks_skipped", "paused_ms",
+                                 "media_congested", "media_in_shed")}
+    stream_moved = {k: 0 for k in ("frames", "frames_incomplete", "late", "skipped", "duplicates", "keyframes_wanted")}
+    egress = {"overflow": 0, "stale": 0}
+    lost_per_1000, limited, sampled = 0.0, 0, 0
+    for got in rows.values():
+        if len(got) < 2:
+            continue
+        sampled += 1
+        (ta, a), (tb, b) = got[0], got[-1]
+        span = max(tb - ta, 1e-9)
+        for _, x in got:
+            legs = x.get("legs") or []
+            links.append(len(legs))
+            send.append(sum(leg.get("send_bps") or 0 for leg in legs) / 1000)
+            recv.append(sum(leg.get("recv_bps") or 0 for leg in legs) / 1000)
+            jitter += [leg["jitter_ms"] for leg in legs if leg.get("jitter_ms") is not None]
+            rtt += [leg["rtt_ms"] for leg in legs if leg.get("rtt_ms") is not None]
+            queue += [leg["queue_ms"] for leg in legs if leg.get("queue_ms") is not None]
+            streams.append(len(x.get("streams") or []))
+            line = x.get("line") or {}
+            lost_per_1000 = max(lost_per_1000, float(line.get("lost_per_1000") or 0))
+            limited += bool(line.get("limited"))
+        for leg in b.get("legs") or []:
+            paths[str(leg.get("path"))] = paths.get(str(leg.get("path")), 0) + 1
+        for k in legs_moved:
+            legs_moved[k] += (sum(leg.get(k) or 0 for leg in b.get("legs") or [])
+                              - sum(leg.get(k) or 0 for leg in a.get("legs") or []))
+        before = {x.get("stream"): x for x in a.get("streams") or []}
+        for x in b.get("streams") or []:
+            for k in stream_moved:
+                stream_moved[k] += (x.get(k) or 0) - ((before.get(x.get("stream")) or {}).get(k) or 0)
+        for k, v in (b.get("counters") or {}).items():
+            d = v - (a.get("counters") or {}).get(k, 0)
+            if d:
+                moved[k] = moved.get(k, 0.0) + d / span
+        for k in egress:
+            egress[k] += sum((b.get("egress") or {}).get(k) or []) - sum((a.get("egress") or {}).get(k) or [])
+    per = max(sampled, 1)
+    return {"nodes_sampled": sampled,
+            "links_per_node": {"mid": _mid(links), "least": min(links, default=None), "most": max(links, default=None)},
+            "paths": paths, "streams_per_node": _mid(streams),
+            "send_kbps_per_node": {"mid": _mid(send), "most": round(max(send, default=0), 1)},
+            "recv_kbps_per_node": {"mid": _mid(recv), "most": round(max(recv, default=0), 1)},
+            "jitter_ms": {"mid": _mid(jitter), "most": round(max(jitter, default=0), 1)},
+            "rtt_ms": _mid(rtt), "queue_ms_most": round(max(queue, default=0), 1),
+            "legs_moved": legs_moved, "streams_moved": stream_moved, "egress_moved": egress,
+            "lost_per_1000_most": lost_per_1000, "limited_samples": limited,
+            "counters_per_s_per_node": {k: round(v / per, 1) for k, v in sorted(moved.items())}}
 
 
 def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int, clips: Path,
@@ -182,7 +289,7 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
 
         def press(n: Node) -> Tuple[int, Any, float]:
             t = time.monotonic()
-            st, j = n.api("POST", f"/v1/chat/{room}/call", {"video": video})
+            st, j = n.api("POST", f"/v1/chat/{room}/call", join_body(video))
             return st, j, round(time.monotonic() - t, 2)
 
         if TOGETHER:
@@ -228,8 +335,10 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
         t0, t1 = start + int(WARM_S * 1e9), stop_ns
         time.sleep(max(0.0, t0 / 1e9 - time.time()))
         m0, c0, h0, w0 = [_metrics(n) for n in nodes], [_cpu(n.proc.pid) for n in nodes], _host(), time.monotonic()
+        numbers = Numbers(nodes, room).start()
         time.sleep(max(0.0, t1 / 1e9 - time.time()))
         c1, h1, w1 = [_cpu(n.proc.pid) for n in nodes], _host(), time.monotonic()
+        row["numbers"] = numbers.end()
         m1 = [_metrics(n) for n in nodes]
         states = [n.api("GET", f"/v1/chat/{room}/call")[1] for n in nodes]
         for p in procs:

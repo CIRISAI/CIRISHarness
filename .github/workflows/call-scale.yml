@@ -1,0 +1,161 @@
+# How large a call can get, measured: `ciris-harness server call_scale` on a CIRISServer commit built here.
+#
+# A push to a `measure/**` branch runs what measure/call-scale.json says: one build of the server (kept in the cache
+# by commit and features, so a second push builds nothing), then one job per run, each with a private mesh of its own
+# on one runner. No node dials anything but the nodes of its own job, so this holds no mesh on the canonical and is
+# outside harness.yml's one-mesh-per-repository group. Nothing is judged: the numbers are the result, in each job's
+# summary and in its `call-scale-<name>` artifact.
+#
+# The server is built with the features the file names. `test-anchor` is what lets CIRIS_TEST_CALL_PEOPLE lift a
+# call above four people; such a build is for measuring only.
+name: call scale
+
+on:
+  push:
+    branches: ["measure/**"]
+    paths: ["measure/call-scale.json", ".github/workflows/call-scale.yml", "src/ciris_harness/server/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: call-scale-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      runs: ${{ steps.plan.outputs.runs }}
+      repo: ${{ steps.plan.outputs.repo }}
+      ref: ${{ steps.plan.outputs.ref }}
+      features: ${{ steps.plan.outputs.features }}
+      key: ${{ steps.plan.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, re
+          doc = json.load(open("measure/call-scale.json"))
+          s = doc["server"]
+          assert re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", s["repo"]), s["repo"]
+          assert re.fullmatch(r"[0-9a-f]{40}", s["ref"]), "the server is named by a full commit"
+          assert re.fullmatch(r"[a-z0-9,-]*", s["features"]), s["features"]
+          for r in doc["runs"]:
+              assert re.fullmatch(r"[a-z0-9-]+", r["name"]), r["name"]
+              for k, v in r["env"].items():
+                  assert re.fullmatch(r"(HARNESS|CIRIS_TEST)_[A-Z0-9_]+", k), k
+                  assert re.fullmatch(r"[A-Za-z0-9:,._-]*", v), v
+          print("runs=" + json.dumps([{"name": r["name"], "env": json.dumps(r["env"])} for r in doc["runs"]]))
+          print(f"repo={s['repo']}\nref={s['ref']}\nfeatures={s['features']}")
+          print(f"key=server-{s['ref']}-{s['features'] or 'plain'}")
+          PY
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - id: have
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin/ciris-server
+          key: ${{ needs.plan.outputs.key }}
+      - if: steps.have.outputs.cache-hit != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.repo }}
+          ref: ${{ needs.plan.outputs.ref }}
+          path: server
+          persist-credentials: false
+      - name: Build the server
+        if: steps.have.outputs.cache-hit != 'true'
+        env:
+          FEATURES: ${{ needs.plan.outputs.features }}
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/share/swift || true
+          for i in 1 2 3; do
+            sudo timeout 300 apt-get update -o Acquire::Retries=3 && sudo timeout 600 apt-get install -y libtss2-dev libsqlite3-dev libudev-dev && break
+            sleep 20
+          done
+          cd server
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          cargo build --profile harness --bin ciris-server ${FEATURES:+--features "$FEATURES"}
+          mkdir -p ../bin && cp target/harness/ciris-server ../bin/ciris-server
+          ../bin/ciris-server --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ciris-server-under-measure
+          path: bin/ciris-server
+          retention-days: 3
+
+  measure:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(needs.plan.outputs.runs) }}
+    name: ${{ matrix.run.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ciris-server-under-measure
+          path: bin
+      - name: Install
+        run: |
+          for i in 1 2 3; do
+            sudo timeout 300 apt-get update -o Acquire::Retries=3 && sudo timeout 600 apt-get install -y ffmpeg libtss2-dev libsqlite3-0 libudev1 && break
+            sleep 20
+          done
+          python -m pip install -e .
+          chmod +x bin/ciris-server && bin/ciris-server --version
+          nproc && free -m | sed -n 2p
+      - name: The run's settings
+        env:
+          RUN_ENV: ${{ matrix.run.env }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import json, os
+          env = json.loads(os.environ["RUN_ENV"])
+          # Every node and every member's join may say sixteen; what a cell holds is the cell's own number.
+          env.setdefault("CIRIS_TEST_CALL_PEOPLE", "16")
+          env.setdefault("HARNESS_SCALE_VIDEO_PEOPLE", "16")
+          for k, v in env.items():
+              print(f"{k}={v}")
+          PY
+      - name: A clip to send
+        run: ffmpeg -v error -f lavfi -i "testsrc2=size=1280x720:rate=30" -t 10 -pix_fmt yuv420p "$RUNNER_TEMP/source.mp4"
+      - name: Measure
+        run: |
+          set -o pipefail
+          export HARNESS_SCALE_SOURCE="$RUNNER_TEMP/source.mp4"
+          ulimit -n 65536 || true
+          ciris-harness server call_scale --binary "$PWD/bin/ciris-server" --work "$RUNNER_TEMP/scale" \
+            --ready-wait 600 --arrive-wait 600 2>&1 | tee "$RUNNER_TEMP/scale.log" | grep -E "^(SETUP|IDLE|SCALE|\||PASS|FAIL|SKIP|QUEUE_ERROR)|scale:" | cut -c1-2000
+      - name: Summary
+        if: always()
+        env:
+          NAME: ${{ matrix.run.name }}
+        run: |
+          mkdir -p out
+          grep -E "^(SETUP|IDLE|SCALE) " "$RUNNER_TEMP/scale.log" > "out/$NAME.jsonl" || true
+          { echo "### $NAME"; echo; grep -E "^\|" "$RUNNER_TEMP/scale.log" || echo "no table: the run did not finish"; echo; nproc | sed 's/^/cores: /'; } >> "$GITHUB_STEP_SUMMARY"
+          cp "$RUNNER_TEMP/scale/report.json" "out/$NAME.report.json" 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: call-scale-${{ matrix.run.name }}
+          path: out
+          retention-days: 14

@@ -37,3 +37,29 @@ def test_it_says_so_where_there_is_no_proc(monkeypatch):
     ctx = type("C", (), {"values": {"scale_room": "r"}})()
     with pytest.raises(MeshError, match="Linux only"):
         sc.stage_call_scale(ctx)
+
+
+def test_a_join_says_video_people_only_when_asked(monkeypatch):
+    monkeypatch.setattr(sc, "VIDEO_PEOPLE", 0)
+    assert sc.join_body(True) == {"video": True}
+    monkeypatch.setattr(sc, "VIDEO_PEOPLE", 16)
+    assert sc.join_body(False) == {"video": False, "video_people": 16}
+
+
+def _sample(lost, whole, links=2):
+    return {"legs": [{"send_bps": 400_000, "recv_bps": 300_000, "jitter_ms": 0.5, "rtt_ms": None, "queue_ms": None,
+                      "datagrams_lost": lost, "frames_lost": 0, "path": "Neighbour"} for _ in range(links)],
+            "streams": [{"stream": "s", "frames": whole, "late": 0}], "line": {"lost_per_1000": 3, "limited": False},
+            "counters": {"call_picture_in_whole": whole}, "egress": {"overflow": [0, 0], "stale": [0, 1]}}
+
+
+def test_numbers_are_what_moved_between_a_nodes_first_and_last_sample():
+    got = sc.numbers_of({"a": [(10.0, _sample(1, 100)), (15.0, _sample(1, 175)), (20.0, _sample(4, 250))],
+                         "b": [(10.0, _sample(0, 0))]})           # one sample says nothing of what moved
+    assert got["nodes_sampled"] == 1
+    assert got["links_per_node"] == {"mid": 2, "least": 2, "most": 2}
+    assert got["send_kbps_per_node"]["mid"] == 800.0 and got["recv_kbps_per_node"]["most"] == 600.0
+    assert got["legs_moved"]["datagrams_lost"] == 6                 # three on each of two links
+    assert got["streams_moved"]["frames"] == 150
+    assert got["counters_per_s_per_node"] == {"call_picture_in_whole": 15.0}
+    assert got["paths"] == {"Neighbour": 2} and got["lost_per_1000_most"] == 3
