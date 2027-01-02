@@ -772,7 +772,10 @@ def run_of(records: Path) -> Dict[str, Any]:
     for name in names:
         boxes.setdefault(machines[name][0], []).append(mesh_report.system_words(machines[name][1]))
     met = {"canonical": "met on the production mesh", "own": "met on a node of the run's own"}.get(lead.get("reach") or "", "")
-    about = (f"{len(names)} people on {len(boxes)} machines: " + ", ".join(f"{len(v)} on {v[0]}" for v in boxes.values())
+    each: Dict[str, int] = {}
+    for v in boxes.values():
+        each[v[0]] = each.get(v[0], 0) + len(v)
+    about = (f"{len(names)} people on {len(boxes)} machines: " + ", ".join(f"{k} on {system}" for system, k in each.items())
              + "." + (f" They {met}." if met else "") + (f" Server: {lead['build']}." if lead.get("build") else ""))
     before = mesh_report.links_before(names, machines, where, said) if any(said.values()) else None
     if before and lead.get("room"):
