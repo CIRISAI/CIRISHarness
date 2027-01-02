@@ -30,6 +30,9 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 DIRECT, NEAR, THROUGH, UNKNOWN = "direct", "near", "through", "unknown"
 KIND_WORDS = {DIRECT: "direct", NEAR: "same machine or network", THROUGH: "through another node", UNKNOWN: "not known"}
+#: Why a pair had no direct link, for a person. The node's own word stays in the table of every link.
+WHY_WORDS = {"lost": "had one that did not hold", "silent": "had one that went silent", "punch_timeout": "found no way through in time",
+             "direct_failed_rejected_other": "were turned down by the other device", "not said": "gave no reason"}
 PATH_LINE = re.compile(r"direct link (ESTABLISHED|LOST|not established)[^\n]*?peer=(\S+)([^\n]*)")
 
 
@@ -256,9 +259,12 @@ def sentences(m: Dict[str, Any], row: Optional[Dict[str, Any]] = None) -> List[s
         why: Dict[str, int] = {}
         for x in m.get("missing") or []:
             if at[x["a"]] != at[x["b"]]:
-                why[x["why"]] = why.get(x["why"], 0) + 1
+                word = x["why"].removeprefix("lost again: ") if x["why"] != "lost again: not said" else "lost"
+                said = WHY_WORDS.get(word) or (f"lost theirs ({word})" if word != x["why"] else f"did not get one ({word})")
+                why[said] = why.get(said, 0) + 1
         if why:
-            out.append("The others tried and did not get one: " + _list([f"{w} ({k})" for w, k in sorted(why.items(), key=lambda kv: -kv[1])]) + ".")
+            out.append(f"{_n(sum(why.values()), 'pair')} tried and had none at the end: "
+                       + _list([f"{k} {w}" for w, k in sorted(why.items(), key=lambda kv: -kv[1])]) + ".")
         return out
     away = [p["label"] for p in people if p.get("not_in")]
     if away:
@@ -435,7 +441,7 @@ def svg(m: Dict[str, Any], title: str = "") -> str:
             o.append(f'<text class="sub" x="{lx:.1f}" y="{ly:.1f}" text-anchor="{"end" if side < 0 else "start"}" '
                      f'dominant-baseline="middle" transform="rotate({deg:.1f} {lx:.1f} {ly:.1f})">{e(p["label"])}</text>')
             continue
-        anchor = "middle" if abs(side) < 0.3 else "start" if side > 0 else "end"
+        anchor = "middle" if abs(side) < (0.2 if n > 8 else 0.3) else "start" if side > 0 else "end"
         up = -14 if math.sin(t) < -0.9 else 14 if math.sin(t) > 0.9 else 0
         second = p["system"] + (f", {p['not_in']}" if p.get("not_in") else f", machine {p['machine'] + 1}" if len(groups) > 1 else "")
         o.append(f'<text class="who" x="{lx:.1f}" y="{ly + up:.1f}" text-anchor="{anchor}">{e(p["label"])}</text>'
@@ -533,26 +539,64 @@ def cell_words(cell: str) -> str:
 
 
 def room_words(room: Dict[str, Any], people: List[Dict[str, Any]]) -> List[str]:
-    """`{people, asked, secs_each}` and who was not seated."""
-    asked, got = int(room.get("asked") or 0), int(room.get("people") or 0)
+    """`{people, asked, secs_each, time_up}`: who was seated, what ended it, and whether it got slower."""
+    asked, got, secs = int(room.get("asked") or 0), int(room.get("people") or 0), room.get("secs_each") or []
     if not asked:
         return []
     if got >= asked:
-        return [f"The room of {asked} was seated" + (f" in {room['room_secs']:.0f} seconds." if room.get("room_secs") else ".")]
-    first = people[got] if got < len(people) else None
-    return [f"Only {got} of the {asked} people got into the room"
-            + (f". It stopped at {first['label']} ({first['system']}, machine {first['machine'] + 1}), who was still not in "
-               f"after {(room.get('room_secs') or 0) - sum(room.get('secs_each') or []):.0f} seconds." if first else ".")]
+        out = [f"The room of {asked} was seated" + (f" in {room['room_secs']:.0f} seconds." if room.get("room_secs") else ".")]
+    else:
+        first, waited = people[got] if got < len(people) else None, (room.get("room_secs") or 0) - sum(secs)
+        who = f"{first['label']} ({first['system']}, machine {first['machine'] + 1})" if first else ""
+        out = [f"Only {got} of the {asked} people got into the room"
+               + ("." if not first else
+                  f", because the run's time was up. {who} had been waiting for {waited:.0f} seconds then." if room.get("time_up") else
+                  f". It stopped at {who}, who was still not in after {waited:.0f} seconds.")]
+    if len(secs) > 2:
+        out.append(f"Letting in the second person took {_n(round(secs[0]), 'second')}, and the last one who got in {secs[-1]:.0f}.")
+    return out
+
+
+def seating_svg(room: Dict[str, Any], people: List[Dict[str, Any]]) -> str:
+    """How long each person took to get in, one column each in the order they came."""
+    secs, e = room.get("secs_each") or [], html.escape
+    n, width, high, left = len(secs), 820, 170, 52
+    each = (width - left - 12) / max(n, 1)
+    bar, top = max(1.5, min(28.0, each - 2)), max(secs, default=0) or 1
+    unit = next((u for u in (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000) if top / u <= 4), 5000)
+    roof = unit * math.ceil(top / unit)
+    y = lambda v: 26 + high * (1 - v / roof)  # noqa: E731
+    o = [f'<svg class="mesh" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {high + 72}" role="img" aria-label="Seconds each '
+         f'person took to get in"><title>Seconds each person took to get in</title><style>{STYLE}</style>'
+         f'<rect width="{width}" height="{high + 72}" fill="var(--surface)"/>']
+    for k in range(int(roof / unit) + 1):
+        o.append(f'<path stroke="var(--rule)" d="M{left} {y(k * unit):.1f}H{width - 12}"/>'
+                 f'<text class="sub" x="{left - 8}" y="{y(k * unit) + 4:.1f}" text-anchor="end">{k * unit}{" s" if k * unit == roof else ""}</text>')
+    told = {0, n - 1, secs.index(max(secs))} if secs else set()
+    for i, v in enumerate(secs):
+        x, h = left + each * i + (each - bar) / 2, high * v / roof
+        r = min(4.0, bar / 2, h)
+        who = people[i + 1]["label"] if i + 1 < len(people) else f"Person {i + 2}"
+        o.append(f'<path class="direct" d="M{x:.1f} {y(0):.1f}v{-(h - r):.1f}q0 {-r:.1f} {r:.1f} {-r:.1f}h{bar - 2 * r:.1f}q{r:.1f} 0 {r:.1f} {r:.1f}v{h - r:.1f}z">'
+                 f'<title>{e(who)}: {v:.0f} seconds</title></path>')
+        if n <= 16 or i in told:
+            o.append(f'<text class="sub" x="{x + bar / 2:.1f}" y="{y(v) - 6:.1f}" text-anchor="middle">{v:.0f}</text>')
+        if n <= 24 or i % max(1, round(n / 12)) == 0:
+            o.append(f'<text class="sub" x="{x + bar / 2:.1f}" y="{y(0) + 18:.1f}" text-anchor="middle">{i + 2}</text>')
+    o.append(f'<text class="sub" x="{left}" y="{y(0) + 38:.1f}">The person who came in, in order. The first one made the room.</text>')
+    return "".join(o) + "</svg>"
 
 
 def _view(run: Dict[str, Any], rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The report's sections: {title, words, mesh}."""
     out, before = [], run.get("before")
     lead = room_words(run.get("room") or {}, (before or {}).get("people") or [])
+    if lead:
+        room = run["room"]
+        out.append({"title": "How the room filled", "words": lead, "mesh": None, "file": "room",
+                    "picture": seating_svg(room, (before or {}).get("people") or []) if len(room.get("secs_each") or []) > 2 else ""})
     if before:
-        out.append({"title": "The mesh the devices formed", "words": lead + sentences(before), "mesh": before, "file": "mesh"})
-    elif lead:
-        out.append({"title": "The room", "words": lead, "mesh": None, "file": ""})
+        out.append({"title": "The mesh the devices formed", "words": sentences(before), "mesh": before, "file": "mesh"})
     for i, r in enumerate(rows):
         m = r.get("mesh")
         words = [str(r["error"])[:300]] if r.get("error") else sentences(m, r) if m else []
@@ -583,6 +627,7 @@ def page(run: Dict[str, Any], rows: List[Dict[str, Any]]) -> str:
         if s["words"]:
             out.append("<ul>" + "".join(f"<li>{e(w)}</li>" for w in s["words"]) + "</ul>")
         m = s["mesh"]
+        out.append(s.get("picture") or "")
         if not m:
             continue
         out.append(svg(m, s["title"]))
@@ -625,6 +670,7 @@ def write(folder: Path, run: Dict[str, Any], rows: List[Dict[str, Any]]) -> Path
     (folder / "mesh.json").write_text(json.dumps({"run": run, "calls": [{"cell": r.get("cell"), "mesh": r.get("mesh")}
                                                                         for r in rows]}), encoding="utf-8")
     for s in _view(run, rows):
-        if s["mesh"]:
-            (folder / f"{s['file']}.svg").write_text(svg(s["mesh"], s["title"]), encoding="utf-8")
+        picture = svg(s["mesh"], s["title"]) if s["mesh"] else s.get("picture")
+        if picture:
+            (folder / f"{s['file']}.svg").write_text(picture, encoding="utf-8")
     return folder / "report.html"

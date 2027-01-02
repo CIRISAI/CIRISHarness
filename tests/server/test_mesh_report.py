@@ -97,6 +97,9 @@ def test_the_mesh_before_any_call_is_read_from_the_nodes_own_logs():
     assert "Windows, not in the room" in mr.svg(m)
     lost = mr.links_before(list(TWO), TWO, KEYS, {"p00": mr.links_in(LOG + END.format("silent"))})
     assert not lost["pipes"] and {"a": "p00", "b": "p02", "why": "lost again: silent"} in lost["missing"]
+    assert mr.sentences(lost)[1] == "1 pair tried and had none at the end: 1 had one that went silent."
+    lost["missing"] = [{"a": "p00", "b": "p02", "why": "a_new_word"}]           # a word this report does not know is said as it is
+    assert mr.sentences(lost)[1] == "1 pair tried and had none at the end: 1 did not get one (a_new_word)."
 
 
 def test_the_picture_is_thickest_where_most_leaves_and_draws_everybody():
@@ -126,6 +129,26 @@ def test_the_report_says_who_stopped_a_room_and_what_was_not_run(tmp_path):
     assert "Only 2 of the 3 people got into the room. It stopped at Person 3 (Windows, machine 2), who was still not in after 600 seconds." in text
     assert "### A phone's livestream to 2 viewers" in text and "nobody was let in" in text and "Not run: 3 people, and the room seated 2." in text
     assert sorted(p.name for p in made.parent.iterdir()) == ["call-00.svg", "mesh.json", "mesh.svg", "report.html", "report.md"]
+
+
+def test_a_room_out_of_time_is_not_laid_on_the_person_who_was_waiting():
+    people = mr.links_before(list(TWO), TWO, KEYS, {})["people"]
+    said = mr.room_words({"people": 2, "asked": 3, "secs_each": [5.0], "room_secs": 65.0, "time_up": True}, people)
+    assert said == ["Only 2 of the 3 people got into the room, because the run's time was up. Person 3 (Windows, machine 2) had "
+                    "been waiting for 60 seconds then."]
+
+
+@pytest.mark.parametrize("n", [3, 15, 120])
+def test_how_the_room_filled_is_drawn_for_a_few_and_for_many(n, tmp_path):
+    secs = [float(i + 1) for i in range(n)]
+    room = {"people": n + 1, "asked": n + 1, "secs_each": secs, "room_secs": sum(secs)}
+    made = mr.write(tmp_path / "r", {"room": room}, [])
+    got = (made.parent / "room.svg").read_text()
+    ET.fromstring(got)
+    assert got.count('class="direct"') == n and f"Person {n + 1}: {n} seconds" in got and got in made.read_text()
+    assert f"Letting in the second person took 1 second, and the last one who got in {n}." in (made.parent / "report.md").read_text()
+    tall = [float(h) for h in re.findall(r'class="direct" d="M[\d.]+ [\d.]+v-?[\d.]+q0 [-\d.]+ [\d.]+ [-\d.]+h[-\d.]+q[\d.]+ 0 [\d.]+ [\d.]+v([\d.]+)z', got)]
+    assert len(tall) == n and tall == sorted(tall)                                           # whoever took longer is drawn taller
 
 
 @pytest.mark.parametrize("system, said", [("Linux aarch64", "Linux on ARM"), ("Windows AMD64", "Windows"), ("Darwin arm64", "Mac"), ("", "?")])

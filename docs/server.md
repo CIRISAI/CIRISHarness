@@ -371,7 +371,8 @@ to twelve people is drawn) and `mesh.json` (the facts under them). `call_scale` 
 - **Every link as a table**, the busiest first, with what reached each side.
 
 A run on several machines also has the mesh the devices formed before any call, from the nodes' own logs: which pairs got
-a direct link and in how many seconds, or why not; and who a room stopped at.
+a direct link and in how many seconds, or why not. Before it stands how the room filled: one column a person with the
+seconds it took to let them in, and, when not everybody got in, whether the run's time was up or somebody did not arrive.
 
 **What is measured, and what is not.** A link's path is the node's own word on every version. What a link carried is
 measured only where the node serves `call/numbers`; elsewhere the thickness is the media that arrived from that person,

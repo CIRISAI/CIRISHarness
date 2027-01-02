@@ -9,6 +9,9 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
   time, so a key written more than once could be read as its first message until the run ended. Messages are ordered by
   when the service made them, then by the sender's own number. A call across runners stopped at its first member on
   another machine for this reason, though that member's node had the room in seven seconds.
+- **The report shows how the room filled.** One column a person with the seconds it took to let them in, which is what
+  grows first in a large room. A room that did not fill says whether the run's time was up or somebody did not arrive,
+  and a pair without a direct link has its reason in plain words.
 - **A call's report a person can read, with a picture of the mesh** ([docs/server.md](docs/server.md), "What a call looked
   like"). Who was linked to whom, directly or through another node, and what each link carried, as sentences, a picture
   whose lines are as thick as the traffic, and a table: `report.html`, `.svg`, `report.md` and `mesh.json`, from

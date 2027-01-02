@@ -464,6 +464,7 @@ def stage_part_room(ctx: Ctx) -> None:
                  part=members[name]["part"])
     seated = {"people": people, "secs_each": secs, "room_secs": round(time.monotonic() - t_all, 1)}
     if people < len(order):
+        seated["time_up"] = time.monotonic() >= ctx.values["part_end"] - 5
         save_room_views(ctx, room, keeper)
     box.put("seated", seated)
     ctx.values["part_seated"] = people
