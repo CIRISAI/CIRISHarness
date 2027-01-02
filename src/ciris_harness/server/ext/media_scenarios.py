@@ -368,7 +368,8 @@ def voice_pending(ctx: Ctx, tag: str, room: str, voters: List[Node]) -> int:
 def admit(ctx: Ctx, tag: str, room: str, inviter: Node, invitee: Node, seated: List[Node]) -> float:
     """inviter invites invitee; invitee accepts; the seated members voice
     until every node reads the room one larger. Seconds from the invite to
-    the last node reading it."""
+    the last node reading it; the step says when the members' nodes had it and
+    when the newcomer's own did."""
     wait = ctx.args.arrive_wait
     t0 = time.monotonic()
     st, body = inviter.api("POST", f"/v1/communities/{room}/members", {"key_id": invitee.person})
@@ -383,10 +384,14 @@ def admit(ctx: Ctx, tag: str, room: str, inviter: Node, invitee: Node, seated: L
     if st not in (200, 201, 202):
         raise MeshError(f"accept {invitee.name} {st}: {body}")
     want = len(seated) + 1
+    knew: Dict[str, float] = {}
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         voice_pending(ctx, tag, room, seated)
-        if all(_member_count(n, room) == want for n in seated + [invitee]):
+        for n in seated + [invitee]:
+            if n.name not in knew and _member_count(n, room) == want:
+                knew[n.name] = round(time.monotonic() - t0, 1)
+        if len(knew) == want:
             break
         time.sleep(1)
     else:
@@ -395,7 +400,8 @@ def admit(ctx: Ctx, tag: str, room: str, inviter: Node, invitee: Node, seated: L
                       counts={n.name: _member_count(n, room) for n in seated + [invitee]})
         raise MeshError(f"{invitee.name} never seated")
     secs = round(time.monotonic() - t0, 1)
-    ctx.step(f"{tag}:seated:{invitee.name}", proves=f"every node reads the room with {want} members", secs=secs)
+    ctx.step(f"{tag}:seated:{invitee.name}", proves=f"every node reads the room with {want} members", secs=secs,
+             members=max(knew[n.name] for n in seated), newcomer=knew[invitee.name])
     return secs
 
 
