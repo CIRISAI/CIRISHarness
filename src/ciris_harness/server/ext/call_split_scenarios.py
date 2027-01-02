@@ -457,7 +457,11 @@ def stage_call_rejoin3(ctx: Ctx) -> None:
     st, j = _join(ctx, c, room)
     ctx.step("rejoin3_late:c_pressed", proves="the member who was never in the call presses call and lands in "
              "the other two's", status=st, same_call=j.get("call_id") == cid2, opened=j.get("opened"))
-    if _same_call(ctx, "rejoin3_late", [a, b, c], room, SAME_CALL_WITHIN_S):
+    at = _same_call(ctx, "rejoin3_late", [a, b, c], room, SAME_CALL_WITHIN_S)
+    if at and at != cid2:
+        ctx.step.fail("rejoin3_late:stays_NOT", "the two who were in the call were taken into the one everybody had left",
+                      [a, b, c], r"call: |gives way", now=_short(at), was=_short(cid2), left_before=_short(cid))
+    if at:
         _talk(ctx, "rejoin3_late", [a, b, c], room, hold=20)
     _all_leave(ctx, [a, b, c], room)
 

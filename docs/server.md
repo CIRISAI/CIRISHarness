@@ -131,6 +131,7 @@ Python that runs the harness.
 | `call_leave_stays_gone` | | A person who left a call of three is not listed again. |
 | `call_introducer_leaves` | | The member both others were introduced to leaves; the two who stay still hear each other. |
 | `call_again_talks` | | A call, both hang up, and 3 s later a new call in the same room: both hear each other within 10 s, three times. FAILS on CIRISEdge 47.4.4 (#1148). |
+| `call_again_after_ring` | | Three in a call, all hang up, and A calls again: it rings at B and C. B answers; then C presses call and lands in the new call, and the other two stay in it. After a call they talked in, and after one they hung up at once (CIRISServer#935). |
 | `call_scale` | | A measurement, with no bar beyond the call being held: one call per cell (`HARNESS_SCALE_CELLS`), every member sending a real H.264 clip and an Opus track. Prints a table: what arrived and could be decoded, late frames, freezes, and the CPU and memory of each node. Linux only; needs ffmpeg and a video file (`HARNESS_SCALE_SOURCE`). |
 | `both_press_again` | yes | After a call, both press call at once, three times: the two nodes land in one call each time, and each hears the other on the socket of the call its node is in (CIRISServer#1036). |
 | `stale_socket` | | Both press call at once; the socket of the call that gave way publishes into no call and is ended by the node, and a new socket carries media both ways (CIRISServer#1036). Needs ciris-server 0.7.4. |
