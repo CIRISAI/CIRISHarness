@@ -251,6 +251,7 @@ is in the list.
 | `code_tells`, `erase_tells` | | what somebody learns from a private person's code before the yes, and what the end of an ownership tells (CIRISServer#1188) |
 | `lost_two_agree`, `lost_alone`, `lost_first`, `lost_objects`, `lost_off_all_day`, `lost_call` | | a lost device is taken off by the person's others: two of three at once, one alone after a day, the first device, an objection, a device that was off meanwhile, one in a call. All but the first and the last need `HARNESS_FAKETIME` |
 | `removed_device`, `removed_by_two`, `lost_but_on` | | who reads what is written after a device was removed, and whether others can still join the group |
+| `removed_device_hub`, `first_is_lost`, `added_from_second` | | the same beside a canonical; the device the person began with is the lost one, and the tablet goes on alone (needs `HARNESS_FAKETIME`); a third device is added from the second one and reads the group |
 | `come_and_go` | | four people with voice and picture, and somebody leaves and comes back every half minute: does everybody hear everybody (CIRISEdge#1306) |
 | `room_seats` | | a private room that grows one person at a time (`HARNESS_LET_IN_PEOPLE`, 8): each one's time until every node reads the room with them, held to `HARNESS_SEAT_BOUND` (30 s) (CIRISServer#1121) |
 | `call_let_in` | | a call that grows one person at a time, then one every second and a half: when each one is in, and the Commits that let them in. Needs `CIRIS_TEST_CALL_PEOPLE` and a program built with `test-anchor` (CIRISEdge#1322) |
@@ -308,6 +309,10 @@ says both, and its summary lists every scenario that is not a pass with its firs
 | `old-and-two`, `old-and-four` | A canonical, bob, who runs an older server, and two or four people beside him (`connect_from_old*`). |
 | `pair-codes-only`, `trio-codes-only`, `quad-codes-only` | Two, three or four people whose only link is a contact code. |
 | `scale-codes-only` | As many people as the largest call `call_scale` is asked for, linked by contact codes only. |
+| `let-in-codes-only` | As many people as `HARNESS_LET_IN_PEOPLE` says, linked by contact codes only. |
+| `private-codes`, `pgroup-codes`, `tells-codes`, `sweep-codes` | Three people linked by contact codes only. |
+| `private-hub`, `private-hub-erase`, `pgroup-hub` | A canonical and three people who give out no address. |
+| `three-devices`, `three-devices-hub`, `three-devices-hub-14` | Three people and two unclaimed devices that become the first person's; the last two with a canonical. |
 | `pair-plus-device` | Two people and an unclaimed device. |
 | `new-device`, `new-device-hidden-owner` | One person and an unclaimed device; the second also has a canonical and an owner who gives out no address. |
 | `dial-fresh` | An unclaimed device that dials a person's node. |
@@ -372,6 +377,14 @@ Options are in `ciris-harness server --help`. The rest are environment variables
 | `HARNESS_SCALE_SECS`, `HARNESS_SCALE_WARM`, `HARNESS_SCALE_SETTLE`, `HARNESS_SCALE_IDLE` | `call_scale`: seconds measured in each call (15), before measuring (4), for everybody to be let in (40), and of the same nodes with no call (0). |
 | `HARNESS_SCALE_TOGETHER`, `HARNESS_SCALE_PACED` | `call_scale`: `1` has everyone press call in the same instant; or join one at a time, this many seconds after everyone in the call is connected. |
 | `HARNESS_SCALE_NODES`, `HARNESS_SCALE_ROOM`, `HARNESS_SCALE_QUEUE` | `call_scale`: how many nodes start, how many of them the room begins with, and a file of cells that is read as it grows. |
+| `HARNESS_LET_IN_PEOPLE`, `HARNESS_LET_IN_BOUND`, `HARNESS_SEAT_BOUND` | `room_seats`, `call_let_in`: how many people (8), and the longest one of them may wait for the call (20) and for a seat in the room (30), in seconds. |
+| `HARNESS_BIN_` | `HARNESS_BIN_<NODE>` names the server one node of any scenario runs, such as `HARNESS_BIN_BOB`. |
+| `HARNESS_FAKETIME`, `HARNESS_SHIFT`, `HARNESS_HOURS` | The scenarios of a lost or removed device: the path of `libfaketime.so.1`, without which no day passes; how far the clock is moved (`+25h`); and how many hours a clock that runs on goes (50). |
+| `HARNESS_NO_REMOVE`, `HARNESS_FROM_FIRST`, `HARNESS_TWO` | `1` runs a control: `removed_device` removes nothing; `added_from_second` adds from the first device; `removed_by_two` has no tablet. |
+| `HARNESS_CLASS`, `HARNESS_SHAPING` | `private_person`, `private_group`: the kind of device the people have (`laptop`), and whether they hide their traffic (`off`). |
+| `HARNESS_START_OVER` | `1` has `erase_tells` start over and not erase everything. |
+| `HARNESS_ONCE_WAIT` | `code_tells`: seconds until the request counts as seen (25). |
+| `HARNESS_ROUTES` | `route_sweep`: the server's `routes.tsv`. |
 
 ## A peer for a real device
 
