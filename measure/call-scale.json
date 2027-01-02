@@ -1,25 +1,26 @@
 {
-  "$comment": "CIRISServer#1121: the same room of sixteen and calls of eight as on 8a4d4eff8, on the server that asks what it owes only for invitations that are still open. Everything else is as in that round, so that the two tables compare.",
+  "$comment": "CIRISEdge#1327: two calls of eight one after the other, as on daa683904 (Edge 103d6655), on a server with Edge edd2b66b, where the seventh person and after should be let in at once. And the same with twelve.",
   "server": {
     "repo": "CIRISAI/CIRISServer",
-    "ref": "daa683904ec390cf623cf3d7e8051402e9bbbba5",
+    "ref": "f6a6ccc4b9cbed90808904a1580763cb1626db77",
     "features": "test-anchor"
   },
   "runs": [
-    {
-      "name": "room-of-16",
-      "scenario": "room_seats",
-      "env": {
-        "HARNESS_LET_IN_PEOPLE": "16",
-        "HARNESS_SEAT_BOUND": "60",
-        "CIRIS_TEST_LOG_EVERY_LINE": "1"
-      }
-    },
     {
       "name": "calls-of-8",
       "scenario": "call_scale",
       "env": {
         "HARNESS_SCALE_CELLS": "8:audio,8:audio",
+        "HARNESS_SCALE_SECS": "20",
+        "HARNESS_SCALE_PACED": "1",
+        "HARNESS_SCALE_SETTLE": "90"
+      }
+    },
+    {
+      "name": "calls-of-12",
+      "scenario": "call_scale",
+      "env": {
+        "HARNESS_SCALE_CELLS": "12:audio,12:audio",
         "HARNESS_SCALE_SECS": "20",
         "HARNESS_SCALE_PACED": "1",
         "HARNESS_SCALE_SETTLE": "90"
