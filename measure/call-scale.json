@@ -1,27 +1,28 @@
 {
-  "$comment": "CIRISServer#1121, how much room the cure leaves: reading mail takes more stack than it did. Every node has 2 MiB for each thread as shipped; here a room of eight is seated with half and with a quarter of that, on the program of the round before (the same commit, so its build is kept).",
+  "$comment": "CIRISServer#1121: the same room of sixteen and calls of eight as on 8a4d4eff8, on the server that asks what it owes only for invitations that are still open. Everything else is as in that round, so that the two tables compare.",
   "server": {
     "repo": "CIRISAI/CIRISServer",
-    "ref": "8a4d4eff83a143629cc0d805143dbdf59d9d1937",
+    "ref": "daa683904ec390cf623cf3d7e8051402e9bbbba5",
     "features": "test-anchor"
   },
   "runs": [
     {
-      "name": "stack-1024-kib",
+      "name": "room-of-16",
       "scenario": "room_seats",
       "env": {
-        "HARNESS_LET_IN_PEOPLE": "8",
+        "HARNESS_LET_IN_PEOPLE": "16",
         "HARNESS_SEAT_BOUND": "60",
-        "RUST_MIN_STACK": "1048576"
+        "CIRIS_TEST_LOG_EVERY_LINE": "1"
       }
     },
     {
-      "name": "stack-512-kib",
-      "scenario": "room_seats",
+      "name": "calls-of-8",
+      "scenario": "call_scale",
       "env": {
-        "HARNESS_LET_IN_PEOPLE": "8",
-        "HARNESS_SEAT_BOUND": "60",
-        "RUST_MIN_STACK": "524288"
+        "HARNESS_SCALE_CELLS": "8:audio,8:audio",
+        "HARNESS_SCALE_SECS": "20",
+        "HARNESS_SCALE_PACED": "1",
+        "HARNESS_SCALE_SETTLE": "90"
       }
     }
   ]
