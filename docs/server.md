@@ -252,6 +252,8 @@ is in the list.
 | `lost_two_agree`, `lost_alone`, `lost_first`, `lost_objects`, `lost_off_all_day`, `lost_call` | | a lost device is taken off by the person's others: two of three at once, one alone after a day, the first device, an objection, a device that was off meanwhile, one in a call. All but the first and the last need `HARNESS_FAKETIME` |
 | `removed_device`, `removed_by_two`, `lost_but_on` | | who reads what is written after a device was removed, and whether others can still join the group |
 | `come_and_go` | | four people with voice and picture, and somebody leaves and comes back every half minute: does everybody hear everybody (CIRISEdge#1306) |
+| `room_seats` | | a private room that grows one person at a time (`HARNESS_LET_IN_PEOPLE`, 8): each one's time until every node reads the room with them, held to `HARNESS_SEAT_BOUND` (30 s) (CIRISServer#1121) |
+| `call_let_in` | | a call that grows one person at a time, then one every second and a half: when each one is in, and the Commits that let them in. Needs `CIRIS_TEST_CALL_PEOPLE` and a program built with `test-anchor` (CIRISEdge#1322) |
 | `mixed_pair` | | two people on two versions (`HARNESS_BIN_ALICE`, `HARNESS_BIN_BOB`, `HARNESS_BIN_CANONICAL`): contact, direct link, messages, files, a call (CIRISEdge#1307) |
 | `route_sweep` | | every readable route of a node with a group, files and contacts, asked as its owner (`HARNESS_ROUTES`: the server's `routes.tsv`): which one answers with an error of the store |
 | `members_decide` | | a room of three: a member reports a message and everybody is asked, a vote can be changed, a moderator's word settles it; two members lift what the moderator held back (CIRISServer#665, #873) |

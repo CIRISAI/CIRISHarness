@@ -16,6 +16,8 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 - **Scenarios that ran on one machine until now**: a private person and a private group, a lost device (six ways), a removed
   one, people who come and go in a call of four, two versions at once (`mixed_pair`), every readable route (`route_sweep`),
   and what a code and an erased device tell others. `store_rows.py` reads a node's statements from either store.
+- **`room_seats` and `call_let_in`**: how long each person waits for a seat in a room that grows (CIRISServer#1121), and
+  until they are in a call that grows (CIRISEdge#1322).
 - `HARNESS_BIN_<NODE>` runs one node of any scenario on another version (`HARNESS_BIN_BOB=/path/to/ciris-server`).
 
 ## 0.15.0 (2026-12-28)
