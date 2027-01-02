@@ -55,6 +55,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import threading
@@ -349,6 +350,41 @@ class Keeper(threading.Thread):
             self.done.wait(1.0)
 
 
+def room_view(n: Node, room: str) -> Dict[str, Any]:
+    """What one node says of the room and of its mesh, for a room that did not seat: the room as it reads it, the
+    invitations it holds, what is pending before it, how many peers it knows, and its mesh counters that moved."""
+    def ask(path: str) -> Tuple[int, Any]:
+        try:
+            return n.api("GET", path, timeout=10)
+        except Exception as e:  # noqa: BLE001 - a view is what could be read
+            return 0, repr(e)[:160]
+    st, got = ask(f"/v1/communities/{room}")
+    out: Dict[str, Any] = {"room": [st, str(got)[:400]]}
+    st, got = ask("/v1/self/invites")
+    out["invites"] = [st, str(got)[:300]]
+    st, got = ask(f"/v1/chat/{room}/pending")
+    pend = (got or {}).get("pending", []) if isinstance(got, dict) else []
+    out["pending"] = [st, len(pend), [bool(p.get("may_voice")) for p in pend][:20]]
+    st, got = ask("/v1/federation/peers")
+    peers = (got or {}).get("data") if isinstance(got, dict) else None
+    peers = peers.get("peers") if isinstance(peers, dict) else peers if isinstance(peers, list) else (got or {}).get("peers") if isinstance(got, dict) else None
+    out["peers"] = [st, len(peers) if isinstance(peers, list) else str(got)[:200]]
+    st, got = ask("/v1/federation/metrics")
+    data = (got or {}).get("data") if isinstance(got, dict) else None
+    if isinstance(data, dict):
+        out["mesh"] = {k: v for k, v in data.items()
+                       if isinstance(v, (int, float, bool)) and v and re.search(r"direct|link|mail|forward|row|want|peer", k)}
+    return out
+
+
+def save_room_views(ctx: Ctx, room: str, keeper: "Keeper") -> None:
+    out = ctx.mesh.work / "parts"
+    out.mkdir(parents=True, exist_ok=True)
+    doc = {"part": PART, "accepted": sorted(keeper.accepted), "errors": keeper.errors[-10:], "counts": keeper.counts,
+           "nodes": {n.name: room_view(n, room) for n in ctx.mesh.people}}
+    (out / "room_views.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
 def seated_everywhere(counts: Dict[str, int], order: List[str], want: int) -> bool:
     """Every one of the first `want` members reads the room with `want` members."""
     return all(counts.get(name) == want for name in order[:want])
@@ -375,6 +411,8 @@ def stage_part_room(ctx: Ctx) -> None:
         seated = box.wait("seated", left(ctx, MINUTES * 60), "the room's seating")
         ctx.step("part:room", proves="the room is seated as far as the founder's part took it", **seated)
         ctx.values["part_seated"] = int(seated["people"])
+        if int(seated["people"]) < len(order):
+            save_room_views(ctx, room, keeper)
         return
     secs, people, t_all = [], 1, time.monotonic()
     for want, name in enumerate(order[1:], 2):
@@ -404,6 +442,8 @@ def stage_part_room(ctx: Ctx) -> None:
         ctx.step(f"part:seated:{name}", proves=f"every node reads the room with {want} members", secs=secs[-1],
                  part=members[name]["part"])
     seated = {"people": people, "secs_each": secs, "room_secs": round(time.monotonic() - t_all, 1)}
+    if people < len(order):
+        save_room_views(ctx, room, keeper)
     box.put("seated", seated)
     ctx.values["part_seated"] = people
     setup(ctx)["room"] = {**seated, "asked": len(order)}

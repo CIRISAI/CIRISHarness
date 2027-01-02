@@ -141,6 +141,14 @@ def test_a_part_says_its_counts_less_often_as_a_room_grows_and_stays_under_what_
     assert cp.names_of(cp.layout_of("60,60"))[1][40] == "p100"   # a third digit, past a hundred members
 
 
+def test_a_room_that_did_not_seat_keeps_each_nodes_view_of_it():
+    n = FakeNode("p02", count=0, invited=True, pending=[{"id": "a", "may_voice": True}])
+    view = cp.room_view(n, "room1")
+    assert view["invites"][0] == 200 and "room1" in view["invites"][1]
+    assert view["room"][0] == 200 and view["pending"] == [200, 1, [True]]
+    assert view["peers"][0] == 404                                   # what a node does not answer is said, not hidden
+
+
 def _part(root: Path, part: int, names, joins, cores, not_in=()):
     d = root / f"w{part}" / "parts"
     (d / "c00").mkdir(parents=True)

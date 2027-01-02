@@ -34,6 +34,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Windows' own console encoding cannot print everything a log holds.
+  PYTHONUTF8: "1"
+
 concurrency:
   group: harness-mesh-${{ github.repository }}
   cancel-in-progress: false
@@ -262,7 +266,6 @@ jobs:
           HARNESS_PARTS_RUN: ${{ needs.plan.outputs.name }}
           HARNESS_RENDEZVOUS: '{"artifacts": "${{ github.run_id }}-${{ github.run_attempt }}"}'
           PYTHONUNBUFFERED: "1"
-          PYTHONUTF8: "1"
         run: |
           set -o pipefail
           export HARNESS_SCALE_CLIPS="$PWD/clips"
@@ -286,12 +289,11 @@ jobs:
           for name in ("work/report.json", "part.log"):
               if Path(name).exists():
                   shutil.copy(name, out / Path(name).name)
-          # the end of each node's log, for a part that did not get through
-          if Path("part.log").exists():
-              print("\n".join(Path("part.log").read_text(errors="replace").splitlines()[-40:])[:6000])
+          # each node's whole log, packed
+          import gzip
           for log in Path("work").glob("*/node.log"):
-              text = log.read_text(errors="replace").splitlines()[-400:]
-              (out / f"{log.parent.name}.node.log").write_text("\n".join(text))
+              with open(log, "rb") as src, gzip.open(out / f"{log.parent.name}.node.log.gz", "wb") as dst:
+                  shutil.copyfileobj(src, dst)
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
