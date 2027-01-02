@@ -16,7 +16,8 @@ name: call scale
 on:
   push:
     branches: ["measure/**"]
-    paths: ["measure/call-scale.json", ".github/workflows/call-scale.yml", "src/ciris_harness/server/**"]
+    # The plan alone starts a run: a branch that measures something else should not rerun it with every change of code.
+    paths: ["measure/call-scale.json"]
 
 permissions:
   contents: read

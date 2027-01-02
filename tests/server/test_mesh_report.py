@@ -70,6 +70,7 @@ def test_measured_traffic_says_what_each_link_carried_and_who_passed_a_stream_on
     said = mr.sentences(m)
     assert "Router passed what Phone sent on to 2 people: it made nothing itself and sent 171 kbit/s." in said
     assert "3 of the 4 links between machines were direct, and 1 went through another node." in said
+    assert any(x.startswith("All links together carried 1.1 times the pictures") or "carried 1.1 times the sound and pictures" in x for x in said)
     assert any(re.match(r"Of the traffic between machines, \d+% went directly and \d+% through another node", x) for x in said)
 
 

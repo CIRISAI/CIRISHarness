@@ -295,6 +295,11 @@ def sentences(m: Dict[str, Any], row: Optional[Dict[str, Any]] = None) -> List[s
             to = {f["to"] for f in m["flows"] if f.get("by") == p["name"]}
             out.append(f"{p['label']} passed what {_list([label[x] for x in p['passes_on']])} sent on to {_n(len(to), 'person', 'people')}: "
                        f"it made {rate(p['made_kbps']) if p['made_kbps'] else 'nothing'} itself and sent {rate(p['sent_kbps'])}.")
+    heard, carried = sum(f["kbps"] for f in m["flows"]), sum((p["ab_kbps"] or 0) + (p["ba_kbps"] or 0) for p in pipes)
+    if m["measured"] and heard and carried:
+        what = "sound and pictures" if any("video_pct" in f for f in m["flows"]) else "sound"
+        out.append(f"All links together carried {carried / heard:.1f} times the {what} that arrived. The rest is packet "
+                   "headers, protection, and copies that came by more than one way.")
     unnamed = [f for f in m["flows"] if f["kbps"] and not f["own_link"] and not f.get("by")]
     if unnamed:
         out.append(f"{_n(len(unnamed), 'path')} came by way of somebody else, and the numbers do not say who.")
@@ -317,6 +322,7 @@ svg.mesh{background:var(--surface);font-family:system-ui,-apple-system,"Segoe UI
 .mesh .gaps{fill:none;stroke:var(--surface);stroke-dasharray:4 9}
 .mesh .hit{fill:none;stroke:transparent;stroke-width:16;pointer-events:stroke}
 .mesh .who{fill:var(--ink);font-size:14px;font-weight:600}.mesh .sub{fill:var(--ink2);font-size:12px}
+.mesh text{paint-order:stroke;stroke:var(--surface);stroke-width:3px;stroke-linejoin:round}
 .mesh .dot{fill:var(--ink);stroke:var(--surface);stroke-width:2}.mesh .away{fill:var(--surface);stroke:var(--unknown);stroke-width:2}
 .mesh .hub{fill:var(--surface);stroke:var(--through);stroke-width:2}.mesh .box{fill:none;stroke:var(--rule);stroke-width:10;stroke-linecap:round}
 .mesh g.p:hover .l{opacity:.65}

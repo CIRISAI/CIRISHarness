@@ -241,7 +241,7 @@ def server_build(n: Node) -> str:
     """What the server calls itself, for the report's second line."""
     try:
         got = subprocess.run([str(n.binary), "--version"], capture_output=True, text=True, timeout=60)
-        return (got.stdout.strip().splitlines() or [""])[-1][:80]
+        return (got.stdout.strip().splitlines() or [""])[0][:80]
     except (OSError, subprocess.SubprocessError):
         return ""
 
