@@ -131,6 +131,16 @@ def test_the_report_says_who_stopped_a_room_and_what_was_not_run(tmp_path):
     assert sorted(p.name for p in made.parent.iterdir()) == ["call-00.svg", "mesh.json", "mesh.svg", "report.html", "report.md"]
 
 
+def test_a_link_that_ended_because_the_other_node_was_stopped_had_held():
+    line = "2027-01-02T08:%s.5Z INFO direct link %s: this link peer=%s %s\n"
+    far = line % ("00:00", "ESTABLISHED", "k0", "took_ms=3000") + "2027-01-02T08:32:03.1Z INFO the last thing it said\n"
+    near = line % ("00:00", "ESTABLISHED", "k2", "took_ms=4000") + line % ("%s", "LOST", "k2", 'cause="lost"')
+    held = mr.links_before(list(TWO), TWO, KEYS, {"p00": mr.links_in(near % "32:07"), "p02": mr.links_in(far)})
+    assert [(p["a"], p["b"]) for p in held["pipes"]] == [("p00", "p02")] and not held["missing"]
+    lost = mr.links_before(list(TWO), TWO, KEYS, {"p00": mr.links_in(near % "20:07"), "p02": mr.links_in(far)})
+    assert lost["missing"] == [{"a": "p00", "b": "p02", "why": "lost again: lost"}]           # the other node was still there
+
+
 def test_a_room_out_of_time_is_not_laid_on_the_person_who_was_waiting():
     people = mr.links_before(list(TWO), TWO, KEYS, {})["people"]
     said = mr.room_words({"people": 2, "asked": 3, "secs_each": [5.0], "room_secs": 65.0, "time_up": True}, people)
