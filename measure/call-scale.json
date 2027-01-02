@@ -1,8 +1,8 @@
 {
-  "$comment": "CIRISServer#1121: how long a room takes to seat its next member with the server's cure for slow rooms. The room of sixteen is seated as in the first round (22061b4cf), so that the two tables compare; each seat says when the members had it and when the newcomer did. 8:audio twice is a first and a second call of eight.",
+  "$comment": "CIRISServer#1121: how long a room takes to seat its next member with the whole of the server's cure for slow rooms (a newcomer gets how everybody came in, with their own yes). This server also takes a newer Edge (103d6655) than the two rounds before. The room of sixteen is seated as in the first round (22061b4cf), so that the two tables compare; each seat says when the members had it and when the newcomer did. 8:audio twice is a first and a second call of eight.",
   "server": {
     "repo": "CIRISAI/CIRISServer",
-    "ref": "SERVER_REF",
+    "ref": "8a4d4eff83a143629cc0d805143dbdf59d9d1937",
     "features": "test-anchor"
   },
   "runs": [
