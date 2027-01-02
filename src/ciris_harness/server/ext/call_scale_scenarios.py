@@ -13,14 +13,33 @@ the nodes' own counters say was dropped, and what each node cost in CPU (whole p
     HARNESS_SCALE_VIDEO_PEOPLE  what every member's join says of its app: video with up to so many people
                           (`video_people`; unset: nothing is said, and a node holds video to two)
 
-    HARNESS_SCALE_UPLINK_KBIT   every node's datagrams leave through a line of this many kbit/s (Linux, root by
-                          `sudo -n`: a cgroup, a packet mark and an htb class per node on `lo`). On one machine a
-                          node's uplink has no end, so every sender sends to everybody itself; with a line this
-                          narrow a sender must leave some members to be reached through others
+    HARNESS_SCALE_MOST    the most people a call holds (16): `call_classroom` and `call_livestream` stop their
+                          ladders there
+    HARNESS_SCALE_UPLINK_KBIT   what every node sends to other nodes leaves through a line of this many kbit/s
+                          (Linux, root by `sudo -n`: a cgroup, a packet mark and an htb class per node on `lo`; the
+                          nodes are started again inside their cgroups). On one machine a node's uplink has no end,
+                          so every sender sends to everybody itself; with a line this narrow a sender must leave
+                          some members to be reached through others. `first:1500` narrows the first node alone
+                          (the teacher, the phone), `first:1500,rest:20000` both
+    HARNESS_SCALE_CODES   "all": every pair exchanges contact codes and has a link of its own. Otherwise a star:
+                          what two people who are not the founder send each other crosses the founder's node
 
 Where the node answers `GET /v1/chat/{room}/call/numbers` (CIRISServer's refactor line), each node is asked once a
 second while a cell is measured, and the cell's `numbers` say what the links and streams did: how many links a node
 held, what it sent and received, what was lost, and which of the call's counters moved.
+
+A cell can also be one of two shapes, each with a target it is measured against:
+
+    class:<students>[:<teacher's profile>[:<students' profile>]]   (CLASS_TARGET students, 360p and thumb)
+        a teacher and a class. Everybody sends; what counts is that the teacher sees every student and every
+        student sees the teacher, so each student asks the others for their sound alone.
+    live:<viewers>[:<profile>]                                     (LIVE_TARGET viewers, 360p)
+        one phone films, one ordinary member is in the room beside it, and the viewers watch. The phone and the
+        viewers relay for nobody (`relay: false`, as a phone's app joins); the member beside them joins as any
+        desktop does, and is the only one who can pass the phone's picture on.
+
+`call_classroom` and `call_livestream` run a ladder of their shape up to the target or to HARNESS_SCALE_MOST people
+(16: what a call holds today), whichever is less, and say how far that is from the target.
 
 Every node runs on this machine, so a cell that runs out of CPU is this machine's limit: `host_cpu_pct` says so, and
 `node_cpu_cores` is the figure that carries to a call with a machine for each person. Nothing here is judged against
@@ -36,6 +55,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -54,8 +74,17 @@ QUEUE = os.environ.get("HARNESS_SCALE_QUEUE")
 TOGETHER = os.environ.get("HARNESS_SCALE_TOGETHER") == "1"
 #: What each member's join says its app does: video with up to so many people. 0: the join says nothing of it.
 VIDEO_PEOPLE = int(os.environ.get("HARNESS_SCALE_VIDEO_PEOPLE") or 0)
-#: Every node's datagrams leave through a line of this many kbit/s. 0: as the machine gives it.
-UPLINK_KBIT = int(os.environ.get("HARNESS_SCALE_UPLINK_KBIT") or 0)
+#: "all": every pair exchanges contact codes, so every two nodes have a link of their own. Otherwise a star: the
+#: founder and each person, and what two others send each other crosses the founder's node.
+CODES = os.environ.get("HARNESS_SCALE_CODES", "")
+#: What a node sends to other nodes leaves through a line of so many kbit/s: "600" (every node), "first:1500" (the
+#: first node alone), "first:1500,rest:20000". Empty: as the machine gives it.
+UPLINK = os.environ.get("HARNESS_SCALE_UPLINK_KBIT", "")
+#: The most people a call holds today (CIRISEdge's MAX_ATTENDEES): the shapes' ladders stop there.
+MOST = int(os.environ.get("HARNESS_SCALE_MOST") or 16)
+#: The design targets (the owner, 2027-01-01; CIRISEdge has the same): a teacher sees fifty students, and a hundred
+#: people watch one phone through one ordinary member of the room.
+CLASS_TARGET, LIVE_TARGET = 50, 100
 FREEZE_MS = 200.0
 LATE_MS = 400.0          # the live budget here: a video frame later than this is of no use in a conversation
 _TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100     # this module is imported everywhere
@@ -68,6 +97,91 @@ def cells_of(text: str) -> List[Tuple[int, str, int]]:
         n = int(p[0])
         out.append((n, p[1], int(p[2]) if len(p) > 2 else n))
     return out
+
+
+@dataclass
+class Plan:
+    """One call: who sends what, who relays, who looks at whom, and which streams the call is about."""
+    cell: str
+    people: int
+    #: per member: a profile, "audio" (sound alone) or None (sends nothing)
+    send: List[Optional[str]]
+    #: per member: what its join says of relaying. None: nothing, which is what a desktop's app says.
+    relay: List[Optional[bool]]
+    #: (viewer, sender) the call is about. Empty: every pair.
+    wanted: List[Tuple[int, int]] = field(default_factory=list)
+    #: (viewer, member): the viewer asks this member for sound alone
+    sound_only: List[Tuple[int, int]] = field(default_factory=list)
+    roles: List[str] = field(default_factory=list)
+    shape: str = ""
+    target: int = 0
+    #: how many the shape counts toward its target (students, viewers)
+    counted: int = 0
+
+    @property
+    def video(self) -> bool:
+        return any(x and x != "audio" for x in self.send)
+
+    @property
+    def profiles(self) -> List[str]:
+        return sorted({x for x in self.send if x and x != "audio"})
+
+    @property
+    def senders(self) -> List[int]:
+        return [i for i, x in enumerate(self.send) if x]
+
+
+def plain(people: int, profile: str, senders: int, cell: str = "") -> Plan:
+    return Plan(cell or f"{people}:{profile}:{senders}", people,
+                [profile if i < senders else None for i in range(people)], [None] * people)
+
+
+def classroom(students: int, teacher: str = "360p", student: str = "thumb") -> Plan:
+    n = students + 1
+    return Plan(f"class:{students}:{teacher}:{student}", n, [teacher] + [student] * students, [None] * n,
+                wanted=[(0, i) for i in range(1, n)] + [(i, 0) for i in range(1, n)],
+                sound_only=[(i, j) for i in range(1, n) for j in range(1, n) if i != j],
+                roles=["teacher"] + ["student"] * students, shape="class", target=CLASS_TARGET, counted=students)
+
+
+def livestream(viewers: int, profile: str = "360p") -> Plan:
+    n = viewers + 2
+    return Plan(f"live:{viewers}:{profile}", n, [profile] + [None] * (n - 1), [False, None] + [False] * viewers,
+                wanted=[(i, 0) for i in range(2, n)], roles=["phone", "router"] + ["viewer"] * viewers,
+                shape="live", target=LIVE_TARGET, counted=viewers)
+
+
+def plans_of(text: str) -> List[Plan]:
+    out = []
+    for c in text.split(","):
+        p = c.strip().split(":")
+        if p[0] == "class":
+            out.append(classroom(int(p[1]), *p[2:4]))
+        elif p[0] == "live":
+            out.append(livestream(int(p[1]), *p[2:3]))
+        else:
+            (n, profile, senders), = cells_of(c)
+            out.append(plain(n, profile, senders, c.strip()))
+    return out
+
+
+def ladder(shape: str, most: int) -> str:
+    """The cells of a shape's own scenario: up its steps to the target, or to what a call of `most` people holds."""
+    steps, over, target = ((3, 7, 15, 24, 50), 1, CLASS_TARGET) if shape == "class" else ((2, 6, 14, 30, 100), 2, LIVE_TARGET)
+    top = min(target, most - over)
+    return ",".join(f"{shape}:{k}" for k in sorted({k for k in steps if k <= top} | {top}))
+
+
+def uplinks_of(text: str, count: int) -> List[int]:
+    """kbit/s for each of `count` nodes, 0 for a node whose line is left as it is."""
+    if not text.strip():
+        return [0] * count
+    if text.strip().isdigit():
+        return [int(text)] * count
+    said = dict(x.strip().split(":") for x in text.split(","))
+    if set(said) - {"first", "rest"}:
+        raise MeshError(f"HARNESS_SCALE_UPLINK_KBIT is a number, or first:<kbit> and rest:<kbit>, not {text!r}")
+    return [int(said.get("first", 0))] + [int(said.get("rest", 0))] * (count - 1)
 
 
 def _stat(path: str) -> Tuple[str, int]:
@@ -167,15 +281,16 @@ SETTLE_S = float(os.environ.get("HARNESS_SCALE_SETTLE") or 40)
 AGAIN: List[str] = []
 
 
-def _settled(nodes: List[Node], room: str, bound: float = 0.0, video: bool = False) -> float:
+def _settled(nodes: List[Node], room: str, bound: float = 0.0, video: bool = False,
+             relay: Optional[List[Optional[bool]]] = None) -> float:
     """Seconds until every one of `nodes` says every other is connected (-1: not within `bound`)."""
     t, bound = time.monotonic(), bound or SETTLE_S
     while time.monotonic() - t < bound:
         views = [(n.api("GET", f"/v1/chat/{room}/call")[1] or {}).get("joined") or {} for n in nodes]
         people = [(v.get("in_call") or {}).get("people") or [] for v in views]
-        for n, v in zip(nodes, views):
+        for i, (n, v) in enumerate(zip(nodes, views)):
             if not v and SETTLE_S > 40:
-                st, _ = n.api("POST", f"/v1/chat/{room}/call", join_body(video))
+                st, _ = n.api("POST", f"/v1/chat/{room}/call", join_body(video, relay[i] if relay else None))
                 AGAIN.append(f"{n.name}@{time.monotonic() - t:.0f}s:{st}")
         if all(sum(1 for p in ps if p.get("connected")) >= len(nodes) - 1 for ps in people):
             time.sleep(PACED)
@@ -184,19 +299,26 @@ def _settled(nodes: List[Node], room: str, bound: float = 0.0, video: bool = Fal
     return -1.0
 
 
-def uplink_commands(names_pids: List[Tuple[str, int]], kbit: int, dev: str = "lo") -> List[List[str]]:
-    """What gives each node a line of `kbit` for its datagrams, in order. TCP is left alone: the members' own
-    sockets to their nodes and this run's questions ride it. A datagram waits in its node's class and is dropped
-    when 64 wait there, as on a narrow line's own queue."""
-    out = [["mkdir", "-p", "/sys/fs/cgroup/ciris-scale"],
+UPLINK_ROOT = "ciris-scale"
+#: The nodes that have a line, in the order of their classes.
+NARROWED: List[str] = []
+
+
+def uplink_commands(nodes: List[Tuple[str, int, int]], dev: str = "lo") -> List[List[str]]:
+    """What gives each node (name, its API port, kbit/s) a line for what it sends to other nodes, in order: a
+    cgroup, a mark on the packets of sockets made in it, and an htb class for the mark. What a node answers on its
+    own API port is left alone: the members' sockets and this run's questions ride that."""
+    out = [["mkdir", "-p", f"/sys/fs/cgroup/{UPLINK_ROOT}"],
            ["tc", "qdisc", "replace", "dev", dev, "root", "handle", "1:", "htb", "default", "999"],
            ["tc", "class", "replace", "dev", dev, "parent", "1:", "classid", "1:999", "htb", "rate", "10gbit"]]
-    for i, (name, pid) in enumerate(names_pids, 1):
-        group = f"ciris-scale/{name}"
+    for i, (name, api, kbit) in enumerate(nodes, 1):
+        if not kbit:
+            continue
+        group = f"{UPLINK_ROOT}/{name}"
+        mine = ["iptables", "-t", "mangle", "-A", "OUTPUT", "-o", dev, "-m", "cgroup", "--path", group]
         out += [["mkdir", "-p", f"/sys/fs/cgroup/{group}"],
-                ["sh", "-c", f"echo {int(pid)} > /sys/fs/cgroup/{group}/cgroup.procs"],
-                ["iptables", "-t", "mangle", "-A", "OUTPUT", "-o", dev, "-p", "udp", "-m", "cgroup", "--path", group,
-                 "-j", "MARK", "--set-mark", str(i)],
+                [*mine, "-p", "tcp", "--sport", str(int(api)), "-j", "RETURN"],
+                [*mine, "-j", "MARK", "--set-mark", str(i)],
                 ["tc", "class", "replace", "dev", dev, "parent", "1:", "classid", f"1:{i}", "htb",
                  "rate", f"{kbit}kbit", "ceil", f"{kbit}kbit"],
                 ["tc", "qdisc", "replace", "dev", dev, "parent", f"1:{i}", "handle", f"{100 + i}:", "pfifo", "limit", "64"],
@@ -205,11 +327,27 @@ def uplink_commands(names_pids: List[Tuple[str, int]], kbit: int, dev: str = "lo
     return out
 
 
-def cap_uplinks(nodes: List[Node], kbit: int) -> None:
-    for cmd in uplink_commands([(n.name, n.proc.pid) for n in nodes], kbit):
+def uplink_wrap(name: str) -> List[str]:
+    """A node is started under this: the shell puts itself into the node's cgroup and becomes the node. A socket
+    belongs to the cgroup its process was in when it was made, so a node moved after its start would be missed."""
+    return ["sh", "-c", f'echo $$ | sudo -n tee /sys/fs/cgroup/{UPLINK_ROOT}/{name}/cgroup.procs > /dev/null && exec "$@"',
+            "sh"]
+
+
+def cap_uplinks(nodes: List[Node], kbits: List[int]) -> None:
+    """Every node that gets a line is started again, inside a cgroup whose packets leave through it."""
+    nodes = [n for n, k in zip(nodes, kbits) if k]
+    for cmd in uplink_commands([(n.name, n.port + 1, k) for n, k in zip(nodes, [k for k in kbits if k])]):
         got = subprocess.run(["sudo", "-n", *cmd], capture_output=True, text=True)
         if got.returncode:
             raise MeshError(f"the uplink could not be narrowed: {' '.join(cmd)}: {got.stderr.strip()[:300]}")
+    for n in nodes:
+        n.stop()
+        n.wrap = uplink_wrap(n.name)
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda n: (n.start(), n.login()), nodes))
+    time.sleep(20)
+    NARROWED[:] = [n.name for n in nodes]
 
 
 def uplink_parse(text: str, count: int) -> Dict[str, Any]:
@@ -226,8 +364,9 @@ def uplink_sent(count: int, dev: str = "lo") -> Dict[str, Any]:
     return uplink_parse(got.stdout, count)
 
 
-def join_body(video: bool) -> Dict[str, Any]:
-    return {"video": video, **({"video_people": VIDEO_PEOPLE} if VIDEO_PEOPLE else {})}
+def join_body(video: bool, relay: Optional[bool] = None) -> Dict[str, Any]:
+    return {"video": video, **({"video_people": VIDEO_PEOPLE} if VIDEO_PEOPLE else {}),
+            **({} if relay is None else {"relay": relay})}
 
 
 class Numbers:
@@ -262,6 +401,19 @@ class Numbers:
         self.stop.set()
         self.thread.join(timeout=10)
         return None if self.absent else numbers_of(self.rows)
+
+    def by_node(self) -> Dict[str, Dict[str, float]]:
+        """Each node's own middle sample: its links, what it sent and received, and how many links it fed (a link
+        it sent over 20 kbit/s on: more than a call's control messages)."""
+        out = {}
+        for name, got in self.rows.items():
+            legs = [x.get("legs") or [] for _, x in got]
+            if legs:
+                out[name] = {"links": _mid([float(len(ls)) for ls in legs]),
+                             "send_kbps": _mid([sum(leg.get("send_bps") or 0 for leg in ls) / 1000 for ls in legs]),
+                             "recv_kbps": _mid([sum(leg.get("recv_bps") or 0 for leg in ls) / 1000 for ls in legs]),
+                             "feeds": _mid([float(sum(1 for leg in ls if (leg.get("send_bps") or 0) > 20_000)) for ls in legs])}
+        return out
 
 
 def _mid(xs: List[float]) -> Optional[float]:
@@ -327,10 +479,13 @@ def numbers_of(rows: Dict[str, List[Tuple[float, Dict[str, Any]]]]) -> Dict[str,
             "counters_per_s_per_node": {k: round(v / per, 1) for k, v in sorted(moved.items())}}
 
 
-def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int, clips: Path,
-             label: str) -> Dict[str, Any]:
-    video = profile != "audio"
-    row: Dict[str, Any] = {"people": len(nodes), "profile": profile, "senders": senders}
+def run_cell(ctx: Ctx, room: str, nodes: List[Node], plan: Plan, clips: Path, label: str) -> Dict[str, Any]:
+    video, txs = plan.video, plan.senders
+    profile = "+".join(plan.profiles) or "audio"
+    row: Dict[str, Any] = {"people": len(nodes), "profile": profile, "senders": len(txs), "cell": plan.cell}
+    if plan.shape:
+        row.update(shape=plan.shape, target=plan.target, counted=plan.counted)
+    relay_of = {n.name: plan.relay[i] for i, n in enumerate(nodes)}
     work = ctx.mesh.work / "scale" / label
     work.mkdir(parents=True, exist_ok=True)
     joins, ids = [], set()
@@ -341,7 +496,7 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
 
         def press(n: Node) -> Tuple[int, Any, float]:
             t = time.monotonic()
-            st, j = n.api("POST", f"/v1/chat/{room}/call", join_body(video))
+            st, j = n.api("POST", f"/v1/chat/{room}/call", join_body(video, relay_of[n.name]))
             return st, j, round(time.monotonic() - t, 2)
 
         if TOGETHER:
@@ -352,7 +507,7 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
             first = str((answers[0][1] or {}).get("call_id"))
             for i, n in enumerate(nodes[1:], 1):
                 if PACED and i > 1:
-                    row.setdefault("settled_s", []).append(_settled(nodes[:i], room, video=video))
+                    row.setdefault("settled_s", []).append(_settled(nodes[:i], room, video=video, relay=plan.relay))
                 t = time.monotonic()
                 while first not in json.dumps(n.api("GET", f"/v1/chat/{room}/call")[1]) and time.monotonic() - t < 20:
                     time.sleep(0.1)
@@ -368,17 +523,26 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
         row.update(join_s=joins, calls_at_join=len(ids))
         tags = {n.name: (n.name.encode() + b"\0" * 8)[:8].hex() for n in nodes}
         if PACED:
-            row.setdefault("settled_s", []).append(_settled(nodes, room, video=video))
+            row.setdefault("settled_s", []).append(_settled(nodes, room, video=video, relay=plan.relay))
         row["pressed_again"] = list(AGAIN)
+        if plan.sound_only:
+            # Each such viewer asks that member for sound alone (`POST .../call/layers`).
+            who = {m: getattr(nodes[m], "person", "") or nodes[m].whoami() for m in {m for _, m in plan.sound_only}}
+            asked = [nodes[v].api("POST", f"/v1/chat/{room}/call/layers",
+                                  {"member": who[m], "policy": "audio_only"})[0] for v, m in plan.sound_only]
+            row["sound_only_asked"] = {"asked": len(asked), "taken": sum(1 for st in asked if st in (200, 204)),
+                                       "answers": sorted(set(asked))}
         start = time.time_ns() + int(4e9)
         stop_ns = start + int((WARM_S + SECS) * 1e9)
         procs = []
         for i, n in enumerate(nodes):
+            mine = plan.send[i] if plan.send[i] != "audio" else None
             job = {"url": n.url, "room": room, "name": n.name, "tag": tags[n.name],
-                   "tags": {v: k for k, v in tags.items()}, "clips": str(clips), "video": profile if video else None,
-                   "start_ns": start, "stop_ns": stop_ns, "phase_s": i * 0.137, "send": i < senders,
+                   "tags": {v: k for k, v in tags.items()}, "clips": str(clips), "video": mine,
+                   "video_of": {nodes[t].name: plan.send[t] for t in txs if plan.send[t] != "audio"},
+                   "start_ns": start, "stop_ns": stop_ns, "phase_s": i * 0.137, "send": i in txs,
                    "out": str(work / f"{n.name}.json")}
-            if video and i == len(nodes) - 1:
+            if video and i == len(nodes) - 1 and plan.send[0] not in (None, "audio"):
                 job.update(dump=str(work / "seen.h264"), dump_from=nodes[0].name)
             (work / f"{n.name}.job").write_text(json.dumps(job))
             procs.append(subprocess.Popen([sys.executable, "-m", "ciris_harness.server.av_member",
@@ -388,15 +552,17 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
         time.sleep(max(0.0, t0 / 1e9 - time.time()))
         m0, c0, h0, w0 = [_metrics(n) for n in nodes], [_cpu(n.proc.pid) for n in nodes], _host(), time.monotonic()
         numbers = Numbers(nodes, room).start()
-        u0 = uplink_sent(len(ctx.mesh.people)) if UPLINK_KBIT else {}
+        u0 = uplink_sent(len(NARROWED)) if NARROWED else {}
         time.sleep(max(0.0, t1 / 1e9 - time.time()))
         c1, h1, w1 = [_cpu(n.proc.pid) for n in nodes], _host(), time.monotonic()
         row["numbers"] = numbers.end()
-        if UPLINK_KBIT:
-            u1, secs = uplink_sent(len(ctx.mesh.people)), max(w1 - w0, 1e-9)
-            sent = [round((u1[k]["bytes"] - u0.get(k, {}).get("bytes", 0)) * 8 / 1000 / secs) for k in u1]
-            row["uplink"] = {"kbit": UPLINK_KBIT, "sent_kbps_each": sorted(sent, reverse=True)[:len(nodes)],
-                             "dropped": sum(u1[k]["dropped"] - u0.get(k, {}).get("dropped", 0) for k in u1)}
+        by_node = numbers.by_node()
+        if NARROWED:
+            u1, secs = uplink_sent(len(NARROWED)), max(w1 - w0, 1e-9)
+            row["uplink"] = {"kbit": UPLINK, "lines": {
+                NARROWED[int(k) - 1]: {"sent_kbps": round((u1[k]["bytes"] - u0.get(k, {}).get("bytes", 0)) * 8 / 1000 / secs),
+                                       "dropped": u1[k]["dropped"] - u0.get(k, {}).get("dropped", 0)}
+                for k in u1 if NARROWED[int(k) - 1] in relay_of}}
         m1 = [_metrics(n) for n in nodes]
         states = [n.api("GET", f"/v1/chat/{room}/call")[1] for n in nodes]
         for p in procs:
@@ -415,15 +581,24 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
         for n in nodes:
             n.api("DELETE", f"/v1/chat/{room}/call")
     span = w1 - w0
+    senders = [nodes[t] for t in txs]
     firsts = [min((g[3] for g in recs[rx.name]["got"].get(tx.name, [])), default=None)
-              for rx in nodes for tx in nodes[:senders] if rx is not tx]
+              for rx in nodes for tx in senders if rx is not tx]
     row["all_flowing_s"] = None if None in firsts else round((max(firsts) - start) / 1e9, 1)
     # -- media, every stream --
     for media, name in (("v", "video"), ("a", "audio")):
         if media == "v" and not video:
             continue
-        vs = {(rx.name, tx.name): view(recs[tx.name]["sent"], recs[rx.name]["got"].get(tx.name, []), t0, t1, media)
-              for rx in nodes for tx in nodes[:senders] if rx is not tx}
+        every = {(rx.name, tx.name): view(recs[tx.name]["sent"], recs[rx.name]["got"].get(tx.name, []), t0, t1, media)
+                 for rx in nodes for tx in senders if rx is not tx
+                 and (media == "a" or plan.send[nodes.index(tx)] != "audio")}
+        about = {(nodes[v].name, nodes[t].name) for v, t in plan.wanted}
+        # A shape is about some of the streams: those are the cell's figures, and the rest are said beside them.
+        vs = {k: v for k, v in every.items() if not about or k in about}
+        if about:
+            rest = {k: v for k, v in every.items() if k not in about}
+            row[f"{name}_beside"] = {"streams": len(rest), "arrived_pct": round(
+                100 * sum(v["got"] for v in rest.values()) / (sum(v["sent"] for v in rest.values()) or 1), 1)}
         sent = sum(v["sent"] for v in vs.values()) or 1
         lat = [x for v in vs.values() for x in v["lat"]]
         o = {"streams": len(vs), "arrived_pct": round(100 * sum(v["got"] for v in vs.values()) / sent, 1),
@@ -432,6 +607,14 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
              "silent_streams": sum(1 for v in vs.values() if not v["got"])}
         if media == "v":
             dec = [100 * v["decodable"] / v["sent"] for v in vs.values() if v["sent"]]
+            if plan.shape:
+                # Toward the target: the students the teacher sees, the viewers who see the phone. "Sees" is nine
+                # pictures in ten decodable and under a tenth of the time frozen.
+                fine = {k for k, v in vs.items() if v["sent"] and v["decodable"] >= 0.9 * v["sent"]
+                        and v["frozen_ms"] <= 0.1 * (t1 - t0) / 1e6}
+                seen = ({tx for rx, tx in fine if rx == nodes[0].name} if plan.shape == "class"
+                        else {rx for rx, tx in fine})
+                row["reached"] = len(seen)
             o.update(decodable_pct=round(100 * sum(v["decodable"] for v in vs.values()) / sent, 1),
                      worst_stream_decodable_pct=round(min(dec, default=0), 1),
                      frozen_pct=round(100 * sum(v["frozen_ms"] for v in vs.values()) / (len(vs) * (t1 - t0) / 1e6), 1),
@@ -445,6 +628,16 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
         for t, (name, v) in b["threads"].items():
             if t in a["threads"]:
                 busiest[name] = max(busiest.get(name, 0.0), round((v - a["threads"][t][1]) / _TICK / span, 2))
+    roles = plan.roles or ["member"] * len(nodes)
+    row["by_role"] = {}
+    for role in dict.fromkeys(roles):
+        mine = [i for i, r in enumerate(roles) if r == role]
+        nums = [by_node[nodes[i].name] for i in mine if nodes[i].name in by_node]
+        row["by_role"][role] = {
+            "nodes": len(mine), "cpu_cores": {"mean": round(sum(cores[i] for i in mine) / len(mine), 2),
+                                              "max": max(cores[i] for i in mine)},
+            **({"send_kbps": _mid([x["send_kbps"] for x in nums]), "recv_kbps": _mid([x["recv_kbps"] for x in nums]),
+                "links": _mid([x["links"] for x in nums]), "feeds": _mid([x["feeds"] for x in nums])} if nums else {})}
     row.update(node_cpu_cores={"mean": round(sum(cores) / len(cores), 2), "max": max(cores)},
                busiest_threads=dict(sorted(busiest.items(), key=lambda kv: -kv[1])[:4]),
                rss_mb=max(x["rss_mb"] for x in c1),
@@ -497,7 +690,9 @@ def stage_scale_codes(ctx: Ctx) -> None:
         n.api("POST", "/v1/federation/announce", {})
         codes[n.name] = (n.api("GET", "/v1/self/contact-code")[1] or {}).get("code")
     hub, secs = people[0], []
-    for n in people[1:]:
+    pairs = ([(x, y) for i, x in enumerate(people) for y in people[i + 1:]] if CODES == "all"
+             else [(hub, n) for n in people[1:]])
+    for hub, n in pairs:
         t = time.monotonic()
         for a, b in ((hub, n), (n, hub)):
             for _ in range(3):
@@ -576,8 +771,8 @@ def _queue(ctx: Ctx, room: str) -> None:
                     k, v = kv.split("=")
                     globals()[k] = float(v)
                 try:
-                    (k, profile, senders), = cells_of(rest[0])
-                    row = run_cell(ctx, room, seated[:k], profile, senders, clips, f"q{i:03d}")
+                    plan, = plans_of(rest[0])
+                    row = run_cell(ctx, room, seated[:plan.people], plan, clips, f"q{i:03d}")
                 finally:
                     globals().update({x: was[x] for x in ("SECS", "WARM_S", "PACED", "TOGETHER", "SETTLE_S")})
                 i += 1
@@ -588,36 +783,43 @@ def _queue(ctx: Ctx, room: str) -> None:
         print(f"DONE {lines[at - 1]}", flush=True)
 
 
-def stage_call_scale(ctx: Ctx) -> None:
+def stage_call_scale(ctx: Ctx, cells: str = "") -> None:
     room = ctx.values["scale_room"]
     if not Path("/proc/self/stat").exists():
         raise MeshError("call_scale reads what a call costs from /proc, so it runs on Linux only")
     if QUEUE:
         return _queue(ctx, room)
-    cells = cells_of(CELLS)
+    plans = plans_of(cells or CELLS)
     clips = Path(os.environ.get("HARNESS_SCALE_CLIPS") or ctx.mesh.work / "clips")
-    names = sorted({p for _, p, _ in cells} & set(av_clip.PROFILES))
+    names = sorted({x for plan in plans for x in plan.profiles} & set(av_clip.PROFILES))
     if names or not (clips / "audio.json").exists():
         src = os.environ.get("HARNESS_SCALE_SOURCE")
         if not src and any(not (clips / f"{n}.json").exists() for n in names):
             raise MeshError("call_scale needs HARNESS_SCALE_SOURCE, a video file to encode, or HARNESS_SCALE_CLIPS")
         av_clip.make(Path(src or "/nonexistent"), clips, names)
     people = [n for n in ctx.mesh.people if n.token]
-    if UPLINK_KBIT:
-        cap_uplinks(people, UPLINK_KBIT)
-        print("SETUP " + json.dumps({"uplink_kbit_each": UPLINK_KBIT, "nodes": len(people)}), flush=True)
+    lines = uplinks_of(UPLINK, len(people))
+    if any(lines):
+        cap_uplinks(people, lines)
+        print("SETUP " + json.dumps({"uplink_kbit": UPLINK, "nodes_with_a_line": len(NARROWED)}), flush=True)
     rows: List[Dict[str, Any]] = []
     idle = float(os.environ.get("HARNESS_SCALE_IDLE", "0"))
-    for i, (k, profile, senders) in enumerate(cells):
+    for i, plan in enumerate(plans):
         if i:
             time.sleep(5)
+        if plan.people > len(people):
+            row = {"people": plan.people, "profile": "+".join(plan.profiles) or "audio", "senders": len(plan.senders),
+                   "cell": plan.cell, "error": f"{plan.people} people, and {len(people)} nodes were started"}
+            rows.append(row)
+            print("SCALE " + json.dumps(row), flush=True)
+            continue
         if idle:  # what the same nodes cost with no call
             a, w = [_cpu(n.proc.pid)["total"] for n in people], time.monotonic()
             time.sleep(idle)
             b, w = [_cpu(n.proc.pid)["total"] for n in people], time.monotonic() - w
             print("IDLE " + json.dumps({"before_cell": i, "nodes": len(people),
                                         "cores": [round((y - x) / _TICK / w, 2) for x, y in zip(a, b)]}), flush=True)
-        row = run_cell(ctx, room, people[:k], profile, senders, clips, f"{i:02d}-{k}-{profile}-{senders}")
+        row = run_cell(ctx, room, people[:plan.people], plan, clips, f"{i:02d}-{plan.cell.replace(':', '-')}")
         rows.append(row)
         ctx.step("scale:cell", proves="one call: what its viewers saw and what it cost", **row)
         print("SCALE " + json.dumps(row), flush=True)
@@ -627,21 +829,62 @@ def stage_call_scale(ctx: Ctx) -> None:
                           died=dead)
             break
         if row.get("error"):
-            ctx.step.fail("scale:cell_NOT", "the call could not be held", people[:k], r"call|leg|refus",
+            ctx.step.fail("scale:cell_NOT", "the call could not be held", people[:plan.people], r"call|leg|refus",
                           error=row["error"])
     ctx.values["scale"] = rows
     print(table(rows), flush=True)
+    for shape in dict.fromkeys(p.shape for p in plans if p.shape):
+        mine = [r for r in rows if r.get("shape") == shape]
+        best = max((r for r in mine if not r.get("error")), key=lambda r: r.get("reached", 0), default=None)
+        said = {"shape": shape, "target": mine[0]["target"], "reached": best.get("reached", 0) if best else 0,
+                "in_a_call_of": best["people"] if best else 0, "most_people_a_call_holds": MOST,
+                "largest_asked": max(r["people"] for r in mine)}
+        print("TARGET " + json.dumps(said), flush=True)
+        ctx.step("scale:target", proves="how far the shape got toward its design target; a measurement, not a bar",
+                 **said)
 
 
-def _need() -> int:
+def stage_call_classroom(ctx: Ctx) -> None:
+    stage_call_scale(ctx, os.environ.get("HARNESS_SCALE_CELLS") or ladder("class", MOST))
+
+
+def stage_call_livestream(ctx: Ctx) -> None:
+    stage_call_scale(ctx, os.environ.get("HARNESS_SCALE_CELLS") or ladder("live", MOST))
+
+
+def stage_scale_codes_all(ctx: Ctx) -> None:
+    """Every pair exchanges contact codes, so every two nodes have a link of their own: in a star, what two people
+    send each other crosses the founder's node, and the founder of these rooms is the teacher or the phone."""
+    global CODES
+    was, CODES = CODES, "all"
+    try:
+        stage_scale_codes(ctx)
+    finally:
+        CODES = was
+
+
+def _need(cells: str = "") -> int:
     if os.environ.get("HARNESS_SCALE_NODES"):
         return int(os.environ["HARNESS_SCALE_NODES"])
-    return max(n for n, _, _ in cells_of(CELLS))
+    return max(p.people for p in plans_of(cells or CELLS))
 
 
-STAGES = {"scale_codes": stage_scale_codes, "scale_room": stage_scale_room, "call_scale": stage_call_scale}
-SCENARIOS = {"call_scale": ("scale-codes-only", ["boot", "claim", "scale_codes", "scale_room", "call_scale"])}
+def _people(count: int) -> Dict[str, Any]:
+    return {"nodes": [{"id": f"p{i:02d}"} for i in range(count)]}
+
+
+STAGES = {"scale_codes": stage_scale_codes, "scale_codes_all": stage_scale_codes_all, "scale_room": stage_scale_room,
+          "call_scale": stage_call_scale, "call_classroom": stage_call_classroom,
+          "call_livestream": stage_call_livestream}
+SCENARIOS = {"call_scale": ("scale-codes-only", ["boot", "claim", "scale_codes", "scale_room", "call_scale"]),
+             "call_classroom": ("scale-classroom", ["boot", "claim", "scale_codes_all", "scale_room", "call_classroom"]),
+             "call_livestream": ("scale-livestream", ["boot", "claim", "scale_codes_all", "scale_room", "call_livestream"])}
 PLANS = {"scale_codes": "the founder and each person exchange contact codes",
+         "scale_codes_all": "every pair exchanges contact codes",
          "scale_room": "a private room of everyone",
-         "call_scale": "one video call per cell, every member sending a real clip: what viewers saw, what it cost"}
-TOPOLOGIES = {"scale-codes-only": {"nodes": [{"id": f"p{i:02d}"} for i in range(_need())]}}
+         "call_scale": "one video call per cell, every member sending a real clip: what viewers saw, what it cost",
+         "call_classroom": "a teacher and a class, up a ladder of class sizes: how many students the teacher sees",
+         "call_livestream": "one phone films, one member passes it on: how many viewers see it"}
+TOPOLOGIES = {"scale-codes-only": _people(_need()),
+              "scale-classroom": _people(_need(os.environ.get("HARNESS_SCALE_CELLS") or ladder("class", MOST))),
+              "scale-livestream": _people(_need(os.environ.get("HARNESS_SCALE_CELLS") or ladder("live", MOST)))}

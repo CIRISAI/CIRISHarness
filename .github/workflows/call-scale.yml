@@ -1,5 +1,8 @@
 # How large a call can get, measured: `ciris-harness server call_scale` on a CIRISServer commit built here.
 #
+# The scenarios themselves are `ciris-harness server call_scale`, `call_classroom` and `call_livestream` (docs/server.md):
+# anybody can run them on a Linux machine with a server binary. This workflow is one way to run them on a commit.
+#
 # A push to a `measure/**` branch runs what measure/call-scale.json says: one build of the server (kept in the cache
 # by commit and features, so a second push builds nothing), then one job per run, each with a private mesh of its own
 # on one runner. No node dials anything but the nodes of its own job, so this holds no mesh on the canonical and is
@@ -47,10 +50,11 @@ jobs:
           assert re.fullmatch(r"[a-z0-9,-]*", s["features"]), s["features"]
           for r in doc["runs"]:
               assert re.fullmatch(r"[a-z0-9-]+", r["name"]), r["name"]
+              assert r.setdefault("scenario", "call_scale") in ("call_scale", "call_classroom", "call_livestream"), r["scenario"]
               for k, v in r["env"].items():
                   assert re.fullmatch(r"(HARNESS|CIRIS_TEST)_[A-Z0-9_]+", k), k
                   assert re.fullmatch(r"[A-Za-z0-9:,._-]*", v), v
-          print("runs=" + json.dumps([{"name": r["name"], "env": json.dumps(r["env"])} for r in doc["runs"]]))
+          print("runs=" + json.dumps([{"name": r["name"], "scenario": r["scenario"], "env": json.dumps(r["env"])} for r in doc["runs"]]))
           print(f"repo={s['repo']}\nref={s['ref']}\nfeatures={s['features']}")
           print(f"key=server-{s['ref']}-{s['features'] or 'plain'}")
           PY
@@ -138,20 +142,22 @@ jobs:
       - name: A clip to send
         run: ffmpeg -v error -f lavfi -i "testsrc2=size=1280x720:rate=30" -t 10 -pix_fmt yuv420p "$RUNNER_TEMP/source.mp4"
       - name: Measure
+        env:
+          SCENARIO: ${{ matrix.run.scenario }}
         run: |
           set -o pipefail
           export HARNESS_SCALE_SOURCE="$RUNNER_TEMP/source.mp4"
           ulimit -n 65536 || true
-          ciris-harness server call_scale --binary "$PWD/bin/ciris-server" --work "$RUNNER_TEMP/scale" \
-            --ready-wait 600 --arrive-wait 600 2>&1 | tee "$RUNNER_TEMP/scale.log" | grep -E "^(SETUP|IDLE|SCALE|\||PASS|FAIL|SKIP|QUEUE_ERROR)|scale:" | cut -c1-2000
+          ciris-harness server "$SCENARIO" --binary "$PWD/bin/ciris-server" --work "$RUNNER_TEMP/scale" \
+            --ready-wait 600 --arrive-wait 600 2>&1 | tee "$RUNNER_TEMP/scale.log" | grep -E "^(SETUP|IDLE|SCALE|TARGET|\||PASS|FAIL|SKIP|QUEUE_ERROR)|scale:" | cut -c1-2000
       - name: Summary
         if: always()
         env:
           NAME: ${{ matrix.run.name }}
         run: |
           mkdir -p out
-          grep -E "^(SETUP|IDLE|SCALE) " "$RUNNER_TEMP/scale.log" > "out/$NAME.jsonl" || true
-          { echo "### $NAME"; echo; grep -E "^\|" "$RUNNER_TEMP/scale.log" || echo "no table: the run did not finish"; echo; nproc | sed 's/^/cores: /'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^(SETUP|IDLE|SCALE|TARGET) " "$RUNNER_TEMP/scale.log" > "out/$NAME.jsonl" || true
+          { echo "### $NAME"; echo; grep -E "^\|" "$RUNNER_TEMP/scale.log" || echo "no table: the run did not finish"; echo; grep -E "^TARGET " "$RUNNER_TEMP/scale.log" | sed 's/^/`/; s/$/`/' || true; echo; nproc | sed 's/^/cores: /'; } >> "$GITHUB_STEP_SUMMARY"
           cp "$RUNNER_TEMP/scale/report.json" "out/$NAME.report.json" 2>/dev/null || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
