@@ -5,6 +5,10 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 
 ## Unreleased
 
+- **A call's report a person can read, with a picture of the mesh** ([docs/server.md](docs/server.md), "What a call looked
+  like"). Who was linked to whom, directly or through another node, and what each link carried, as sentences, a picture
+  whose lines are as thick as the traffic, and a table: `report.html`, `.svg`, `report.md` and `mesh.json`, from
+  `call_scale` and its shapes and from `call_parts_merge --report`. Both measuring workflows put it in the run's summary.
 - **`call_part`: one call measured on several machines and systems** (#117; [docs/server.md](docs/server.md), "A call
   measured on several machines"). One machine measures a call of about eight people honestly. `call_part` runs a share
   of the people on each machine (`HARNESS_PARTS=6,4,4`, `HARNESS_PART`), and the shares are one room and one call: the

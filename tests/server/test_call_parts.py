@@ -176,6 +176,11 @@ def test_the_parts_records_are_merged_into_one_row_and_a_member_without_a_record
     (c0 / "p01.json").write_text(json.dumps({"name": "p01", "sent": [], "got": {"p00": got}}))
     (c1 / "p02.json").write_text(json.dumps({"name": "p02", "sent": [], "got": {"p00": got[:40]}}))
     row, = cp.merge(tmp_path)
+    people = {p["name"]: (p["system"], p.get("not_in")) for p in row["mesh"]["people"]}
+    assert people["p00"] == ("Linux", None) and people["p03"] == ("Windows", "not let in")
+    assert cp.merge_main(["--records", str(tmp_path), "--report", str(tmp_path / "r")]) == 0
+    assert "Person 4 was never let into the call." in (tmp_path / "r" / "report.md").read_text()
+    assert "4 people on 2 machines: 2 on Linux, 2 on Windows." in (tmp_path / "r" / "report.html").read_text()
     assert (row["people"], row["senders"], row["parts"], row["not_in"]) == (4, 1, [0, 1], ["p03"])
     assert row["everybody_connected_s"] is None and row["pressed_again"] == ["p03@41s:200"]
     # three viewers: one saw all eighty measured pictures, one the first twenty of them, one none
@@ -193,7 +198,7 @@ def test_a_leg_is_direct_or_through_another_node_on_this_machine_or_on_another()
     leg = lambda member, path, bps: {"member": member, "path": path, "send_bps": bps}  # noqa: E731
     numbers = {"p00": [[1.0, {"legs": []}],
                        [2.0, {"legs": [leg("k1", "Neighbour", 64000), leg("k2", "Forwarded { hops: 2 }", 300000)]}]],
-               "p02": [[2.0, {"legs": [leg("k0", "Neighbour", 100000), leg("k1", "Neighbour", 50000),
+               "p02": [[2.0, {"legs": [leg("k0", "Direct", 100000), leg("k1", "Neighbour", 50000),
                                        leg("somebody", "Neighbour", 0)]}]],
                "p01": []}
     got = cp.links_of(numbers, where)

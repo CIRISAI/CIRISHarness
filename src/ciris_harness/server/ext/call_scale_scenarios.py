@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -59,7 +60,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from ciris_harness.server import av_clip
+from ciris_harness.server import av_clip, mesh_report
 from ciris_harness.server.ext.media_scenarios import admit, found_room
 from ciris_harness.server.mesh import MeshError, Node, _strip_ansi
 from ciris_harness.server.scenarios import Ctx
@@ -759,6 +760,9 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], plan: Plan, clips: Path, la
             if t in a["threads"]:
                 busiest[name] = max(busiest.get(name, 0.0), round((v - a["threads"][t][1]) / _TICK / span, 2))
     role_figures(row, plan, [n.name for n in nodes], cores, by_node)
+    row["mesh"] = mesh_report.call_mesh([n.name for n in nodes], plan.roles, {n.name: (0, platform.system()) for n in nodes},
+                                        {str(n.node_code().get("key_id")): n.name for n in nodes}, recs, numbers.rows,
+                                        t0, t1, not_in)
     row.update(node_cpu_cores={"mean": round(sum(cores) / len(cores), 2), "max": max(cores)},
                busiest_threads=dict(sorted(busiest.items(), key=lambda kv: -kv[1])[:4]),
                rss_mb=max(x["rss_mb"] for x in c1),
@@ -897,11 +901,17 @@ def _queue(ctx: Ctx, room: str) -> None:
                 finally:
                     globals().update({x: was[x] for x in ("SECS", "WARM_S", "PACED", "TOGETHER", "SETTLE_S")})
                 i += 1
-                print("SCALE " + json.dumps({**row, "note": " ".join(rest[1:])}), flush=True)
+                mesh_report.write(ctx.mesh.work / "report" / f"q{i:03d}", {"title": " ".join(rest)}, [row])
+                print("SCALE " + json.dumps({**_said(row), "note": " ".join(rest[1:])}), flush=True)
                 time.sleep(4)
         except Exception as e:  # noqa: BLE001 - the queue goes on
             print("QUEUE_ERROR " + json.dumps({"line": lines[at - 1], "error": repr(e)[:600]}), flush=True)
         print(f"DONE {lines[at - 1]}", flush=True)
+
+
+def _said(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A row as it is printed: every figure but the mesh, which is the report's."""
+    return {k: v for k, v in row.items() if k != "mesh"}
 
 
 def stage_call_scale(ctx: Ctx, cells: str = "") -> None:
@@ -942,8 +952,8 @@ def stage_call_scale(ctx: Ctx, cells: str = "") -> None:
                                         "cores": [round((y - x) / _TICK / w, 2) for x, y in zip(a, b)]}), flush=True)
         row = run_cell(ctx, room, people[:plan.people], plan, clips, f"{i:02d}-{plan.cell.replace(':', '-')}")
         rows.append(row)
-        ctx.step("scale:cell", proves="one call: what its viewers saw and what it cost", **row)
-        print("SCALE " + json.dumps(row), flush=True)
+        ctx.step("scale:cell", proves="one call: what its viewers saw and what it cost", **_said(row))
+        print("SCALE " + json.dumps(_said(row)), flush=True)
         dead = [n.name for n in people if n.proc is None or n.proc.poll() is not None]
         if dead:
             ctx.step.fail("scale:node_died", "a node's process ended during a call", people, r"panic|abort|killed",
@@ -952,8 +962,11 @@ def stage_call_scale(ctx: Ctx, cells: str = "") -> None:
         if row.get("error"):
             ctx.step.fail("scale:cell_NOT", "the call could not be held", people[:plan.people], r"call|leg|refus",
                           error=row["error"])
-    ctx.values["scale"] = rows
+    ctx.values["scale"] = [_said(r) for r in rows]
     print(table(rows), flush=True)
+    about = f"{len(people)} people on one machine ({mesh_report.system_words(platform.system())}), on a mesh of their own."
+    print(f"REPORT {mesh_report.write(ctx.mesh.work / 'report', {'title': 'Calls on one machine', 'about': about}, rows)}",
+          flush=True)
     for shape in dict.fromkeys(p.shape for p in plans if p.shape):
         mine = [r for r in rows if r.get("shape") == shape]
         best = max((r for r in mine if not r.get("error")), key=lambda r: r.get("reached", 0), default=None)

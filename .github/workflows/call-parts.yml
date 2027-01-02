@@ -325,9 +325,11 @@ jobs:
         run: |
           python -m pip install -e .
           mkdir -p out
-          ciris-harness server call_parts_merge --records records --out "out/$NAME.rows.json" | tee merge.log | cut -c1-2000 || true
+          ciris-harness server call_parts_merge --records records --out "out/$NAME.rows.json" --report out/report | tee merge.log | cut -c1-2000 || true
           grep -E "^(SETUP|SCALE|TARGET) " merge.log > "out/$NAME.jsonl" || true
-          { echo "### $NAME"; echo; grep -E "^\|" merge.log || echo "no table: no part recorded a call"; echo; grep -E "^(SETUP|TARGET) " merge.log | cut -c1-600 | sed 's/^/`/; s/$/`/' || true; } >> "$GITHUB_STEP_SUMMARY"
+          # The report first: sentences and a picture of the mesh. The figures after it, folded.
+          cat out/report/report.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          { echo "<details><summary>$NAME: the figures</summary>"; echo; grep -E "^\|" merge.log || echo "no table: no part recorded a call"; echo; grep -E "^(SETUP|TARGET) " merge.log | cut -c1-600 | sed 's/^/`/; s/$/`/' || true; echo; echo "</details>"; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

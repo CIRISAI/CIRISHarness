@@ -349,11 +349,35 @@ ciris-harness server call_parts_merge --records DIR
   has `links`: every node's legs by where the other end is (`same_machine`, `other_machine`) and whether the leg is
   direct (`call/numbers` says `Neighbour`) or goes `through_another` node, with the kbit/s each kind carried. The
   table's last column is the direct legs between machines, of all the legs between machines.
+- **The report** (`call_parts_merge --records DIR --report FOLDER`): see [What a call looked like](#what-a-call-looked-like).
 - **What a node cost** is read on Linux, macOS and Windows (a process's CPU time); the busiest thread and the
   machine's own load are Linux's.
 
 `.github/workflows/call-scale.yml` runs this from `measure/call-scale.json`: a run with `parts` gets a job for each
 part on the runner it names, and a last job that merges.
+
+## What a call looked like
+
+`call_scale`, `call_classroom`, `call_livestream` and `call_parts_merge --report` write a report a person can read:
+`report.html` (opens by itself, light and dark), one `.svg` a picture, `report.md` (GitHub's summary, where a call of up
+to twelve people is drawn) and `mesh.json` (the facts under them). `call_scale` and its shapes write it in
+`<work>/report/`. For each call it has:
+
+- **Sentences**, most important first: whether everybody heard and saw everybody, how many links between machines were
+  direct, what share of the traffic went through another node, the busiest direction, who passed a stream on.
+- **The mesh as a picture.** People on a circle, grouped by machine. A line is as thick at each end as what leaves that
+  end. Blue is direct, green the same machine or network, dashed orange through another node. Pointing at a line says
+  what it carried each way and its round trip.
+- **Every link as a table**, the busiest first, with what reached each side.
+
+A run on several machines also has the mesh the devices formed before any call, from the nodes' own logs: which pairs got
+a direct link and in how many seconds, or why not; and who a room stopped at.
+
+**What is measured, and what is not.** A link's path is the node's own word on every version. What a link carried is
+measured only where the node serves `call/numbers`; elsewhere the thickness is the media that arrived from that person,
+the least the link can have carried, and the report says so under the picture. Who passed a stream on is worked out: the
+stream arrived, its own link carried too little for it, and exactly one other link into that viewer carried enough. Where
+several could have, nobody is named.
 
 ## Settings
 

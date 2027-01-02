@@ -64,6 +64,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ciris_harness.capped import IDENTITY_TTL_ENV, identity_ttl_s
+from ciris_harness.server import mesh_report
 from ciris_harness.server.ext import call_scale_scenarios as cs
 from ciris_harness.server.mesh import MeshError, Node
 from ciris_harness.server.scenarios import Ctx, _invited
@@ -230,8 +231,28 @@ def stage_part_hello(ctx: Ctx) -> None:
              people=len(order), waited_s=round(time.monotonic() - t0, 1),
              systems=sorted({m["system"] for m in members.values()}))
     setup(ctx).update(part=PART, system=f"{platform.system()} {platform.machine()}", layout=sizes,
-                      members={k: {"part": v["part"], "system": v["system"]} for k, v in members.items()})
+                      members={k: {"part": v["part"], "system": v["system"], "node": v.get("node")}
+                               for k, v in members.items()},
+                      reach=REACH or "own", build=server_build(ctx.mesh.people[0]))
     save_setup(ctx)
+
+
+def server_build(n: Node) -> str:
+    """What the server calls itself, for the report's second line."""
+    try:
+        got = subprocess.run([str(n.binary), "--version"], capture_output=True, text=True, timeout=60)
+        return (got.stdout.strip().splitlines() or [""])[-1][:80]
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def save_links(ctx: Ctx) -> None:
+    """The direct links this part's nodes logged, for the picture of the mesh itself."""
+    out = ctx.mesh.work / "parts"
+    out.mkdir(parents=True, exist_ok=True)
+    said = {n.name: mesh_report.links_in(n.log_path.read_text(encoding="utf-8", errors="replace"))
+            for n in ctx.mesh.people if n.log_path.exists()}
+    (out / "mesh_links.json").write_text(json.dumps(said), encoding="utf-8")
 
 
 def setup(ctx: Ctx) -> Dict[str, Any]:
@@ -583,6 +604,8 @@ def stage_part_calls(ctx: Ctx) -> None:
                     break
             if doc.get("skip"):
                 ctx.step.skip(f"part:call:{c}", doc["skip"])
+                setup(ctx).setdefault("not_run", []).append({"cell": doc["cell"], "why": doc["skip"]})
+                save_setup(ctx)
             else:
                 plan, = cs.plans_of(doc["cell"])
                 rec = local_call(ctx, c, plan, doc)
@@ -597,6 +620,7 @@ def stage_part_calls(ctx: Ctx) -> None:
             c += 1
     finally:
         ctx.values["part_keeper"].done.set()
+        save_links(ctx)
 
 
 # ── every part's records, as one ────────────────────────────────────────────
@@ -652,9 +676,9 @@ def merge(records: Path) -> List[Dict[str, Any]]:
         cores = {k: v for p in parts for k, v in (p.get("cores") or {}).items()}
         numbers = {k: v for p in parts for k, v in (p.get("numbers") or {}).items()}
         cs.role_figures(row, plan, names, [cores.get(name) for name in names], cs.by_node_of(numbers))
+        where = {k: v for p in parts for k, v in (p.get("where") or {}).items()}
         if numbers:
             row["numbers"] = cs.numbers_of(numbers)
-            where = {k: v for p in parts for k, v in (p.get("where") or {}).items()}
             row["links"] = links_of(numbers, where)
         row.update(cs._cores([cores.get(name) for name in names]))
         hosts = [p["host_cpu_pct"] for p in parts if p.get("host_cpu_pct") is not None]
@@ -662,8 +686,10 @@ def merge(records: Path) -> List[Dict[str, Any]]:
         asked = [p["sound_only_asked"] for p in parts if p.get("sound_only_asked")]
         if asked:
             row["sound_only_asked"] = {k: sum(a[k] for a in asked) for k in ("asked", "taken")}
-        rows.append(row)
         print("SCALE " + json.dumps(row), flush=True)
+        row["mesh"] = mesh_report.call_mesh(names, plan.roles, machines_of(setups), {k: v[0] for k, v in where.items()},
+                                            recs, numbers, t0, t1, not_in)
+        rows.append(row)
     print(table(rows), flush=True)
     for shape in dict.fromkeys(r["shape"] for r in rows if r.get("shape")):
         mine = [r for r in rows if r.get("shape") == shape]
@@ -672,9 +698,6 @@ def merge(records: Path) -> List[Dict[str, Any]]:
                                       "in_a_call_of": best["people"], "largest_asked": max(r["people"] for r in mine)}),
               flush=True)
     return rows
-
-
-DIRECT = "Neighbour"            # what `call/numbers` calls a leg whose other end is this node's own neighbour
 
 
 def links_of(numbers: Dict[str, List[Any]], where: Dict[str, List[Any]]) -> Dict[str, Any]:
@@ -692,7 +715,9 @@ def links_of(numbers: Dict[str, List[Any]], where: Dict[str, List[Any]]) -> Dict
                 place = "unknown"
             else:
                 place = "same_machine" if other[1] == part_of.get(name) else "other_machine"
-            kind = "direct" if str(leg.get("path")) == DIRECT else "through_another"
+            # `Direct` is a punched path and `Neighbour` one hop over a shared interface: nobody is in between.
+            kind = ("direct" if mesh_report.kind_of(leg.get("path")) in (mesh_report.DIRECT, mesh_report.NEAR)
+                    else "through_another")
             slot = out.setdefault(place, {"direct": 0, "through_another": 0, "direct_kbps": 0.0, "through_another_kbps": 0.0})
             slot[kind] += 1
             slot[kind + "_kbps"] = round(slot[kind + "_kbps"] + (leg.get("send_bps") or 0) / 1000, 1)
@@ -721,14 +746,53 @@ def table(rows: List[Dict[str, Any]]) -> str:
     return "\n".join(out)
 
 
+def machines_of(setups: List[Dict[str, Any]]) -> Dict[str, Tuple[int, str]]:
+    """name -> (its part, that part's system), from the layout: a part that ended early named no members."""
+    system = {s["part"]: s.get("system") or "" for s in setups}
+    for s in setups:
+        system.update({m["part"]: m["system"] for m in (s.get("members") or {}).values() if m.get("system")})
+    return {name: (i, system.get(i, "")) for i, part in enumerate(names_of(setups[0]["layout"])) for name in part}
+
+
+def run_of(records: Path) -> Dict[str, Any]:
+    """What the report says above the calls: who met where, the room, the mesh the devices formed, what was not run."""
+    setups = [json.loads(p.read_text()) for p in sorted(records.rglob("parts/setup.json"))]
+    lead = next(s for s in setups if s.get("part") == 0) if any(s.get("part") == 0 for s in setups) else setups[0]
+    machines = machines_of(setups)
+    names = [x for part in names_of(lead["layout"]) for x in part]
+    where = {m["node"]: name for name, m in (lead.get("members") or {}).items() if m.get("node")}
+    for p in records.rglob("parts/c*/part.json"):
+        where.update({k: v[0] for k, v in (json.loads(p.read_text()).get("where") or {}).items()})
+    said: Dict[str, List[Dict[str, Any]]] = {}
+    for p in records.rglob("parts/mesh_links.json"):
+        said.update(json.loads(p.read_text()))
+    for p in records.rglob("*.node.log"):                 # records from before a part wrote its links down
+        said.setdefault(p.name.split(".")[0], mesh_report.links_in(p.read_text(encoding="utf-8", errors="replace")))
+    boxes: Dict[int, List[str]] = {}
+    for name in names:
+        boxes.setdefault(machines[name][0], []).append(mesh_report.system_words(machines[name][1]))
+    met = {"canonical": "met on the production mesh", "own": "met on a node of the run's own"}.get(lead.get("reach") or "", "")
+    about = (f"{len(names)} people on {len(boxes)} machines: " + ", ".join(f"{len(v)} on {v[0]}" for v in boxes.values())
+             + "." + (f" They {met}." if met else "") + (f" Server: {lead['build']}." if lead.get("build") else ""))
+    before = mesh_report.links_before(names, machines, where, said) if any(said.values()) else None
+    if before and lead.get("room"):
+        for p in before["people"][lead["room"]["people"]:]:
+            p["not_in"] = "not in the room"
+    return {"title": "One call on several machines", "about": about, "room": lead.get("room"), "not_run": lead.get("not_run"),
+            "before": before}
+
+
 def merge_main(argv: List[str]) -> int:
     import argparse  # noqa: PLC0415
     ap = argparse.ArgumentParser(prog="ciris-harness server call_parts_merge", description=merge.__doc__)
     ap.add_argument("--records", type=Path, required=True, help="a directory that holds every part's --work")
     ap.add_argument("--out", type=Path, help="write the rows here as JSON")
+    ap.add_argument("--report", type=Path, help="write report.html, report.md and a picture of each call in this folder")
     a = ap.parse_args(argv)
     try:
         rows = merge(a.records)
+        if a.report:
+            print(f"REPORT {mesh_report.write(a.report, run_of(a.records), rows)}", flush=True)
     except MeshError as e:
         print(f"call_parts_merge: {e}", file=sys.stderr)
         return 2
