@@ -208,6 +208,7 @@ is in the list.
 | `add_device_retry_after_owner_deny` | | After the owner denied it, the same device asks again and is let in. |
 | `add_device_rooms_mailbox_whole` | | After `add_device`: the owner founds rooms, the joined device takes its key in each, and no node's mailbox cut the ids it answers for. |
 | `add_refusals` | | CIRISServer#1072: an invitee's read of the room answers 403 chat.not_a_member; a second add of a seated member answers 409 community.already_member |
+| `block_all_devices` | | a block made on one of a person's devices holds on the other, and its end too (CIRISServer#1112) |
 | `block_peer` | | A and B share a chat of two and, with C, a room of three. A blocks B: the refusal is written, the chat of two is left, the room of three is not. While it stands B's new message, ring, re-invitation, invitation to a new room and contact request do not reach A, and B's message in the room of three does. A unblocks: no room is rejoined; B invites A to a new room and it arrives, A accepts, and B's mes |
 | `both_press_again_077` | | after a call (the opener leaves first), both press call within milliseconds, six rounds: no socket refused after a 200 join, no join naming a call the node left, both in one call, each hears the other on a socket of that call |
 | `c077_accept_while_first_away` | | CIRISServer#1020 point 4: a contact accepted on a second device while the first device is offline |
@@ -215,6 +216,7 @@ is in the list.
 | `c077_remove_contact` | | CIRISServer#956: removing a contact ends its rows and its direct link; adding it again restores both |
 | `c077_remove_on_joined_device` | | CIRISServer#956: a removal signed by a device that joined by code (first device away) ends the contact at the contact within a minute and on the first device; added again on the joined device, all three list each other |
 | `c077_remove_then_readd` | | CIRISServer#956 both ways: removed on the first device, added again on the second, listed again on the first; removed again, back on neither |
+| `config_beside_node` | | `config get` beside a running node answers, or says in plain words why not (CIRISServer#1163) |
 | `connect_blocked` | | Bob blocked Alice: to her the request looks delivered; his owner reads that it came and why it is not shown; nothing of it is in her answers or her log |
 | `connect_caller_leaves` | | Alice's app asks to open a chat and goes away at once; the invitation still arrives under her id; each side's log tells its half; a second press joins |
 | `connect_from_old` | | an honest person on an OLDER server adds somebody on this one: is the invitation proven to be theirs, and how soon; also when their add was lost, and once the receiver adds them. The binary is a script that starts the old program for `bob` (`OLD_NODES`, `OLD_BIN`, `NEW_BIN`, `MIXED_LOG`) |
@@ -223,6 +225,9 @@ is in the list.
 | `connect_key_late` | | Alice asks for Bob before any serve node holds a key of his; the request stays open, says why, and goes by itself once he announced; he accepts |
 | `connect_restart_midway` | | the same, with Alice's node killed while it looks: the same request goes on after the start |
 | `contact_count` | | Every node's device-list counters, as they stand, with how the read went. |
+| `device_given_away` | | a device goes from one member of a private room to another; it gets the room's messages under its new owner (CIRISServer#1167) |
+| `device_signs_stop` | | a device added by code signs its owner's stop (CIRISServer#1171) |
+| `device_writes_alone` | | a person's first device is off and somebody leaves the group: their other device still writes there (CIRISServer#1178) |
 | `first_after_restart` | | the first message after either side's restart, and two sent at once, timed, with what every mesh counter of both nodes moved by (CIRISEdge#1211) |
 | `first_after_restart_far` | | the same with `CIRIS_HARNESS_DELAY_MS` on every hop (set `CIRIS_DIRECT_LINK_FACILITATOR=off`, or the direct path goes round it) |
 | `first_after_restart_full` | | the same when both stores hold `CIRIS_HARNESS_MADE_ROWS` too, as a device in use does |
@@ -240,9 +245,11 @@ is in the list.
 | `leave_room3` | | room of three by codes; B leaves: 200 at once, gone from B's list, community.left; A and C read two members and B's key off the roster; A's next message is under a new epoch; A invites B again: a new invitation, no room until B accepts; B is back under a new key |
 | `leave_seating` | | A invites B; B accepts and leaves at once while the seat is confirmed: 200, never community.seating; A ends with B not seated; invited again, B comes back |
 | `leave_self_room` | | a leave of the person's own notes room answers 200 own_notes and changes nothing |
+| `members_decide` | | a room of three: a member reports a message and everybody is asked, a vote can be changed, a moderator's word settles it; two members lift what the moderator held back (CIRISServer#665, #873) |
 | `messages_through_the_move` | | a message each way every second while a new link moves from the canonical to a direct path; the reader restarts before each round |
 | `registry_all_serve` | | three serve nodes seated under a throwaway trust root; a build registered on any node stands, files included, on all three (CIRISServer#1074; needs `CIRIS_HARNESS_CEREMONY_TOOL`, `CIRIS_BUILD_SIGN_BIN`) |
 | `removed_asks_again` | | after B removed A: what A still lists, that the chat they share works, and what B sees when A asks again (CIRISServer#1098) |
+| `removed_writes_on` | | somebody is removed while their device is off, and writes before it learns of it: nobody is shown that (CIRISServer#1134) |
 | `reset_alone` | | Start over on a node with no link: unclaimed at once and after a restart, and it can be claimed again |
 | `reset_alone_announced` | | the same for a node that had announced itself |
 | `reset_keeps_contacts_elsewhere` | | Round 5 (CIRISServer#1092): Start over of ONE of alice's devices is not alice removing her contacts. After she claims it again as herself, her other device still lists bob, past the 2-minute window in which an end that may be half of a reset is held back, and can still message him. |
@@ -250,7 +257,9 @@ is in the list.
 | `room3_accept_together` | | two people accept into one room within seconds; the second needs the first one's yes, is let in by it, and then all three read each other |
 | `seats_converge` | | what one serve node holds alone (a history put into its store) reaches the other two once all three are seats, nobody pressing anything. `CIRIS_HARNESS_MADE_ROWS`: the rows; `CIRIS_HARNESS_FILL_S`: the bound; with `CIRIS_HARNESS_ROLL_TO` all three are updated on the way |
 | `self_manifest` | | a node started from the installed wheel and one from the binary each check their own files after their start, name their target, claim no pass with nothing registered, and check again on ?refresh=true |
+| `start_over_again` | | a device is started over and claimed again by the same person: their two devices find each other (CIRISServer#1161) |
 | `three_shape` | | Every node's device-list counters, as they stand, with how the read went. |
+| `yes_reaches_all` | | a friend's yes reaches another device than the one that asked, and they are let in (CIRISServer#1176) |
 
 `roll` is a command of its own: it replaces the nodes one at a time, the canonical first, and checks identity, session,
 chat and a call after each.
@@ -291,6 +300,10 @@ says both, and its summary lists every scenario that is not a pass with its firs
 | `dial-fresh` | An unclaimed device that dials a person's node. |
 | `seat-pair` | A canonical and two people who start late. |
 | `fold-pair`, `fold-pair-via-canonical`, `fold-codes-only` | Pairs in which one or both homes have an AI. |
+| `own-two-devices` | A canonical, one person, and an unclaimed tablet that becomes their second device. |
+| `own-two-people` | The same with a second person. |
+| `own-devices` | The same with two other people. |
+| `four-in-a-room` | A canonical and four people. |
 | `wired-pair-hidden`, `wired-trio-hidden` | A canonical and two or three people, every link a wire. |
 
 A node may set:
