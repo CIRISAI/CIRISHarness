@@ -34,6 +34,8 @@ KIND_WORDS = {DIRECT: "direct", NEAR: "same machine or network", THROUGH: "throu
 WHY_WORDS = {"lost": "had one that did not hold", "silent": "had one that went silent", "punch_timeout": "found no way through in time",
              "direct_failed_rejected_other": "were turned down by the other device", "not said": "gave no reason"}
 PATH_LINE = re.compile(r"direct link (ESTABLISHED|LOST|not established)[^\n]*?peer=(\S+)([^\n]*)")
+#: The time a node writes before a line.
+LINE_TIME = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+)Z", re.M)
 
 
 def kind_of(path: Any) -> str:
@@ -187,6 +189,7 @@ def links_before(names: List[str], machines: Dict[str, Tuple[int, str]], where: 
                  said: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
     """The direct links the nodes' own logs tell of, before and beside any call: no traffic, only that they exist."""
     label = labels_of(names, [])
+    ended = {a: got[-1]["at"] for a, got in said.items() if got and got[-1]["what"] == "end"}
     seen: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for a, got in said.items():
         for x in got:
@@ -194,6 +197,8 @@ def links_before(names: List[str], machines: Dict[str, Tuple[int, str]], where: 
             if b is None or b == a or a not in names or b not in names:
                 continue
             k = seen.setdefault((min(a, b), max(a, b)), {"up": False, "took": 0, "why": "", "last": {}})
+            if x["what"] == "lost" and x.get("at") and ended.get(b) and x["at"] >= ended[b]:
+                continue                       # the other node had been stopped: its part was done first, and the link had held
             k["last"][a] = x
             if x["what"] == "up":
                 # The side that proposed counts from its proposal, the other from when it heard of it: the longer one.
@@ -215,16 +220,21 @@ def links_before(names: List[str], machines: Dict[str, Tuple[int, str]], where: 
 
 
 def links_in(log: str) -> List[Dict[str, Any]]:
-    """The direct links one node's log tells of, in order: made, lost (and why), or tried and not made (and why)."""
-    out = []
-    for m in PATH_LINE.finditer(re.sub(r"\x1b\[[0-9;]*m", "", log)):
+    """The direct links one node's log tells of, in order: made, lost (and why), or tried and not made (and why), each
+    with its time; and last the time the log ends, where it tells one."""
+    out, log = [], re.sub(r"\x1b\[[0-9;]*m", "", log)
+    for m in PATH_LINE.finditer(log):
         x: Dict[str, Any] = {"what": {"ESTABLISHED": "up", "LOST": "lost"}.get(m[1], "failed"), "peer": m[2]}
+        at = LINE_TIME.match(log, log.rfind("\n", 0, m.start()) + 1)
+        if at:
+            x["at"] = at[1]
         for key, name in (("took_ms", "took_ms"), ("cause", "why"), ("failure", "why")):
             got = re.search(rf'\b{key}="?([^\s"]+)', m[3])
             if got:
                 x[name] = int(got[1]) if name == "took_ms" else got[1]
         out.append(x)
-    return out
+    times = LINE_TIME.findall(log)
+    return out + ([{"what": "end", "peer": "", "at": times[-1]}] if out and times else [])
 
 
 # ── the sentences ───────────────────────────────────────────────────────────
