@@ -1,8 +1,10 @@
-"""What the members of a private room decide about what is in it (CIRISServer#665, #873; Constitution CC 4.5.13).
+"""What the members of a private room decide about what is in it, and who moderates it (CIRISServer#665, #873, #910, #1183; Constitution CC 4.5.13, 4.5.5).
 
 | scenario | the point |
 |---|---|
 | `members_decide` | any member reports a message, everybody is asked, a vote can be changed, and a moderator's word settles it; once more than half of the others object, what a moderator did is over (the message stays behind a curtain each reader may open) |
+| `moderator_removes` | a moderator removes a message for everybody; its author appeals, who removed it can't decide that, and the other moderator brings it back for everybody |
+| `group_elects` | a moderator stops and stays a member; the room takes nothing new, everybody is asked to vote, the winner says yes, and the room goes on; the two others can take the duty back |
 
 A room of three, and the first is its moderator. What needs two days (nobody answers a report, and the message is taken
 away) can't be waited for here: the Server's own suite `members_decide_v62` runs it on a later clock.
@@ -124,7 +126,133 @@ def stage_members_decide(ctx: Ctx) -> None:
          lambda n: (_message(n, room, item) or {}).get("body"), lambda n: _message(n, room, item), wait)
 
 
-STAGES = {"members_decide": stage_members_decide}
-SCENARIOS = {"members_decide": ("trio-codes-only", ["boot", "claim", "codes", "codes_room3", "members_decide"])}
+def _ask(ctx: Ctx, name: str, n: Node, method: str, path: str, body: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """The call has to work; what it answers."""
+    st, ans = n.api(method, path, body) if body is not None else n.api(method, path)
+    if st != 200 or not isinstance(ans, dict):
+        ctx.step.fail(f"members:{name}_NOT", f"{n.name} could not do it", [n], PATTERNS, status=st, answer=str(ans)[:300])
+        return None
+    ctx.step(f"members:{name}", proves=f"{n.name} does it", status=st)
+    return ans
+
+
+def _refused(ctx: Ctx, name: str, n: Node, path: str, body: Dict[str, Any], why: str) -> None:
+    st, ans = n.api("POST", path, body)
+    got = ans.get("reason_id") if isinstance(ans, dict) else None
+    if got != why:
+        ctx.step.fail(f"members:{name}_NOT", f"expected {why}", [n], PATTERNS, status=st, answer=str(ans)[:300])
+    else:
+        ctx.step(f"members:{name}", proves=f"{n.name} is refused: {why}", status=st)
+
+
+def _moderators(n: Node, room: str) -> Dict[str, Any]:
+    st, body = n.api("GET", f"/v1/communities/{room}/moderators")
+    return body if st == 200 and isinstance(body, dict) else {}
+
+
+def _vote(n: Node, room: str) -> Dict[str, Any]:
+    st, body = n.api("GET", f"/v1/communities/{room}/election")
+    return (body.get("election") or {}) if st == 200 and isinstance(body, dict) else {}
+
+
+def _asked_for(n: Node, what: str) -> bool:
+    st, body = n.api("GET", "/v1/self/to-sign")
+    return st == 200 and any(w.get("what") == what for w in body.get("waiting") or [])
+
+
+def _room_of_three(ctx: Ctx, scene: str) -> str:
+    room = ctx.values.get("room3")
+    if not room:
+        raise MeshError(f"{scene} follows codes_room3 (a room of three that everybody reads)")
+    return room
+
+
+def _key_in(n: Node, room: str) -> str:
+    st, body = n.api("GET", f"/v1/communities/{room}")
+    key = body.get("my_key_id") if st == 200 and isinstance(body, dict) else None
+    if not key:
+        raise MeshError(f"{n.name}: the room doesn't say which key is theirs: {st} {str(body)[:200]}")
+    return key
+
+
+def stage_moderator_removes(ctx: Ctx) -> None:
+    room = _room_of_three(ctx, "moderator_removes")
+    nodes = _people(ctx, 3)
+    moderator, bob, carol = nodes
+    wait = max(ctx.args.arrive_wait, 90)
+    body = lambda n, item: (_message(n, room, item) or {}).get("body")  # noqa: E731
+
+    # Bob moderates, too: an appeal needs somebody else than who removed it.
+    bob_key = _key_in(bob, room)
+    offer = _ask(ctx, "bob_is_asked", moderator, "POST", f"/v1/communities/{room}/moderators", {"key_id": bob_key})
+    if not offer:
+        return
+    path = f"/v1/communities/{room}/moderators/{offer['attestation_id']}/accept"
+
+    def takes(n: Node) -> bool:
+        st, ans = bob.api("POST", path, {"adult": True})
+        return st == 200 and bool(ans.get("i_moderate"))
+    if not _all(ctx, "bob_moderates", "the second moderator accepts and holds the duty", [bob], takes,
+                lambda n: _moderators(n, room), wait):
+        return
+    _all(ctx, "two_moderate", "everybody reads two moderators", nodes,
+         lambda n: len(_moderators(n, room).get("moderators") or []) == 2, lambda n: _moderators(n, room), wait)
+
+    item = _say(ctx, carol, nodes, room, wait)
+    other = _say(ctx, carol, nodes, room, wait)
+    one = f"/v1/chat/{room}/items/{item}"
+    _refused(ctx, "carol_cannot_remove", carol, f"{one}/remove", {}, "community.not_a_moderator")
+    if not _written(ctx, "removed", moderator, f"{one}/remove", {"why": "insulting"}):
+        return
+    _all(ctx, "gone", "what a moderator removed is gone for everybody, and what stands beside it is not", nodes,
+         lambda n: not body(n, item) and body(n, other), lambda n: _message(n, room, item), wait)
+    if not _written(ctx, "appeal", carol, f"{one}/appeal", {}):
+        return
+    _all(ctx, "bob_hears", "the other moderator is asked to look again", [bob], lambda n: _asked_for(n, "appeal"),
+         lambda n: n.api("GET", "/v1/self/to-sign"), wait)
+    _refused(ctx, "own_act", moderator, f"{one}/appeal/decide", {"bring_back": False}, "moderation.not_yours_to_decide")
+    _written(ctx, "brought_back", bob, f"{one}/appeal/decide", {"bring_back": True})
+    _all(ctx, "there_again", "what the other moderator brought back is there again for everybody", nodes,
+         lambda n: body(n, item), lambda n: _message(n, room, item), wait)
+
+
+def stage_group_elects(ctx: Ctx) -> None:
+    room = _room_of_three(ctx, "group_elects")
+    nodes = _people(ctx, 3)
+    first, bob, carol = nodes
+    wait = max(ctx.args.arrive_wait, 90)
+    keys = {n.name: _key_in(n, room) for n in nodes}
+    at = f"/v1/communities/{room}"
+
+    if not _ask(ctx, "lays_down", first, "POST", f"{at}/moderators/lay-down", {}):
+        return
+    _all(ctx, "asked_to_vote", "nobody moderates, and everybody is asked to vote", nodes,
+         lambda n: _vote(n, room).get("voters") == 3 and _asked_for(n, "moderator_vote"), lambda n: _vote(n, room), wait)
+    _refused(ctx, "nothing_new", carol, f"/v1/chat/{room}/messages", {"body": "hello?"}, "community.locked")
+    for n, ranks in ((first, [first, bob]), (bob, [bob]), (carol, [carol, bob])):
+        _ask(ctx, f"{n.name}_votes", n, "POST", f"{at}/election/vote", {"ranks": [keys[r.name] for r in ranks]})
+    # Three first choices and no majority: the second choices decide.
+    _all(ctx, "bob_won", "the count is over, and the winner is asked", [bob],
+         lambda n: _vote(n, room).get("i_won") and _asked_for(n, "moderator_won"), lambda n: _vote(n, room), wait)
+    _ask(ctx, "bob_accepts", bob, "POST", f"{at}/election/accept", {"adult": True})
+    _all(ctx, "bob_is_it", "everybody reads the new moderator", nodes,
+         lambda n: _moderators(n, room).get("moderators") == [keys["bob"]], lambda n: _moderators(n, room), wait)
+    _say(ctx, carol, nodes, room, wait)
+    ctx.step("members:goes_on", proves="the room takes new messages again, and everybody reads them")
+
+    take = f"{at}/moderators/{keys['bob']}/recall"
+    _ask(ctx, "one_recalls", first, "POST", take, {})
+    _all(ctx, "carol_hears", "the others hear that the duty is to be taken, and it isn't yet", [carol],
+         lambda n: _asked_for(n, "moderator_recall") and _moderators(n, room).get("moderators") == [keys["bob"]],
+         lambda n: _moderators(n, room), wait)
+    _ask(ctx, "two_recall", carol, "POST", take, {})
+    _all(ctx, "taken", "with more than two thirds of the others the duty is taken, and there is a vote again", nodes,
+         lambda n: _vote(n, room).get("voters") == 3, lambda n: _moderators(n, room), wait)
+
+
+STAGES = {"members_decide": stage_members_decide, "moderator_removes": stage_moderator_removes, "group_elects": stage_group_elects}
+SCENARIOS = {name: ("trio-codes-only", ["boot", "claim", "codes", "codes_room3", name]) for name in STAGES}
 PLANS = {"members_decide": "a member's report asks the room, votes are counted and can be changed, a moderator settles it; "
-                           "two members lift what the moderator held back"}
+                           "two members lift what the moderator held back",
+         "moderator_removes": "a moderator removes a message for everybody; its author appeals, and the other moderator brings it back",
+         "group_elects": "a moderator stops; the members vote, the winner says yes, and the others can take the duty back"}

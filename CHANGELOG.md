@@ -8,7 +8,9 @@ workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harnes
 - **Nine scenarios for the open points of CIRISServer's next release** (CIRISServer#1180): what a person's other devices
   do and get (`device_writes_alone`, `yes_reaches_all`, `block_all_devices`, `device_given_away`, `device_signs_stop`,
   `start_over_again`, `config_beside_node`), somebody who writes after they were removed (`removed_writes_on`), and what
-  the members of a room decide about a message (`members_decide`). Each ends as an error where what it is about did not
+  the members of a room decide about a message (`members_decide`), a moderator
+  removes one for everybody and another brings it back (`moderator_removes`), a group without a moderator chooses one
+  (`group_elects`). Each ends as an error where what it is about did not
   work before. None is in the full list yet.
 
 ## 0.15.0 (2026-12-28)

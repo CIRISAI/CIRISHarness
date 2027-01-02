@@ -246,6 +246,8 @@ is in the list.
 | `leave_seating` | | A invites B; B accepts and leaves at once while the seat is confirmed: 200, never community.seating; A ends with B not seated; invited again, B comes back |
 | `leave_self_room` | | a leave of the person's own notes room answers 200 own_notes and changes nothing |
 | `members_decide` | | a room of three: a member reports a message and everybody is asked, a vote can be changed, a moderator's word settles it; two members lift what the moderator held back (CIRISServer#665, #873) |
+| `moderator_removes` | | a room of three with two moderators: one removes a message for everybody, its author appeals, who removed it can't decide that, and the other brings it back (CIRISServer#910, #1183) |
+| `group_elects` | | a room of three: its moderator stops and stays a member, everybody is asked to vote, second choices decide, the winner says yes and the room goes on; the two others take the duty back (CIRISServer#1183) |
 | `messages_through_the_move` | | a message each way every second while a new link moves from the canonical to a direct path; the reader restarts before each round |
 | `registry_all_serve` | | three serve nodes seated under a throwaway trust root; a build registered on any node stands, files included, on all three (CIRISServer#1074; needs `CIRIS_HARNESS_CEREMONY_TOOL`, `CIRIS_BUILD_SIGN_BIN`) |
 | `removed_asks_again` | | after B removed A: what A still lists, that the chat they share works, and what B sees when A asks again (CIRISServer#1098) |
