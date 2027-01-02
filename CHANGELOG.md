@@ -3,6 +3,23 @@
 Each release is a git tag `vX.Y.Z`. The version lives in `src/ciris_harness/__init__.py`, and the reusable
 workflow's `HARNESS_VERSION` is held to it by a test. Callers pin a tag (`harness.yml@vX.Y.Z`).
 
+## Unreleased
+
+- **Twelve scenarios for the open points of CIRISServer's next release** (CIRISServer#1180): what a person's other devices
+  do and get (`device_writes_alone`, `yes_reaches_all`, `block_all_devices`, `device_given_away`, `device_signs_stop`,
+  `start_over_again`, `config_beside_node`), somebody who writes after they were removed (`removed_writes_on`), and what
+  the members of a room decide about a message (`members_decide`), a moderator removes one for everybody and another
+  brings it back (`moderator_removes`), a group without a moderator chooses one (`group_elects`), and the accord's
+  holders confirm a halt and end it on a throwaway trust root (`holders_halt_and_resume`; it needs
+  `CIRIS_HARNESS_CEREMONY_TOOL`). Each ends as an error where what it is about did not work before. None is in the full
+  list yet.
+- **Scenarios that ran on one machine until now**: a private person and a private group, a lost device (six ways), a removed
+  one, people who come and go in a call of four, two versions at once (`mixed_pair`), every readable route (`route_sweep`),
+  and what a code and an erased device tell others. `store_rows.py` reads a node's statements from either store.
+- **`room_seats` and `call_let_in`**: how long each person waits for a seat in a room that grows (CIRISServer#1121), and
+  until they are in a call that grows (CIRISEdge#1322).
+- `HARNESS_BIN_<NODE>` runs one node of any scenario on another version (`HARNESS_BIN_BOB=/path/to/ciris-server`).
+
 ## 0.15.0 (2026-12-28)
 
 - **`ciris-harness smart-home`: a simulated home for an AI assistant** ([docs/smart-home.md](docs/smart-home.md)). Home
