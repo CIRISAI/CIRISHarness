@@ -28,7 +28,7 @@ def _hits(n: Any, words: List[str]) -> List[str]:
         for (t,) in c.execute("select name from sqlite_master where type='table'").fetchall():
             for col in [r[1] for r in c.execute(f'pragma table_info("{t}")')]:
                 for w in words:
-                    k = c.execute(f'select count(*) from "{t}" where instr(cast("{col}" as blob), cast(? as blob)) > 0', (w,)).fetchone()[0]
+                    k = c.execute(f'select count(*) from "{t}" where instr(cast("{col}" as blob), cast(? as blob)) > 0', (w,)).fetchone()[0]  # noqa: S608  (names read from sqlite_master)
                     if k:
                         out.append(f"{t}.{col}: {k}")
     return sorted(set(out))

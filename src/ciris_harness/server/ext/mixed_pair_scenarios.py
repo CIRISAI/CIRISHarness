@@ -11,7 +11,7 @@ import hashlib
 import os
 import re
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 from ciris_harness.server import scenarios as sc
 from ciris_harness.server.scenarios import Ctx
