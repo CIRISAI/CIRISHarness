@@ -343,6 +343,7 @@ Options are in `ciris-harness server --help`. The rest are environment variables
 | `CIRIS_HARNESS_RESET_HOLD_S` | seconds a reset node must stay unclaimed (`reset_stays_unclaimed`; 130) |
 | `HARNESS_SCALE_CELLS` | `call_scale`: the calls, in order, as `<people>:<profile>[:<senders>]` (`2:360p,3:360p,4:360p`); the profiles are in `server/av_clip.py`. |
 | `HARNESS_SCALE_VIDEO_PEOPLE` | `call_scale`: what every member says when it joins: its app does video with up to so many people (`video_people`). Unset, nothing is said, and a node holds video to two people. |
+| `HARNESS_SCALE_UPLINK_KBIT` | `call_scale`: every node's datagrams leave through a line of this many kbit/s (Linux; `sudo -n` for a cgroup, a packet mark and an htb class per node on `lo`). Unset, a node's uplink on one machine has no end and every sender sends to everybody itself. |
 | `HARNESS_SCALE_SOURCE`, `HARNESS_SCALE_CLIPS` | `call_scale`: the video file the profiles are encoded from, or a folder of clips already encoded. |
 | `HARNESS_SCALE_SECS`, `HARNESS_SCALE_WARM`, `HARNESS_SCALE_SETTLE`, `HARNESS_SCALE_IDLE` | `call_scale`: seconds measured in each call (15), before measuring (4), for everybody to be let in (40), and of the same nodes with no call (0). |
 | `HARNESS_SCALE_TOGETHER`, `HARNESS_SCALE_PACED` | `call_scale`: `1` has everyone press call in the same instant; or join one at a time, this many seconds after everyone in the call is connected. |

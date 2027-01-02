@@ -13,6 +13,11 @@ the nodes' own counters say was dropped, and what each node cost in CPU (whole p
     HARNESS_SCALE_VIDEO_PEOPLE  what every member's join says of its app: video with up to so many people
                           (`video_people`; unset: nothing is said, and a node holds video to two)
 
+    HARNESS_SCALE_UPLINK_KBIT   every node's datagrams leave through a line of this many kbit/s (Linux, root by
+                          `sudo -n`: a cgroup, a packet mark and an htb class per node on `lo`). On one machine a
+                          node's uplink has no end, so every sender sends to everybody itself; with a line this
+                          narrow a sender must leave some members to be reached through others
+
 Where the node answers `GET /v1/chat/{room}/call/numbers` (CIRISServer's refactor line), each node is asked once a
 second while a cell is measured, and the cell's `numbers` say what the links and streams did: how many links a node
 held, what it sent and received, what was lost, and which of the call's counters moved.
@@ -49,6 +54,8 @@ QUEUE = os.environ.get("HARNESS_SCALE_QUEUE")
 TOGETHER = os.environ.get("HARNESS_SCALE_TOGETHER") == "1"
 #: What each member's join says its app does: video with up to so many people. 0: the join says nothing of it.
 VIDEO_PEOPLE = int(os.environ.get("HARNESS_SCALE_VIDEO_PEOPLE") or 0)
+#: Every node's datagrams leave through a line of this many kbit/s. 0: as the machine gives it.
+UPLINK_KBIT = int(os.environ.get("HARNESS_SCALE_UPLINK_KBIT") or 0)
 FREEZE_MS = 200.0
 LATE_MS = 400.0          # the live budget here: a video frame later than this is of no use in a conversation
 _TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100     # this module is imported everywhere
@@ -177,6 +184,48 @@ def _settled(nodes: List[Node], room: str, bound: float = 0.0, video: bool = Fal
     return -1.0
 
 
+def uplink_commands(names_pids: List[Tuple[str, int]], kbit: int, dev: str = "lo") -> List[List[str]]:
+    """What gives each node a line of `kbit` for its datagrams, in order. TCP is left alone: the members' own
+    sockets to their nodes and this run's questions ride it. A datagram waits in its node's class and is dropped
+    when 64 wait there, as on a narrow line's own queue."""
+    out = [["mkdir", "-p", "/sys/fs/cgroup/ciris-scale"],
+           ["tc", "qdisc", "replace", "dev", dev, "root", "handle", "1:", "htb", "default", "999"],
+           ["tc", "class", "replace", "dev", dev, "parent", "1:", "classid", "1:999", "htb", "rate", "10gbit"]]
+    for i, (name, pid) in enumerate(names_pids, 1):
+        group = f"ciris-scale/{name}"
+        out += [["mkdir", "-p", f"/sys/fs/cgroup/{group}"],
+                ["sh", "-c", f"echo {int(pid)} > /sys/fs/cgroup/{group}/cgroup.procs"],
+                ["iptables", "-t", "mangle", "-A", "OUTPUT", "-o", dev, "-p", "udp", "-m", "cgroup", "--path", group,
+                 "-j", "MARK", "--set-mark", str(i)],
+                ["tc", "class", "replace", "dev", dev, "parent", "1:", "classid", f"1:{i}", "htb",
+                 "rate", f"{kbit}kbit", "ceil", f"{kbit}kbit"],
+                ["tc", "qdisc", "replace", "dev", dev, "parent", f"1:{i}", "handle", f"{100 + i}:", "pfifo", "limit", "64"],
+                ["tc", "filter", "replace", "dev", dev, "parent", "1:", "protocol", "ip", "prio", "1",
+                 "handle", str(i), "fw", "flowid", f"1:{i}"]]
+    return out
+
+
+def cap_uplinks(nodes: List[Node], kbit: int) -> None:
+    for cmd in uplink_commands([(n.name, n.proc.pid) for n in nodes], kbit):
+        got = subprocess.run(["sudo", "-n", *cmd], capture_output=True, text=True)
+        if got.returncode:
+            raise MeshError(f"the uplink could not be narrowed: {' '.join(cmd)}: {got.stderr.strip()[:300]}")
+
+
+def uplink_parse(text: str, count: int) -> Dict[str, Any]:
+    """`tc -s class show`: what each node's class let through and dropped so far."""
+    out: Dict[str, Any] = {}
+    for m in re.finditer(r"class htb 1:(\d+) [^\n]*\n\s*Sent (\d+) bytes \d+ pkt \(dropped (\d+), overlimits (\d+)", text):
+        if 1 <= int(m.group(1)) <= count:
+            out[m.group(1)] = {"bytes": int(m.group(2)), "dropped": int(m.group(3)), "overlimits": int(m.group(4))}
+    return out
+
+
+def uplink_sent(count: int, dev: str = "lo") -> Dict[str, Any]:
+    got = subprocess.run(["sudo", "-n", "tc", "-s", "class", "show", "dev", dev], capture_output=True, text=True)
+    return uplink_parse(got.stdout, count)
+
+
 def join_body(video: bool) -> Dict[str, Any]:
     return {"video": video, **({"video_people": VIDEO_PEOPLE} if VIDEO_PEOPLE else {})}
 
@@ -224,6 +273,7 @@ def numbers_of(rows: Dict[str, List[Tuple[float, Dict[str, Any]]]]) -> Dict[str,
     """What the nodes' own numbers say of one call: each node's first and last sample, and what lay between."""
     links, send, recv, jitter, rtt, queue, streams, paths = [], [], [], [], [], [], [], {}
     moved: Dict[str, float] = {}
+    tree: Dict[str, int] = {}
     legs_moved = {k: 0 for k in ("datagrams_lost", "datagrams_replayed", "frames_lost", "chunks_skipped", "paused_ms",
                                  "media_congested", "media_in_shed")}
     stream_moved = {k: 0 for k in ("frames", "frames_incomplete", "late", "skipped", "duplicates", "keyframes_wanted")}
@@ -260,6 +310,8 @@ def numbers_of(rows: Dict[str, List[Tuple[float, Dict[str, Any]]]]) -> Dict[str,
             d = v - (a.get("counters") or {}).get(k, 0)
             if d:
                 moved[k] = moved.get(k, 0.0) + d / span
+                if "alm_" in k or "relay_" in k:
+                    tree[k] = tree.get(k, 0) + d
         for k in egress:
             egress[k] += sum((b.get("egress") or {}).get(k) or []) - sum((a.get("egress") or {}).get(k) or [])
     per = max(sampled, 1)
@@ -271,7 +323,7 @@ def numbers_of(rows: Dict[str, List[Tuple[float, Dict[str, Any]]]]) -> Dict[str,
             "jitter_ms": {"mid": _mid(jitter), "most": round(max(jitter, default=0), 1)},
             "rtt_ms": _mid(rtt), "queue_ms_most": round(max(queue, default=0), 1),
             "legs_moved": legs_moved, "streams_moved": stream_moved, "egress_moved": egress,
-            "lost_per_1000_most": lost_per_1000, "limited_samples": limited,
+            "lost_per_1000_most": lost_per_1000, "limited_samples": limited, "tree_moved": dict(sorted(tree.items())),
             "counters_per_s_per_node": {k: round(v / per, 1) for k, v in sorted(moved.items())}}
 
 
@@ -336,9 +388,15 @@ def run_cell(ctx: Ctx, room: str, nodes: List[Node], profile: str, senders: int,
         time.sleep(max(0.0, t0 / 1e9 - time.time()))
         m0, c0, h0, w0 = [_metrics(n) for n in nodes], [_cpu(n.proc.pid) for n in nodes], _host(), time.monotonic()
         numbers = Numbers(nodes, room).start()
+        u0 = uplink_sent(len(ctx.mesh.people)) if UPLINK_KBIT else {}
         time.sleep(max(0.0, t1 / 1e9 - time.time()))
         c1, h1, w1 = [_cpu(n.proc.pid) for n in nodes], _host(), time.monotonic()
         row["numbers"] = numbers.end()
+        if UPLINK_KBIT:
+            u1, secs = uplink_sent(len(ctx.mesh.people)), max(w1 - w0, 1e-9)
+            sent = [round((u1[k]["bytes"] - u0.get(k, {}).get("bytes", 0)) * 8 / 1000 / secs) for k in u1]
+            row["uplink"] = {"kbit": UPLINK_KBIT, "sent_kbps_each": sorted(sent, reverse=True)[:len(nodes)],
+                             "dropped": sum(u1[k]["dropped"] - u0.get(k, {}).get("dropped", 0) for k in u1)}
         m1 = [_metrics(n) for n in nodes]
         states = [n.api("GET", f"/v1/chat/{room}/call")[1] for n in nodes]
         for p in procs:
@@ -545,6 +603,9 @@ def stage_call_scale(ctx: Ctx) -> None:
             raise MeshError("call_scale needs HARNESS_SCALE_SOURCE, a video file to encode, or HARNESS_SCALE_CLIPS")
         av_clip.make(Path(src or "/nonexistent"), clips, names)
     people = [n for n in ctx.mesh.people if n.token]
+    if UPLINK_KBIT:
+        cap_uplinks(people, UPLINK_KBIT)
+        print("SETUP " + json.dumps({"uplink_kbit_each": UPLINK_KBIT, "nodes": len(people)}), flush=True)
     rows: List[Dict[str, Any]] = []
     idle = float(os.environ.get("HARNESS_SCALE_IDLE", "0"))
     for i, (k, profile, senders) in enumerate(cells):

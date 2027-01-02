@@ -63,3 +63,21 @@ def test_numbers_are_what_moved_between_a_nodes_first_and_last_sample():
     assert got["streams_moved"]["frames"] == 150
     assert got["counters_per_s_per_node"] == {"call_picture_in_whole": 15.0}
     assert got["paths"] == {"Neighbour": 2} and got["lost_per_1000_most"] == 3
+
+
+def test_a_narrow_uplink_is_a_class_a_mark_and_a_queue_for_each_node_and_tcp_is_left_alone():
+    said = [" ".join(c) for c in sc.uplink_commands([("p00", 11), ("p01", 12)], 500)]
+    marks = [c for c in said if "--set-mark" in c]
+    assert len(marks) == 2 and all("-p udp" in c and "-o lo" in c for c in marks)
+    assert "sh -c echo 12 > /sys/fs/cgroup/ciris-scale/p01/cgroup.procs" in said
+    assert sum("rate 500kbit ceil 500kbit" in c for c in said) == 2
+    assert any("default 999" in c for c in said) and any("classid 1:999 htb rate 10gbit" in c for c in said)
+    assert not any("tcp" in c for c in said)
+
+
+def test_what_a_class_sent_and_dropped_is_read_from_tc():
+    text = ("class htb 1:1 root leaf 101: prio 0 rate 500Kbit ceil 500Kbit burst 1600b cburst 1600b \n"
+            " Sent 12345 bytes 100 pkt (dropped 3, overlimits 7 requeues 0) \n backlog 0b 0p requeues 0\n\n"
+            "class htb 1:999 root prio 0 rate 10Gbit ceil 10Gbit burst 0b cburst 0b \n"
+            " Sent 999 bytes 9 pkt (dropped 0, overlimits 0 requeues 0) \n")
+    assert sc.uplink_parse(text, 2) == {"1": {"bytes": 12345, "dropped": 3, "overlimits": 7}}
