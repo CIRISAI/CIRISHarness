@@ -18,6 +18,7 @@ as an error, not a pass, where it did not.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -57,6 +58,12 @@ def _know(*people: Node) -> None:
             if x is not y:
                 x.api("POST", "/v1/contacts", {"key_id": codes[y.name]})
     time.sleep(12)
+
+
+def _took(node: Node, row: str) -> bool:
+    """Whether the node's log says that it took this message."""
+    said = re.sub(r"\x1b\[[0-9;]*m", "", node.log_path.read_text(errors="replace"))
+    return any("content row admitted" in line and f"row={row}" in line for line in said.splitlines())
 
 
 def _read_by(ctx: Ctx, name: str, room: str, frm: Node, text: str, readers: List[Node], secs: float = WAIT) -> List[str]:
@@ -272,24 +279,30 @@ def stage_removed_writes_on(ctx: Ctx) -> None:
     ctx.step("removed:writes_on", proves="with nobody to tell them, the removed person's device takes what they write", status=st)
     if st not in (200, 201):
         raise MeshError(f"the removed person's device did not take the message: {st} {str(ans)[:160]}")
+    item = (ans or {}).get("attestation_id")
     for x in (hub, a, b, c):
         x.start()
+    # Held is not shown: the log says that a node took the row, whatever its list shows.
+    came = _within(lambda: all(_took(x, item) for x in (a, b, c)), WAIT)
+    ctx.step("removed:came", proves="what the removed person's device wrote reached everybody who is in the room", secs=came)
     told = _within(lambda: d.api("GET", f"/v1/chat/{room}/messages")[0] == 404, WAIT)
     ctx.step("removed:is_told", proves="the removed person's device learns of it", secs=told)
-    shown: Dict[str, float] = {}
+    shown: Dict[str, Any] = {}
     t0 = time.monotonic()
     while time.monotonic() - t0 < QUIET:
         for x in (a, b, c):
-            if x.name not in shown and "dave, after the removal" in str(x.messages(room)):
-                shown[x.name] = round(time.monotonic() - t0, 1)
+            # A message that can't be read is listed as well, without its text.
+            hit = [m for m in x.messages(room) if item in str(m) or "dave, after the removal" in str(m)]
+            if hit and x.name not in shown:
+                shown[x.name] = {"secs": round(time.monotonic() - t0, 1), "readable": "dave, after the removal" in str(hit)}
         time.sleep(2)
     lost = [x.name for x in (a, b, c) if "dave, while a member" not in str(x.messages(room))]
     ctx.step("removed:shown", proves="what was written after the removal is shown to nobody, what came before it stays", shown=shown, lost=lost)
-    if told is None:
-        ctx.step.skip("removed:link", "the removed person's device never heard of the removal: it may not have sent anything either")
     if shown or lost:
         ctx.step.fail("removed:NOT", "a message written after the removal is shown, or one from before is gone", [a, b, c],
                       r"remov|content_out|roster|WARN")
+    elif came is None:
+        raise MeshError("what was written after the removal reached nobody, so this run does not prove that it would be hidden")
 
 
 def stage_config_beside_node(ctx: Ctx) -> None:
