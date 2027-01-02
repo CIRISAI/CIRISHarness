@@ -201,7 +201,7 @@ def stage_part_hello(ctx: Ctx) -> None:
     hellos = box.wait_all([f"hello/{i}" for i in range(len(sizes))], WAIT_S, "the other parts' hello")
     members: Dict[str, Dict[str, Any]] = {}
     for h, want in zip(hellos, names_of(sizes)):
-        if sorted(h["members"]) != want:
+        if sorted(h["members"]) != sorted(want):
             raise MeshError(f"part {h['part']} holds {sorted(h['members'])}, and HARNESS_PARTS gives it {want}")
         for name, m in h["members"].items():
             members[name] = {**m, "part": h["part"], "system": h["system"]}
@@ -280,6 +280,13 @@ def _count(n: Node, room: str) -> int:
     return int(row.get("member_count") or 0)
 
 
+def gap_after(writes: int) -> float:
+    """Seconds a part waits after a write of its counts before the next. A job may write 450 messages to the run's
+    mailbox, and a room of hundreds changes hundreds of times: the first sixty changes are said at once, and the
+    later ones less often, so a part says about 330 in the 45 minutes a mesh is held."""
+    return 1.0 if writes < 60 else 4.0 if writes < 150 else 12.0 if writes < 300 else 30.0
+
+
 class Keeper(threading.Thread):
     """This part's share of seating a room, until told to stop: a member who holds the invitation accepts it, a
     seated member voices what is pending, and how many members each node reads is written when it changes."""
@@ -290,6 +297,7 @@ class Keeper(threading.Thread):
         self.done, self.accepted, self.counts = threading.Event(), set(), {}
         self.said: Optional[Dict[str, int]] = None
         self.errors: List[str] = []
+        self.writes, self.wrote_at = 0, 0.0
 
     def once(self) -> Dict[str, int]:
         for n in self.nodes:
@@ -315,9 +323,9 @@ class Keeper(threading.Thread):
         while not self.done.is_set():
             try:
                 self.counts = self.once()
-                if self.counts != self.said:
+                if self.counts != self.said and time.monotonic() - self.wrote_at >= gap_after(self.writes):
                     self.box.put(f"room/{PART}", {"part": PART, "counts": self.counts})
-                    self.said = dict(self.counts)
+                    self.said, self.writes, self.wrote_at = dict(self.counts), self.writes + 1, time.monotonic()
             except Exception as e:  # noqa: BLE001 - one bad pass does not end the room
                 self.errors.append(repr(e)[:200])
             self.done.wait(1.0)

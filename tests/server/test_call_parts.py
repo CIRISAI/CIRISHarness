@@ -119,6 +119,16 @@ def test_a_part_accepts_for_its_invited_member_and_voices_for_its_seated_ones(tm
     assert not [p for m, p in outside.calls if "accept" in p or "voice" in p]
 
 
+def test_a_part_says_its_counts_less_often_as_a_room_grows_and_stays_under_what_a_job_may_write():
+    assert [cp.gap_after(n) for n in (0, 59, 60, 149, 150, 299, 300, 1000)] == [1.0, 1.0, 4.0, 4.0, 12.0, 12.0, 30.0, 30.0]
+    writes, at = 0, 0.0
+    while at < 45 * 60:                                   # a room that changes every second for as long as a mesh is held
+        at += cp.gap_after(writes)
+        writes += 1
+    assert writes < 400                                   # the mailbox stops a job at 450
+    assert cp.names_of(cp.layout_of("60,60"))[1][40] == "p100"   # a third digit, past a hundred members
+
+
 def _part(root: Path, part: int, names, joins, cores, not_in=()):
     d = root / f"w{part}" / "parts"
     (d / "c00").mkdir(parents=True)

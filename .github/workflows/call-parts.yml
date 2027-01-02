@@ -17,7 +17,9 @@
 #   * the mesh is held `minutes` (45 at most here) from the moment every part is up, every node's identity expires, and
 #     each part's nodes are stopped when its job ends, however it ends;
 #   * the plan job's summary says the size first (so many nodes on the canonical for so many minutes from so many
-#     runners). Tell the Bridge session, which runs the canonical, before the first run of a new size.
+#     runners). Tell the Bridge session, which runs the canonical, before the first run of a new size. Hundreds of
+#     nodes are wanted there (the owner, 2027-01-02: it is part of what is tested); the plan takes up to 20 parts of
+#     up to 16 people, which is what the organization's runners hold at once.
 # A measuring build (`test-anchor`, with CIRIS_TEST_CALL_PEOPLE) may join the production mesh: the owner's ruling of
 # 2027-01-02. It still goes to no package index and into nobody's real home.
 #
@@ -66,12 +68,12 @@ jobs:
           minutes = int(doc.get("minutes", 40))
           assert 5 <= minutes <= 45, "the mesh is held 5 to 45 minutes"
           parts = doc["parts"]
-          assert 2 <= len(parts) <= 12, "2 to 12 parts"
+          assert 2 <= len(parts) <= 20, "2 to 20 parts"
           for p in parts:
               assert p["os"] in SYSTEMS, f"{p['os']}: a part runs on one of {SYSTEMS}"
-              assert 1 <= int(p["people"]) <= 12, "a part holds 1 to 12 people"
+              assert 1 <= int(p["people"]) <= 16, "a part holds 1 to 16 people"
           people = sum(int(p["people"]) for p in parts)
-          assert people <= 64, "64 people at most"
+          assert people <= 320, "320 people at most"
           s, out = doc["server"], {}
           if "release" in s:
               assert re.fullmatch(r"[0-9]+(\.[0-9]+){2}", s["release"]), s["release"]
